@@ -33,6 +33,10 @@ use crate::environment::Environment;
 use crate::physics::control::{IdleGovernor, IdleHunt, LimiterCut, LimiterMode, Starter};
 use crate::physics::cylinder::{default_float_rpm, deg, CylinderGeometry};
 use crate::physics::engine_block::{EngineBlock, FiringOrder};
+use crate::physics::compressor::FrameSize;
+use crate::physics::intake::{
+    BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
+};
 use crate::physics::plumbing::{
     Collector, Crossover, ExhaustSystem, IntakeSystem, PipeSection, Silencer, ThrottleLayout,
     TurbineGeometry, TurbineScrolls,
@@ -41,6 +45,7 @@ use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, TwoPlugCombustion, ValveEvent, ValveTrain,
     WiebeProfile, DIESEL_LHV,
 };
+use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, ClutchState, Gearbox, RoadLoad};
 
 /// Speed below which the engine has stalled [rev/min].
@@ -107,6 +112,12 @@ pub struct EnginePreset {
     /// The block is solved atmospherically whichever this is; see
     /// [`Induction`] for why forced induction lives in the audio path only.
     pub induction: Induction,
+    /// Real turbocharger hardware to fit, one entry per unit: the hardware
+    /// itself, the exhaust banks feeding it, and whether they feed it
+    /// twin-scroll — see [`EngineBlock::fit_forced_induction`]. Empty for a
+    /// naturally aspirated or supercharged preset, since neither has a shaft
+    /// for the exhaust to spin.
+    pub forced_induction: Vec<(ForcedInductionSpec, Vec<u8>, bool)>,
     /// Mechanical noise rig specification: which sources exist, their orders and levels.
     pub mechanical: MechanicalSpec,
     /// Exhaust system geometry: primaries, collector, crossover, and silencers.
@@ -186,6 +197,13 @@ impl EnginePreset {
         block.ecu.anti_lag = self.anti_lag;
         block.ecu.limiter_mode = self.limiter_mode;
         block.ecu.limiter_cut_type = self.limiter_cut;
+        for (spec, banks, twin_scroll) in &self.forced_induction {
+            block.fit_forced_induction(
+                spec.build(&environment, &self.model.gas),
+                banks.clone(),
+                *twin_scroll,
+            );
+        }
         block
     }
 
@@ -337,6 +355,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::inline_four(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
                 primaries: vec![PipeSection::from_diameter(0.40, 0.038, 850.0); 4],
@@ -395,6 +414,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::cross_plane_v8(),
             induction: Induction::roots(),
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
                 primaries: vec![
@@ -475,6 +495,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::cross_plane_v8(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 intake_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
                 exhaust_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
@@ -556,6 +577,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::flat_plane_v8(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.22)),
                 gear_whine: Some(ImpulsiveSpec::order(36.0, 0.25)),
@@ -631,6 +653,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::v10(),
             induction: Induction::centrifugal().with_blow_off(BlowOffVoicing::default()),
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(35.0, 0.28)),
                 ..MechanicalSpec::default()
@@ -715,6 +738,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::v12(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.20)),
                 ..MechanicalSpec::default()
@@ -822,6 +846,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::two_rotor_wankel(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec::rotary(),
             exhaust: ExhaustSystem {
                 primaries: vec![PipeSection::from_diameter(0.60, 0.048, 950.0); 2],
@@ -899,6 +924,24 @@ impl EnginePreset {
             },
             firing: FiringOrder::inline_four(),
             induction: Induction::small_single().with_blow_off(BlowOffVoicing::default()),
+            forced_induction: vec![(
+                ForcedInductionSpec {
+                    frame: FrameSize::Small,
+                    inertia: 3.0e-5,
+                    mechanical_efficiency: 0.97,
+                    bearing: BearingType::BallBearing,
+                    charge_pipe_volume: 1.5e-3,
+                    wastegate: None,
+                    blow_off: Some(BlowOffSpec {
+                        fitment: BlowOffFitment::Atmospheric,
+                        max_flow_area: 3.0e-4,
+                        spring_preload: 8_000.0,
+                        opening_span: 15_000.0,
+                    }),
+                },
+                vec![0],
+                false,
+            )],
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
                 primaries: vec![PipeSection::from_diameter(0.35, 0.038, 900.0); 4],
@@ -979,6 +1022,29 @@ impl EnginePreset {
             },
             firing: FiringOrder::cross_plane_v8(),
             induction: Induction::twin().with_wastegate(WastegateVoicing::default()),
+            forced_induction: {
+                let per_bank = ForcedInductionSpec {
+                    frame: FrameSize::Small,
+                    inertia: 4.0e-5,
+                    mechanical_efficiency: 0.97,
+                    bearing: BearingType::BallBearing,
+                    charge_pipe_volume: 1.2e-3,
+                    wastegate: Some(WastegateSpec {
+                        fitment: WastegateFitment::Internal,
+                        max_flow_area: 4.0e-4,
+                        spring_preload: 70_000.0,
+                        opening_span: 25_000.0,
+                        boost_controller: Some(BoostControllerSpec {
+                            target_pressure_ratio: 1.7,
+                            gain: 15_000.0,
+                            authority: 35_000.0,
+                            actuator_lag: 0.15,
+                        }),
+                    }),
+                    blow_off: None,
+                };
+                vec![(per_bank, vec![0], false), (per_bank, vec![1], false)]
+            },
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
                 primaries: vec![
@@ -1069,6 +1135,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::single(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 // No timing chain long enough to whirr and no gear train: a
                 // single runs a short chain and a balance shaft, and the
@@ -1187,6 +1254,33 @@ impl EnginePreset {
             },
             firing: FiringOrder::inline_four(),
             induction: Induction::variable_geometry(),
+            forced_induction: vec![(
+                ForcedInductionSpec {
+                    frame: FrameSize::Small,
+                    inertia: 6.0e-5,
+                    mechanical_efficiency: 0.96,
+                    bearing: BearingType::Journal,
+                    charge_pipe_volume: 2.0e-3,
+                    // A fixed-vane wastegate stands in for the vane
+                    // controller a real VGT would carry, until TB7 gives it
+                    // one.
+                    wastegate: Some(WastegateSpec {
+                        fitment: WastegateFitment::Internal,
+                        max_flow_area: 3.0e-4,
+                        spring_preload: 55_000.0,
+                        opening_span: 20_000.0,
+                        boost_controller: Some(BoostControllerSpec {
+                            target_pressure_ratio: 1.5,
+                            gain: 20_000.0,
+                            authority: 40_000.0,
+                            actuator_lag: 0.3,
+                        }),
+                    }),
+                    blow_off: None,
+                },
+                vec![0],
+                false,
+            )],
             mechanical: MechanicalSpec::diesel(),
             exhaust: ExhaustSystem {
                 // A short cast log into the turbine, not a set of tuned
@@ -1194,14 +1288,17 @@ impl EnginePreset {
                 // the pulse energy hot and get it to the wheel.
                 primaries: vec![PipeSection::from_diameter(0.30, 0.036, 750.0); 4],
                 // The turbine housing, which is where four primaries on a
-                // turbodiesel actually merge. The network has no turbine in it
-                // — the solver is atmospheric and says so — so what stands in
-                // for one here is the housing's *volume*, as the area the merge
-                // opens into: seventy-two millimetres over a hundred and ten is
-                // 0.45 litres, which is a real VGT housing for a two-litre
-                // engine. That is not the whole of what a turbine does to a
-                // blowdown pulse, since most of what it takes it takes as shaft
-                // work, but an area step that large takes the pulse out of the
+                // turbodiesel actually merge. The acoustic network has no
+                // turbine element in it — the real shaft the physics now
+                // solves is a separate, thermodynamic turbine (TB3) from the
+                // waveguide's acoustic one (TB0), and this preset fits only
+                // the former — so what stands in for one here is the
+                // housing's *volume*, as the area the merge opens into:
+                // seventy-two millimetres over a hundred and ten is 0.45
+                // litres, which is a real VGT housing for a two-litre engine.
+                // That is not the whole of what a turbine does to a blowdown
+                // pulse, since most of what it takes it takes as shaft work,
+                // but an area step that large takes the pulse out of the
                 // downstream pipe by reflecting it, which is the part of the
                 // answer this network can represent honestly.
                 collector: Collector::from_diameter(4, 0.072, 0.11),
@@ -1295,6 +1392,35 @@ impl EnginePreset {
             induction: Induction::large_single()
                 .with_blow_off(BlowOffVoicing::default())
                 .with_wastegate(WastegateVoicing::default()),
+            forced_induction: vec![(
+                ForcedInductionSpec {
+                    frame: FrameSize::Large,
+                    inertia: 1.8e-4,
+                    mechanical_efficiency: 0.96,
+                    bearing: BearingType::Journal,
+                    charge_pipe_volume: 2.5e-3,
+                    wastegate: Some(WastegateSpec {
+                        fitment: WastegateFitment::Internal,
+                        max_flow_area: 7.0e-4,
+                        spring_preload: 85_000.0,
+                        opening_span: 30_000.0,
+                        boost_controller: Some(BoostControllerSpec {
+                            target_pressure_ratio: 1.9,
+                            gain: 18_000.0,
+                            authority: 45_000.0,
+                            actuator_lag: 0.25,
+                        }),
+                    }),
+                    blow_off: Some(BlowOffSpec {
+                        fitment: BlowOffFitment::Atmospheric,
+                        max_flow_area: 5.0e-4,
+                        spring_preload: 10_000.0,
+                        opening_span: 20_000.0,
+                    }),
+                },
+                vec![0],
+                false,
+            )],
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
                 primaries: vec![PipeSection::from_diameter(0.48, 0.042, 900.0); 6],
@@ -1374,6 +1500,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::boxer_six(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(34.0, 0.32)),
                 intake_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
@@ -1445,6 +1572,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::boxer_six(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(32.0, 0.30)),
                 intake_valve: Some(ImpulsiveSpec::per_cylinder(0.60)),
@@ -1516,6 +1644,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::cross_plane_v8(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(36.0, 0.26)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.22)),
@@ -1590,6 +1719,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::flat_plane_v8(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(38.0, 0.28)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.22)),
@@ -1660,6 +1790,7 @@ impl EnginePreset {
             },
             firing: FiringOrder::v10(),
             induction: Induction::NaturallyAspirated,
+            forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(36.0, 0.30)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.20)),

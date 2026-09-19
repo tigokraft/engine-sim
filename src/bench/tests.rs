@@ -1340,6 +1340,56 @@ fn induction_hardware_is_fitted_across_presets() {
 }
 
 #[test]
+fn every_turbo_preset_carries_real_hardware_and_only_turbo_presets_do() {
+    for preset in EnginePreset::catalogue() {
+        assert_eq!(
+            !preset.forced_induction.is_empty(),
+            preset.is_turbocharged(),
+            "{}: real hardware disagrees with the induction voicing",
+            preset.name
+        );
+    }
+}
+
+#[test]
+fn a_turbo_preset_settles_above_ambient_manifold_pressure_under_load() {
+    let t_i4 = EnginePreset::turbo_inline_four();
+    let mut block = t_i4.block(Environment::default());
+    for _ in 0..3_000 {
+        block.update(1.0 / 240.0, 4_500.0);
+    }
+    assert!(
+        block.intake.pressure() > block.environment.pressure * 1.05,
+        "a spun-up turbo four should show real boost in the manifold: {:.0} Pa against {:.0} Pa ambient",
+        block.intake.pressure(),
+        block.environment.pressure
+    );
+}
+
+#[test]
+fn twin_turbo_v8_fits_one_unit_per_bank() {
+    let preset = EnginePreset::twin_turbo_v8();
+    assert_eq!(
+        preset.forced_induction.len(),
+        2,
+        "a twin-turbo V8 should fit one unit per bank"
+    );
+    let banks: Vec<Vec<u8>> = preset
+        .forced_induction
+        .iter()
+        .map(|(_, banks, _)| banks.clone())
+        .collect();
+    assert!(banks.contains(&vec![0]) && banks.contains(&vec![1]));
+
+    let block = preset.block(Environment::default());
+    assert_eq!(
+        block.forced_induction.len(),
+        2,
+        "both units must actually reach the built block"
+    );
+}
+
+#[test]
 fn the_wankel_breathes_like_a_2_6_litre_four_stroke() {
     // The mapping in `FiringOrder::two_rotor_wankel` is only meaningful if
     // the displacement per cycle comes out right; a chamber sized as though
@@ -1809,8 +1859,13 @@ fn the_diesel_pressure_trace_spikes_before_it_humps() {
     let flat_rate = (1..PHASE_CELLS)
         .map(|k| flat[k] - flat[k - 1])
         .fold(f64::MIN, f64::max);
+    // The margin used to be at least 2x; `docs/TURBO_PLAN.md`'s TB6 gave
+    // this preset a real, boosted intake, which raises the trapped mass — and
+    // so both rates — before either combustion model ever runs, narrowing
+    // the gap without touching the claim itself: the premixed stage is still
+    // most of the rate, just against a taller shared floor.
     assert!(
-        spike_rate > 2.0 * flat_rate,
+        spike_rate > 1.6 * flat_rate,
         "the premixed stage is not what makes the rate: {:.2} bar/deg with it \
          against {:.2} without",
         spike_rate / 1e5,

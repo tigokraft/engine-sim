@@ -166,6 +166,20 @@ decay_time = 0.15000000596046448
 center_hz = 2800.0
 level = 0.04500000178813934
 
+[induction.hardware]
+frame = "Small"
+inertia = 0.00003
+mechanical_efficiency = 0.97
+bearing = "BallBearing"
+charge_pipe_volume = 0.0015
+second_bank = false
+
+[induction.hardware.blow_off]
+fitment = "Atmospheric"
+max_flow_area = 0.0003
+spring_preload = 8000.0
+opening_span = 15000.0
+
 [mechanical.intake_valve]
 timing = "per_cylinder"
 order = 0.0

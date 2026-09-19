@@ -17,6 +17,7 @@ use crate::audio::{
     MechanicalSpec, RootsVoicing, SourceRate, TurboModel, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
+use crate::physics::compressor::FrameSize;
 use crate::physics::control::{
     IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG, IDLE_GOVERNOR_INTEGRAL,
     IDLE_GOVERNOR_PROPORTIONAL,
@@ -25,6 +26,9 @@ use crate::physics::cylinder::{
     default_float_rpm, default_reciprocating_mass, deg, CylinderGeometry,
 };
 use crate::physics::engine_block::{CylinderIndex, FiringOrder};
+use crate::physics::intake::{
+    BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
+};
 use crate::physics::plumbing::{
     Collector, Crossover, ExhaustSystem, IntakeSystem, MufflerGeometry, PipeSection, Silencer,
     ThrottleLayout, TurbineGeometry, TurbineScrolls,
@@ -33,6 +37,7 @@ use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
     FASTEST_RAMP,
 };
+use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, Gearbox, RoadLoad};
 
 /// Root engine configuration matching the structure of `engines/*.toml`.
@@ -437,6 +442,14 @@ pub enum InductionConfig {
         blow_off: Option<BlowOffConfig>,
         #[serde(default)]
         wastegate: Option<WastegateConfig>,
+        /// Real turbocharger hardware — see `docs/TURBO_PLAN.md`'s TB6,
+        /// which is what gives the block above's shaft and voicing a solved
+        /// state to key off instead of the standalone proxies they still are.
+        /// `None` on a preset predating it, which keeps the block above
+        /// running exactly as it always has: an audio-only proxy over an
+        /// atmospheric solver.
+        #[serde(default)]
+        hardware: Option<Box<ForcedInductionHardwareConfig>>,
     },
     RootsSupercharged {
         belt_ratio: f64,
@@ -466,6 +479,180 @@ pub struct WastegateConfig {
     pub rattle_hz: f32,
     pub threshold: f32,
     pub level: f32,
+}
+
+/// Real turbocharger hardware fitted to the block, alongside the audio-only
+/// proxy the [`InductionConfig::Turbocharged`] block above still voices from
+/// until `docs/TURBO_PLAN.md`'s TB6 finishes rewiring it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForcedInductionHardwareConfig {
+    /// Stock compressor and turbine map frame: `"Small"`, `"Medium"`, or `"Large"`.
+    pub frame: String,
+    pub inertia: f64,
+    pub mechanical_efficiency: f64,
+    /// `"Journal"` or `"BallBearing"`.
+    pub bearing: String,
+    pub charge_pipe_volume: f64,
+    /// Fits an identical second unit to bank 1, for a twin layout with one
+    /// turbo per bank — see `docs/TURBO_PLAN.md`'s TB5. `false` fits a single
+    /// unit to bank 0.
+    #[serde(default)]
+    pub second_bank: bool,
+    #[serde(default)]
+    pub wastegate: Option<WastegateHardwareConfig>,
+    #[serde(default)]
+    pub blow_off: Option<BlowOffHardwareConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WastegateHardwareConfig {
+    /// `"Internal"` or `"External"`.
+    pub fitment: String,
+    pub max_flow_area: f64,
+    pub spring_preload: f64,
+    pub opening_span: f64,
+    #[serde(default)]
+    pub boost_controller: Option<BoostControllerConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoostControllerConfig {
+    pub target_pressure_ratio: f64,
+    pub gain: f64,
+    pub authority: f64,
+    pub actuator_lag: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlowOffHardwareConfig {
+    /// `"Atmospheric"` or `"Recirculating"`.
+    pub fitment: String,
+    pub max_flow_area: f64,
+    pub spring_preload: f64,
+    pub opening_span: f64,
+}
+
+fn parse_bearing(s: &str) -> BearingType {
+    match s {
+        "BallBearing" => BearingType::BallBearing,
+        "Journal" => BearingType::Journal,
+        other => panic!("unknown bearing type: {other}"),
+    }
+}
+
+fn bearing_name(bearing: BearingType) -> &'static str {
+    match bearing {
+        BearingType::BallBearing => "BallBearing",
+        BearingType::Journal => "Journal",
+    }
+}
+
+fn parse_wastegate_fitment(s: &str) -> WastegateFitment {
+    match s {
+        "Internal" => WastegateFitment::Internal,
+        "External" => WastegateFitment::External,
+        other => panic!("unknown wastegate fitment: {other}"),
+    }
+}
+
+fn wastegate_fitment_name(fitment: WastegateFitment) -> &'static str {
+    match fitment {
+        WastegateFitment::Internal => "Internal",
+        WastegateFitment::External => "External",
+    }
+}
+
+fn parse_blow_off_fitment(s: &str) -> BlowOffFitment {
+    match s {
+        "Atmospheric" => BlowOffFitment::Atmospheric,
+        "Recirculating" => BlowOffFitment::Recirculating,
+        other => panic!("unknown blow-off fitment: {other}"),
+    }
+}
+
+fn blow_off_fitment_name(fitment: BlowOffFitment) -> &'static str {
+    match fitment {
+        BlowOffFitment::Atmospheric => "Atmospheric",
+        BlowOffFitment::Recirculating => "Recirculating",
+    }
+}
+
+fn parse_frame(s: &str) -> FrameSize {
+    match s {
+        "Small" => FrameSize::Small,
+        "Medium" => FrameSize::Medium,
+        "Large" => FrameSize::Large,
+        other => panic!("unknown turbo frame size: {other}"),
+    }
+}
+
+fn frame_name(frame: FrameSize) -> &'static str {
+    match frame {
+        FrameSize::Small => "Small",
+        FrameSize::Medium => "Medium",
+        FrameSize::Large => "Large",
+    }
+}
+
+impl ForcedInductionHardwareConfig {
+    fn from_spec(spec: &ForcedInductionSpec, second_bank: bool) -> Self {
+        Self {
+            frame: frame_name(spec.frame).to_string(),
+            inertia: spec.inertia,
+            mechanical_efficiency: spec.mechanical_efficiency,
+            bearing: bearing_name(spec.bearing).to_string(),
+            charge_pipe_volume: spec.charge_pipe_volume,
+            second_bank,
+            wastegate: spec.wastegate.as_ref().map(|wg| WastegateHardwareConfig {
+                fitment: wastegate_fitment_name(wg.fitment).to_string(),
+                max_flow_area: wg.max_flow_area,
+                spring_preload: wg.spring_preload,
+                opening_span: wg.opening_span,
+                boost_controller: wg.boost_controller.map(|bc| BoostControllerConfig {
+                    target_pressure_ratio: bc.target_pressure_ratio,
+                    gain: bc.gain,
+                    authority: bc.authority,
+                    actuator_lag: bc.actuator_lag,
+                }),
+            }),
+            blow_off: spec.blow_off.as_ref().map(|bov| BlowOffHardwareConfig {
+                fitment: blow_off_fitment_name(bov.fitment).to_string(),
+                max_flow_area: bov.max_flow_area,
+                spring_preload: bov.spring_preload,
+                opening_span: bov.opening_span,
+            }),
+        }
+    }
+
+    /// The hardware spec, and whether it fits to a second bank as well.
+    fn to_spec(&self) -> (ForcedInductionSpec, bool) {
+        let spec = ForcedInductionSpec {
+            frame: parse_frame(&self.frame),
+            inertia: self.inertia,
+            mechanical_efficiency: self.mechanical_efficiency,
+            bearing: parse_bearing(&self.bearing),
+            charge_pipe_volume: self.charge_pipe_volume,
+            wastegate: self.wastegate.as_ref().map(|wg| WastegateSpec {
+                fitment: parse_wastegate_fitment(&wg.fitment),
+                max_flow_area: wg.max_flow_area,
+                spring_preload: wg.spring_preload,
+                opening_span: wg.opening_span,
+                boost_controller: wg.boost_controller.as_ref().map(|bc| BoostControllerSpec {
+                    target_pressure_ratio: bc.target_pressure_ratio,
+                    gain: bc.gain,
+                    authority: bc.authority,
+                    actuator_lag: bc.actuator_lag,
+                }),
+            }),
+            blow_off: self.blow_off.as_ref().map(|bov| BlowOffSpec {
+                fitment: parse_blow_off_fitment(&bov.fitment),
+                max_flow_area: bov.max_flow_area,
+                spring_preload: bov.spring_preload,
+                opening_span: bov.opening_span,
+            }),
+        };
+        (spec, self.second_bank)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -789,6 +976,20 @@ impl EngineConfig {
                     rattle_hz: w.rattle_hz,
                     threshold: w.threshold,
                     level: w.level,
+                }),
+                hardware: preset.forced_induction.first().map(|(spec, banks, twin_scroll)| {
+                    debug_assert!(
+                        !*twin_scroll,
+                        "twin-scroll fitment is not yet expressible in the engine TOML"
+                    );
+                    debug_assert!(
+                        matches!(banks.as_slice(), [0] | [1]),
+                        "only a single-bank turbo fitment is expressible in the engine TOML"
+                    );
+                    Box::new(ForcedInductionHardwareConfig::from_spec(
+                        spec,
+                        preset.forced_induction.len() > 1,
+                    ))
                 }),
             },
             Induction::RootsSupercharged { voice } => InductionConfig::RootsSupercharged {
@@ -1162,8 +1363,8 @@ impl EngineConfig {
             trumpet_flanged: self.intake.trumpet_flanged,
         };
 
-        let induction = match &self.induction {
-            InductionConfig::NaturallyAspirated => Induction::NaturallyAspirated,
+        let (induction, forced_induction) = match &self.induction {
+            InductionConfig::NaturallyAspirated => (Induction::NaturallyAspirated, Vec::new()),
             InductionConfig::Turbocharged {
                 max_shaft_rpm,
                 reference_engine_rpm,
@@ -1174,61 +1375,82 @@ impl EngineConfig {
                 level,
                 blow_off,
                 wastegate,
-            } => Induction::Turbocharged {
-                shaft: TurboModel {
-                    max_shaft_rpm: *max_shaft_rpm,
-                    reference_engine_rpm: *reference_engine_rpm,
-                    spool_up: *spool_up,
-                    spool_down: *spool_down,
-                    shaft_rpm: 0.0,
-                },
-                voice: TurboVoicing {
-                    order: *order,
-                    reference_rpm: *reference_rpm,
-                    level: *level,
-                },
-                blow_off: blow_off.as_ref().map(|b| BlowOffVoicing {
-                    threshold: b.threshold,
-                    decay_time: b.decay_time,
-                    center_hz: b.center_hz,
-                    level: b.level,
-                }),
-                wastegate: wastegate.as_ref().map(|w| WastegateVoicing {
-                    flutter_hz: w.flutter_hz,
-                    rattle_hz: w.rattle_hz,
-                    threshold: w.threshold,
-                    level: w.level,
-                }),
-            },
+                hardware,
+            } => {
+                let induction = Induction::Turbocharged {
+                    shaft: TurboModel {
+                        max_shaft_rpm: *max_shaft_rpm,
+                        reference_engine_rpm: *reference_engine_rpm,
+                        spool_up: *spool_up,
+                        spool_down: *spool_down,
+                        shaft_rpm: 0.0,
+                    },
+                    voice: TurboVoicing {
+                        order: *order,
+                        reference_rpm: *reference_rpm,
+                        level: *level,
+                    },
+                    blow_off: blow_off.as_ref().map(|b| BlowOffVoicing {
+                        threshold: b.threshold,
+                        decay_time: b.decay_time,
+                        center_hz: b.center_hz,
+                        level: b.level,
+                    }),
+                    wastegate: wastegate.as_ref().map(|w| WastegateVoicing {
+                        flutter_hz: w.flutter_hz,
+                        rattle_hz: w.rattle_hz,
+                        threshold: w.threshold,
+                        level: w.level,
+                    }),
+                };
+                let forced_induction = match hardware {
+                    Some(hardware) => {
+                        let (spec, second_bank) = hardware.to_spec();
+                        if second_bank {
+                            vec![(spec, vec![0], false), (spec, vec![1], false)]
+                        } else {
+                            vec![(spec, vec![0], false)]
+                        }
+                    }
+                    None => Vec::new(),
+                };
+                (induction, forced_induction)
+            }
             InductionConfig::RootsSupercharged {
                 belt_ratio,
                 lobes,
                 level,
-            } => Induction::RootsSupercharged {
-                voice: RootsVoicing {
-                    belt_ratio: *belt_ratio,
-                    lobes: *lobes,
-                    level: *level,
+            } => (
+                Induction::RootsSupercharged {
+                    voice: RootsVoicing {
+                        belt_ratio: *belt_ratio,
+                        lobes: *lobes,
+                        level: *level,
+                    },
                 },
-            },
+                Vec::new(),
+            ),
             InductionConfig::CentrifugalSupercharged {
                 gear_ratio,
                 order,
                 level,
                 blow_off,
-            } => Induction::CentrifugalSupercharged {
-                voice: CentrifugalVoicing {
-                    gear_ratio: *gear_ratio,
-                    order: *order,
-                    level: *level,
+            } => (
+                Induction::CentrifugalSupercharged {
+                    voice: CentrifugalVoicing {
+                        gear_ratio: *gear_ratio,
+                        order: *order,
+                        level: *level,
+                    },
+                    blow_off: blow_off.as_ref().map(|b| BlowOffVoicing {
+                        threshold: b.threshold,
+                        decay_time: b.decay_time,
+                        center_hz: b.center_hz,
+                        level: b.level,
+                    }),
                 },
-                blow_off: blow_off.as_ref().map(|b| BlowOffVoicing {
-                    threshold: b.threshold,
-                    decay_time: b.decay_time,
-                    center_hz: b.center_hz,
-                    level: b.level,
-                }),
-            },
+                Vec::new(),
+            ),
         };
 
         let mechanical = MechanicalSpec {
@@ -1282,6 +1504,7 @@ impl EngineConfig {
             model,
             firing,
             induction,
+            forced_induction,
             mechanical,
             exhaust,
             intake,

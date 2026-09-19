@@ -165,6 +165,26 @@ order = 2.0
 reference_rpm = 132000.0
 level = 0.026
 
+[induction.hardware]
+frame = "Small"
+inertia = 0.00006
+mechanical_efficiency = 0.96
+bearing = "Journal"
+charge_pipe_volume = 0.002
+second_bank = false
+
+[induction.hardware.wastegate]
+fitment = "Internal"
+max_flow_area = 0.0003
+spring_preload = 55000.0
+opening_span = 20000.0
+
+[induction.hardware.wastegate.boost_controller]
+target_pressure_ratio = 1.5
+gain = 20000.0
+authority = 40000.0
+actuator_lag = 0.3
+
 [mechanical.intake_valve]
 timing = "per_cylinder"
 order = 0.0

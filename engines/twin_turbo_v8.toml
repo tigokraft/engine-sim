@@ -216,6 +216,26 @@ rattle_hz = 1800.0
 threshold = 0.75
 level = 0.02500000037252903
 
+[induction.hardware]
+frame = "Small"
+inertia = 0.00004
+mechanical_efficiency = 0.97
+bearing = "BallBearing"
+charge_pipe_volume = 0.0012
+second_bank = true
+
+[induction.hardware.wastegate]
+fitment = "Internal"
+max_flow_area = 0.0004
+spring_preload = 70000.0
+opening_span = 25000.0
+
+[induction.hardware.wastegate.boost_controller]
+target_pressure_ratio = 1.7
+gain = 15000.0
+authority = 35000.0
+actuator_lag = 0.15
+
 [mechanical.intake_valve]
 timing = "per_cylinder"
 order = 0.0
