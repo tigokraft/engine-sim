@@ -931,7 +931,21 @@ impl EnginePreset {
                     mechanical_efficiency: 0.97,
                     bearing: BearingType::BallBearing,
                     charge_pipe_volume: 1.5e-3,
-                    wastegate: None,
+                    // Internal, unheard: this preset's own voicing carries no
+                    // wastegate chatter, but the hardware still needs one to
+                    // keep the wheel inside the map it was measured on.
+                    wastegate: Some(WastegateSpec {
+                        fitment: WastegateFitment::Internal,
+                        max_flow_area: 3.5e-4,
+                        spring_preload: 50_000.0,
+                        opening_span: 18_000.0,
+                        boost_controller: Some(BoostControllerSpec {
+                            target_pressure_ratio: 1.6,
+                            gain: 20_000.0,
+                            authority: 35_000.0,
+                            actuator_lag: 0.15,
+                        }),
+                    }),
                     blow_off: Some(BlowOffSpec {
                         fitment: BlowOffFitment::Atmospheric,
                         max_flow_area: 3.0e-4,
