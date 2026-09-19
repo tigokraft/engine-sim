@@ -159,20 +159,32 @@ pub struct MapReading {
 #[derive(Debug, Clone)]
 pub struct CompressorMap {
     lines: Vec<SpeedLine>,
+    blade_count: u32,
 }
 
 impl CompressorMap {
-    /// Builds a map from at least two speed lines.
+    /// Builds a map from at least two speed lines and the wheel's own blade
+    /// count.
+    ///
+    /// Blade count is a property of the physical wheel the map was measured
+    /// on, not a voicing choice — it is what turns a solved shaft speed into
+    /// the compressor's true blade-pass frequency. See `docs/TURBO_PLAN.md`'s
+    /// TB6.
     ///
     /// Panics if fewer than two lines are given — a single speed line cannot
     /// be interpolated in the speed direction at all.
-    pub fn new(mut lines: Vec<SpeedLine>) -> Self {
+    pub fn new(mut lines: Vec<SpeedLine>, blade_count: u32) -> Self {
         lines.sort_by(|a, b| a.corrected_speed.partial_cmp(&b.corrected_speed).unwrap());
         assert!(
             lines.len() >= 2,
             "a compressor map needs at least two speed lines"
         );
-        Self { lines }
+        Self { lines, blade_count }
+    }
+
+    /// Number of blades on the compressor wheel this map was measured on.
+    pub fn blade_count(&self) -> u32 {
+        self.blade_count
     }
 
     /// Lowest and highest corrected speed the map has data for [rpm].
@@ -399,7 +411,7 @@ fn small_frame_map() -> CompressorMap {
                 (0.135, 1.70, 0.54),
             ],
         ),
-    ])
+    ], 6)
 }
 
 fn medium_frame_map() -> CompressorMap {
@@ -436,7 +448,7 @@ fn medium_frame_map() -> CompressorMap {
                 (0.270, 1.70, 0.55),
             ],
         ),
-    ])
+    ], 7)
 }
 
 fn large_frame_map() -> CompressorMap {
@@ -473,7 +485,7 @@ fn large_frame_map() -> CompressorMap {
                 (0.540, 1.70, 0.56),
             ],
         ),
-    ])
+    ], 9)
 }
 
 #[cfg(test)]
@@ -537,7 +549,7 @@ mod tests {
                     point(0.12, 1.6, 0.56),
                 ],
             ),
-        ])
+        ], 6)
     }
 
     #[test]
@@ -601,7 +613,7 @@ mod tests {
                 90_000.0,
                 vec![point(0.03, 2.0, 0.62), point(0.09, 1.35, 0.58)],
             ),
-        ]);
+        ], 6);
         let wide = CompressorMap::new(vec![
             SpeedLine::new(
                 60_000.0,
@@ -611,7 +623,7 @@ mod tests {
                 90_000.0,
                 vec![point(0.010, 2.0, 0.62), point(0.09, 1.35, 0.58)],
             ),
-        ]);
+        ], 6);
         assert_eq!(narrow.evaluate(75_000.0, 0.012).region, MapRegion::Surge);
         assert_eq!(wide.evaluate(75_000.0, 0.012).region, MapRegion::Operating);
     }
@@ -653,6 +665,15 @@ mod tests {
             let reading = map.evaluate(mid_line.corrected_speed(), mid_flow);
             assert_eq!(reading.region, MapRegion::Operating);
         }
+    }
+
+    #[test]
+    fn a_larger_stock_frame_carries_a_larger_blade_count() {
+        let small = CompressorMap::stock(FrameSize::Small).blade_count();
+        let medium = CompressorMap::stock(FrameSize::Medium).blade_count();
+        let large = CompressorMap::stock(FrameSize::Large).blade_count();
+        assert!(medium > small);
+        assert!(large > medium);
     }
 
     #[test]
