@@ -791,6 +791,19 @@ pub struct ForcedInduction {
     /// than averaging a spun-down unit's near-ambient state in at full
     /// weight.
     last_mass_flow: f64,
+    /// Region of the compressor map the most recent [`Self::advance_intake`]
+    /// read from — see [`Self::last_map_region`].
+    last_map_region: compressor::MapRegion,
+    /// How far past the surge line the most recent [`Self::advance_intake`]
+    /// was asked to go, `0.0` off the line entirely — see
+    /// [`Self::surge_severity`].
+    last_surge_severity: f64,
+    /// Mass flow the most recent [`Self::advance_intake`] vented through a
+    /// fitted [`BlowOffValve`] [kg/s] — see [`Self::last_blow_off_flow`].
+    last_blow_off_flow: f64,
+    /// Fraction open the most recent exhaust advance found a fitted
+    /// [`Wastegate`] holding — see [`Self::wastegate_open_fraction`].
+    last_wastegate_open_fraction: f64,
 }
 
 impl ForcedInduction {
@@ -827,6 +840,10 @@ impl ForcedInduction {
             housing: None,
             compressor_power: 0.0,
             last_mass_flow: 0.0,
+            last_map_region: compressor::MapRegion::Operating,
+            last_surge_severity: 0.0,
+            last_blow_off_flow: 0.0,
+            last_wastegate_open_fraction: 0.0,
         }
     }
 
@@ -864,6 +881,43 @@ impl ForcedInduction {
     /// [`Self::advance_intake`] [kg/s].
     pub fn last_mass_flow(&self) -> f64 {
         self.last_mass_flow
+    }
+
+    /// Shaft power the compressor drew on the most recent
+    /// [`Self::advance_intake`] [W] — the real quantity a whistle should be
+    /// loud with: a wheel moving no air draws none of it, however fast it is
+    /// turning. See `docs/TURBO_PLAN.md`'s TB6.
+    pub fn compressor_power(&self) -> f64 {
+        self.compressor_power
+    }
+
+    /// Region of the compressor map the most recent [`Self::advance_intake`]
+    /// read from.
+    pub fn last_map_region(&self) -> compressor::MapRegion {
+        self.last_map_region
+    }
+
+    /// How far past the surge line the most recent [`Self::advance_intake`]
+    /// was asked to go, `0.0` off the line entirely and rising with how much
+    /// pressure ratio the map could not make good on — the real quantity a
+    /// surge flutter's own rate and depth should come from, in place of a
+    /// speed-and-throttle heuristic. See `docs/TURBO_PLAN.md`'s TB6.
+    pub fn surge_severity(&self) -> f64 {
+        self.last_surge_severity
+    }
+
+    /// Mass flow the most recent [`Self::advance_intake`] vented through a
+    /// fitted [`BlowOffValve`] [kg/s], zero with none fitted or none venting.
+    pub fn last_blow_off_flow(&self) -> f64 {
+        self.last_blow_off_flow
+    }
+
+    /// Fraction open, `0..=1`, the most recent exhaust advance found a
+    /// fitted [`Wastegate`] holding, zero with none fitted. A real gate
+    /// hunting shows up here as this value moving frame to frame, not as a
+    /// level — see `docs/TURBO_PLAN.md`'s TB6.
+    pub fn wastegate_open_fraction(&self) -> f64 {
+        self.last_wastegate_open_fraction
     }
 
     /// The charge pipe's current [`PortState`], without advancing anything.
@@ -925,14 +979,17 @@ impl ForcedInduction {
         // flow, rather than a constant, is what lets the resulting
         // oscillation's amplitude and period come from the map and the
         // charge pipe's own capacitance instead of being tuned by hand.
+        self.last_map_region = reading.region;
         let mass_flow = if reading.region == compressor::MapRegion::Surge {
             let achievable = reading.pressure_ratio.max(1.0);
             let overshoot = (pressure_ratio / achievable - 1.0).max(0.0);
+            self.last_surge_severity = overshoot;
             let scale = self.compressor_map.surge_flow_at(corrected_speed);
             let reversed_corrected = -SURGE_REVERSAL_GAIN * overshoot * scale;
             reversed_corrected * (ambient.pressure / compressor::P_REF)
                 / (ambient.temperature / compressor::T_REF).sqrt()
         } else {
+            self.last_surge_severity = 0.0;
             (corrected_flow * (ambient.pressure / compressor::P_REF)
                 / (ambient.temperature / compressor::T_REF).sqrt())
             .max(0.0)
@@ -982,6 +1039,7 @@ impl ForcedInduction {
             .as_ref()
             .map(|bov| bov.mass_flow(&charge_pipe_state, ambient.pressure, manifold_pressure))
             .unwrap_or(0.0);
+        self.last_blow_off_flow = blow_off_flow;
 
         self.charge_pipe.integrate(
             dt,
@@ -1060,9 +1118,15 @@ impl ForcedInduction {
                     .map(|c| c.bias())
                     .unwrap_or(0.0);
                 let effective_threshold = wg.spring_preload - bias;
+                let gauge_pressure = turbine_upstream.pressure - downstream_pressure;
+                self.last_wastegate_open_fraction =
+                    wg.open_fraction(gauge_pressure, effective_threshold);
                 wg.mass_flow(turbine_upstream, downstream_pressure, effective_threshold)
             }
-            None => 0.0,
+            None => {
+                self.last_wastegate_open_fraction = 0.0;
+                0.0
+            }
         };
 
         turbine_flow + wastegate_flow
@@ -1111,9 +1175,15 @@ impl ForcedInduction {
                 } else {
                     &inlets[1]
                 };
+                let gauge_pressure = hottest.pressure - downstream_pressure;
+                self.last_wastegate_open_fraction =
+                    wg.open_fraction(gauge_pressure, effective_threshold);
                 wg.mass_flow(hottest, downstream_pressure, effective_threshold)
             }
-            None => 0.0,
+            None => {
+                self.last_wastegate_open_fraction = 0.0;
+                0.0
+            }
         };
 
         let total_turbine_flow = turbine_flows[0] + turbine_flows[1];

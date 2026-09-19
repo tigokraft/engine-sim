@@ -842,3 +842,110 @@ fn a_heat_soaked_housing_delivers_a_lower_charge_density_at_the_same_operating_p
         density(&soaked_state)
     );
 }
+
+#[test]
+fn compressor_power_accessor_matches_the_internal_reading() {
+    let mut fi = forced_induction();
+    spool_up(&mut fi, 1.0);
+    fi.advance_intake(1.0e-3, 0.02, env().pressure, &env(), &gas());
+    approx(fi.compressor_power(), fi.compressor_power, 1e-9);
+    assert!(fi.compressor_power() > 0.0);
+}
+
+#[test]
+fn a_demand_the_map_cannot_forward_is_reported_as_surging_with_rising_severity() {
+    // The stock small frame's fastest speed line tops out at a pressure ratio
+    // well under 4:1. Asking the fully spun-up shaft to hold the charge pipe
+    // at a much higher ratio than the map can make good on must both report
+    // `MapRegion::Surge` and grow more severe as the impossible demand grows.
+    let mut fi = forced_induction();
+    spool_up(&mut fi, 3.0);
+    // Force the charge pipe pressure directly rather than waiting for it to
+    // walk there through the throttle's own flow, so the two demands are
+    // exactly comparable operating points.
+    let set_pressure = |fi: &mut ForcedInduction, pressure: f64| {
+        fi.charge_pipe.mass =
+            pressure * fi.charge_pipe.volume / (fi.charge_pipe.gas_constant * fi.charge_pipe.temperature);
+    };
+    set_pressure(&mut fi, env().pressure * 6.0);
+    fi.advance_intake(1.0e-3, 0.0, env().pressure, &env(), &gas());
+    assert_eq!(fi.last_map_region(), compressor::MapRegion::Surge);
+    let moderate_severity = fi.surge_severity();
+    assert!(moderate_severity > 0.0);
+
+    set_pressure(&mut fi, env().pressure * 12.0);
+    fi.advance_intake(1.0e-3, 0.0, env().pressure, &env(), &gas());
+    assert_eq!(fi.last_map_region(), compressor::MapRegion::Surge);
+    assert!(
+        fi.surge_severity() > moderate_severity,
+        "a further-unreachable pressure ratio must read as more severe: \
+         {moderate_severity} then {}",
+        fi.surge_severity()
+    );
+}
+
+#[test]
+fn an_operating_point_inside_the_map_reports_no_surge_severity() {
+    let mut fi = forced_induction();
+    fi.advance_intake(1.0e-3, 0.02, env().pressure, &env(), &gas());
+    assert_ne!(fi.last_map_region(), compressor::MapRegion::Surge);
+    approx(fi.surge_severity(), 0.0, 1e-12);
+}
+
+#[test]
+fn vented_mass_is_exposed_only_with_a_blow_off_valve_fitted_and_venting() {
+    let mut bare = forced_induction();
+    bare.advance_intake(1.0e-3, 0.02, env().pressure, &env(), &gas());
+    approx(bare.last_blow_off_flow(), 0.0, 1e-12);
+
+    let mut valved = ForcedInduction {
+        blow_off: Some(BlowOffValve {
+            fitment: BlowOffFitment::Atmospheric,
+            max_flow_area: 3.0e-4,
+            spring_preload: 5_000.0,
+            opening_span: 15_000.0,
+        }),
+        ..forced_induction()
+    };
+    spool_up(&mut valved, 2.0);
+    // Let the charge pipe's own capacitance actually build boost under load
+    // before lifting, the same way `settled_charge_pipe_pressure` does.
+    for _ in 0..2_000 {
+        valved.advance_intake(1.0e-3, 0.02, env().pressure, &env(), &gas());
+    }
+    // A shut throttle with a spun-up compressor is exactly the lift-off-boost
+    // condition a dump valve exists for: the charge pipe sits well above the
+    // manifold's vacuum, past the valve's own spring preload.
+    valved.advance_intake(1.0e-3, 0.0, 0.5 * env().pressure, &env(), &gas());
+    assert!(
+        valved.last_blow_off_flow() > 0.0,
+        "a cracked blow-off valve must report the mass it is venting"
+    );
+}
+
+#[test]
+fn wastegate_open_fraction_is_exposed_only_with_a_wastegate_fitted_and_lifting() {
+    let mut bare = forced_induction();
+    bare.advance_exhaust(1.0e-3, &upstream(), env().pressure, 1.0);
+    approx(bare.wastegate_open_fraction(), 0.0, 1e-12);
+
+    let mut gated = ForcedInduction {
+        wastegate: Some(Wastegate {
+            fitment: crate::physics::turbine::WastegateFitment::Internal,
+            max_flow_area: 4.0e-4,
+            spring_preload: 5_000.0,
+            opening_span: 20_000.0,
+        }),
+        ..forced_induction()
+    };
+    let high_pressure = PortState {
+        pressure: env().pressure + 40_000.0,
+        ..upstream()
+    };
+    gated.advance_exhaust(1.0e-3, &high_pressure, env().pressure, 1.0);
+    assert!(
+        gated.wastegate_open_fraction() > 0.0,
+        "a wastegate lifted well past its spring preload must report open"
+    );
+    assert!(gated.wastegate_open_fraction() <= 1.0);
+}
