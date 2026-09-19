@@ -43,7 +43,7 @@ use crate::physics::engine_block::Plenum;
 use crate::physics::thermal::ThermalMass;
 use crate::physics::thermodynamics::{flow_function, PortConditions, PortState};
 use crate::physics::turbine::{
-    BearingType, BoostController, TurbineMap, TurboShaft, VgtActuator, Wastegate,
+    BearingType, BoostController, TurbineMap, TurboShaft, VgtActuator, Wastegate, WastegateFitment,
 };
 
 /// Smallest mass the plenum is allowed to hold [kg].
@@ -1198,15 +1198,116 @@ impl ForcedInduction {
     }
 }
 
+/// A wastegate fitment, and the closed-loop controller biasing it, if any.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WastegateSpec {
+    pub fitment: WastegateFitment,
+    /// Fully open bypass flow area [m^2].
+    pub max_flow_area: f64,
+    /// Manifold gauge pressure at which the spring alone starts to lift the
+    /// valve [Pa].
+    pub spring_preload: f64,
+    /// Gauge pressure span from just-cracked to fully open [Pa].
+    pub opening_span: f64,
+    pub boost_controller: Option<BoostControllerSpec>,
+}
+
+/// A closed-loop boost controller biasing a [`WastegateSpec`]'s threshold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoostControllerSpec {
+    /// Pressure ratio the loop tries to hold [-].
+    pub target_pressure_ratio: f64,
+    /// Proportional gain, pressure bias per unit of pressure-ratio error [Pa].
+    pub gain: f64,
+    /// Largest threshold reduction the actuator can command [Pa].
+    pub authority: f64,
+    /// First-order response time of the actuator itself [s].
+    pub actuator_lag: f64,
+}
+
+/// A blow-off / dump valve fitment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlowOffSpec {
+    pub fitment: BlowOffFitment,
+    /// Fully open vent flow area [m^2].
+    pub max_flow_area: f64,
+    /// Charge-pipe-minus-manifold differential at which the spring starts to
+    /// crack the valve [Pa].
+    pub spring_preload: f64,
+    /// Differential span from just-cracked to fully open [Pa].
+    pub opening_span: f64,
+}
+
+/// Named turbocharger hardware, deferred until an [`Environment`] and
+/// [`GasProperties`] are known to actually build — see [`Self::build`].
+///
+/// A preset carries this rather than a built [`ForcedInduction`] because it is
+/// defined before either is available; [`crate::bench::EnginePreset::block`]
+/// is what supplies them. The compressor and turbine maps are the stock ones
+/// for the named frame — see `docs/TURBO_PLAN.md`'s TB7 for giving each
+/// preset its own measured map instead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ForcedInductionSpec {
+    pub frame: compressor::FrameSize,
+    /// Polar inertia of wheel, shaft and compressor together [kg m^2].
+    pub inertia: f64,
+    /// Mechanical transmission efficiency between turbine and compressor wheels [-].
+    pub mechanical_efficiency: f64,
+    pub bearing: BearingType,
+    /// Capacitance between the compressor discharge and the throttle plate [m^3].
+    pub charge_pipe_volume: f64,
+    pub wastegate: Option<WastegateSpec>,
+    pub blow_off: Option<BlowOffSpec>,
+}
+
+impl ForcedInductionSpec {
+    /// Builds the hardware at rest in a given environment.
+    pub fn build(&self, env: &Environment, gas: &GasProperties) -> ForcedInduction {
+        let mut hardware = ForcedInduction::new(
+            CompressorMap::stock(self.frame),
+            TurbineMap::stock(self.frame),
+            self.inertia,
+            self.mechanical_efficiency,
+            self.bearing,
+            self.charge_pipe_volume,
+            None,
+            env,
+            gas,
+        );
+        if let Some(wg) = &self.wastegate {
+            hardware = hardware.with_wastegate(Wastegate {
+                fitment: wg.fitment,
+                max_flow_area: wg.max_flow_area,
+                spring_preload: wg.spring_preload,
+                opening_span: wg.opening_span,
+            });
+            if let Some(bc) = &wg.boost_controller {
+                hardware = hardware.with_boost_controller(BoostController::new(
+                    bc.target_pressure_ratio,
+                    bc.gain,
+                    bc.authority,
+                    bc.actuator_lag,
+                ));
+            }
+        }
+        if let Some(bov) = &self.blow_off {
+            hardware = hardware.with_blow_off(BlowOffValve {
+                fitment: bov.fitment,
+                max_flow_area: bov.max_flow_area,
+                spring_preload: bov.spring_preload,
+                opening_span: bov.opening_span,
+            });
+        }
+        hardware
+    }
+}
+
 /// How an engine breathes.
 ///
 /// A naturally aspirated engine has nothing here; a forced-induction one now
 /// carries real physics — see [`ForcedInduction`] — as well as the voicing
 /// that says what the hardware sounds like. Moved here from `crate::audio`
-/// by `docs/TURBO_PLAN.md`'s TB3, once boost stopped being purely a sound:
-/// the shaft and voicing fields below are still TB0-era audio proxies
-/// (`TurboModel`, `TurboVoicing`, ...), and stay that way until TB6 rewires
-/// them onto the real [`ForcedInduction::shaft`] this module now runs.
+/// by `docs/TURBO_PLAN.md`'s TB3, once boost stopped being purely a sound.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Induction {
     /// No compressor: no whistle, no surge, nothing between the firings.

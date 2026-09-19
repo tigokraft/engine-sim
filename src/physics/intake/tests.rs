@@ -844,6 +844,48 @@ fn a_heat_soaked_housing_delivers_a_lower_charge_density_at_the_same_operating_p
 }
 
 #[test]
+fn a_forced_induction_spec_builds_hardware_with_the_named_frame_and_fitments() {
+    let spec = ForcedInductionSpec {
+        frame: crate::physics::compressor::FrameSize::Medium,
+        inertia: 7.0e-5,
+        mechanical_efficiency: 0.97,
+        bearing: BearingType::BallBearing,
+        charge_pipe_volume: 2.0e-3,
+        wastegate: Some(WastegateSpec {
+            fitment: crate::physics::turbine::WastegateFitment::Internal,
+            max_flow_area: 4.0e-4,
+            spring_preload: 60_000.0,
+            opening_span: 20_000.0,
+            boost_controller: Some(BoostControllerSpec {
+                target_pressure_ratio: 1.8,
+                gain: 20_000.0,
+                authority: 40_000.0,
+                actuator_lag: 0.2,
+            }),
+        }),
+        blow_off: Some(BlowOffSpec {
+            fitment: BlowOffFitment::Atmospheric,
+            max_flow_area: 3.0e-4,
+            spring_preload: 5_000.0,
+            opening_span: 15_000.0,
+        }),
+    };
+
+    let hardware = spec.build(&env(), &gas());
+    assert_eq!(
+        hardware.compressor_map.blade_count(),
+        crate::physics::compressor::CompressorMap::stock(
+            crate::physics::compressor::FrameSize::Medium
+        )
+        .blade_count()
+    );
+    assert!(hardware.wastegate.is_some());
+    assert!(hardware.boost_controller.is_some());
+    assert!(hardware.blow_off.is_some());
+    approx(hardware.shaft.shaft_rpm(), 0.0, 1e-9);
+}
+
+#[test]
 fn compressor_power_accessor_matches_the_internal_reading() {
     let mut fi = forced_induction();
     spool_up(&mut fi, 1.0);
