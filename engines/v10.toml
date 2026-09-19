@@ -215,8 +215,6 @@ order = 1.8
 level = 0.024
 
 [induction.blow_off]
-threshold = 0.3499999940395355
-decay_time = 0.15000000596046448
 center_hz = 2800.0
 level = 0.04500000178813934
 

@@ -1216,7 +1216,7 @@ fn a_presets_shaft_and_its_voice_always_agree() {
         let block = preset.block(Environment::default());
         let fitted = preset.is_turbocharged();
         assert_eq!(
-            preset.snapshot_source(&block).has_turbo(),
+            preset.snapshot_source(&block).has_turbo(&block),
             fitted,
             "{}: the shaft disagrees with the preset",
             preset.name

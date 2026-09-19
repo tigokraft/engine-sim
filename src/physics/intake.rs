@@ -34,7 +34,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use crate::audio::{
-    BlowOffVoicing, CentrifugalVoicing, RootsVoicing, TurboModel, TurboVoicing, WastegateVoicing,
+    BlowOffVoicing, CentrifugalVoicing, RootsVoicing, TurboVoicing, WastegateVoicing,
 };
 use crate::environment::Environment;
 use crate::physics::compressor::{self, CompressorMap};
@@ -1312,11 +1312,12 @@ impl ForcedInductionSpec {
 pub enum Induction {
     /// No compressor: no whistle, no surge, nothing between the firings.
     NaturallyAspirated,
-    /// A turbocharger, with the shaft that drives the sound and its voicing.
+    /// A turbocharger. The shaft, blade count, compressor work, surge state,
+    /// blow-off flow and wastegate movement that drive the sound all come
+    /// from the block's own [`ForcedInduction`] each frame — see
+    /// `docs/TURBO_PLAN.md`'s TB6 — so this only carries what is heard.
     Turbocharged {
-        /// The shaft, spooling with throttle and speed.
-        shaft: TurboModel,
-        /// What that shaft is heard as.
+        /// What the shaft is heard as.
         voice: TurboVoicing,
         /// Optional blow-off / dump valve fitted to the charge pipe.
         blow_off: Option<BlowOffVoicing>,
@@ -1345,18 +1346,7 @@ impl Induction {
     /// than anything else here. This is what people mean when they say "turbo".
     pub const fn small_single() -> Self {
         Self::Turbocharged {
-            shaft: TurboModel {
-                max_shaft_rpm: 190_000.0,
-                reference_engine_rpm: 6_900.0,
-                spool_up: 0.42,
-                spool_down: 0.28,
-                shaft_rpm: 0.0,
-            },
-            voice: TurboVoicing {
-                order: 2.3,
-                reference_rpm: 160_000.0,
-                level: 0.028,
-            },
+            voice: TurboVoicing { level: 0.028 },
             blow_off: None,
             wastegate: None,
         }
@@ -1370,18 +1360,7 @@ impl Induction {
     /// dominates the note underneath it.
     pub const fn twin() -> Self {
         Self::Turbocharged {
-            shaft: TurboModel {
-                max_shaft_rpm: 172_000.0,
-                reference_engine_rpm: 7_100.0,
-                spool_up: 0.50,
-                spool_down: 0.32,
-                shaft_rpm: 0.0,
-            },
-            voice: TurboVoicing {
-                order: 1.9,
-                reference_rpm: 145_000.0,
-                level: 0.020,
-            },
+            voice: TurboVoicing { level: 0.020 },
             blow_off: None,
             wastegate: None,
         }
@@ -1398,18 +1377,7 @@ impl Induction {
     /// lower tone can carry that level without becoming shrill.
     pub const fn large_single() -> Self {
         Self::Turbocharged {
-            shaft: TurboModel {
-                max_shaft_rpm: 138_000.0,
-                reference_engine_rpm: 7_200.0,
-                spool_up: 0.95,
-                spool_down: 0.55,
-                shaft_rpm: 0.0,
-            },
-            voice: TurboVoicing {
-                order: 1.5,
-                reference_rpm: 116_000.0,
-                level: 0.031,
-            },
+            voice: TurboVoicing { level: 0.031 },
             blow_off: None,
             wastegate: None,
         }
@@ -1427,18 +1395,7 @@ impl Induction {
     /// the shaft reference is lower and the whistle sits lower with it.
     pub const fn variable_geometry() -> Self {
         Self::Turbocharged {
-            shaft: TurboModel {
-                max_shaft_rpm: 165_000.0,
-                reference_engine_rpm: 4_600.0,
-                spool_up: 0.30,
-                spool_down: 0.42,
-                shaft_rpm: 0.0,
-            },
-            voice: TurboVoicing {
-                order: 2.0,
-                reference_rpm: 132_000.0,
-                level: 0.026,
-            },
+            voice: TurboVoicing { level: 0.026 },
             blow_off: None,
             wastegate: None,
         }
@@ -1479,12 +1436,10 @@ impl Induction {
     pub const fn with_blow_off(self, bov: BlowOffVoicing) -> Self {
         match self {
             Self::Turbocharged {
-                shaft,
                 voice,
                 blow_off: _,
                 wastegate,
             } => Self::Turbocharged {
-                shaft,
                 voice,
                 blow_off: Some(bov),
                 wastegate,
@@ -1501,12 +1456,10 @@ impl Induction {
     pub const fn with_wastegate(self, wg: WastegateVoicing) -> Self {
         match self {
             Self::Turbocharged {
-                shaft,
                 voice,
                 blow_off,
                 wastegate: _,
             } => Self::Turbocharged {
-                shaft,
                 voice,
                 blow_off,
                 wastegate: Some(wg),
@@ -1523,16 +1476,6 @@ impl Induction {
                 | Self::RootsSupercharged { .. }
                 | Self::CentrifugalSupercharged { .. }
         )
-    }
-
-    /// The shaft to run, if there is one.
-    pub fn shaft(&self) -> Option<TurboModel> {
-        match *self {
-            Self::NaturallyAspirated
-            | Self::RootsSupercharged { .. }
-            | Self::CentrifugalSupercharged { .. } => None,
-            Self::Turbocharged { shaft, .. } => Some(shaft),
-        }
     }
 
     /// The voicing to mix, if there is one.

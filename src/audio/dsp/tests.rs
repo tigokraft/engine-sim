@@ -101,7 +101,12 @@ fn loaded_snapshot() -> EngineSnapshot {
         cylinder_intake_flow: [0.20 / 8.0; MAX_CYLINDERS],
         throttle: 0.8,
         turbo_rpm: 90_000.0,
-        turbo_surge: 0.0,
+        turbo_blade_count: 7,
+        turbo_compressor_power: 8_000.0,
+        turbo_surging: false,
+        turbo_surge_severity: 0.0,
+        turbo_blow_off_flow: 0.0,
+        turbo_wastegate_open_fraction: 0.0,
         unburnt_fuel_mass: 0.0,
         // Chen-Flynn on the shipped V8 at 3000 rpm under load.
         friction_mep: 1.5e5,
@@ -850,9 +855,9 @@ fn snapshot_stays_copy_and_free_of_indirection() {
 
     // Five cycle tables — pressure, the two port flows and the two valve
     // areas — the per-cylinder blowdown, intake flow and primary
-    // temperature arrays, twenty scalars and one padded bool. Every byte
-    // accounted for is a byte that is not a pointer.
-    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 20 * 4 + 4;
+    // temperature arrays, twenty-four scalars and two bools sharing one
+    // padded word. Every byte accounted for is a byte that is not a pointer.
+    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 24 * 4 + 4;
     assert_eq!(std::mem::size_of::<EngineSnapshot>(), expected);
 }
 
@@ -872,7 +877,12 @@ fn nan_snapshot_cannot_reach_the_output() {
         cylinder_intake_flow: [f32::NAN; MAX_CYLINDERS],
         throttle: f32::INFINITY,
         turbo_rpm: f32::NAN,
-        turbo_surge: f32::NAN,
+        turbo_blade_count: 7,
+        turbo_compressor_power: f32::NAN,
+        turbo_surging: true,
+        turbo_surge_severity: f32::NAN,
+        turbo_blow_off_flow: f32::NAN,
+        turbo_wastegate_open_fraction: f32::NAN,
         unburnt_fuel_mass: f32::NAN,
         friction_mep: f32::NAN,
         cold_fraction: f32::NAN,
@@ -1360,7 +1370,10 @@ fn surge_flutter_modulates_at_the_surge_rate() {
     snapshot.blowdown_delta = [0.0; MAX_CYLINDERS];
     snapshot.intake_mass_flow = 0.0;
     snapshot.turbo_rpm = 120_000.0;
-    snapshot.turbo_surge = 1.0;
+    snapshot.turbo_blade_count = 7;
+    snapshot.turbo_compressor_power = 12_000.0;
+    snapshot.turbo_surging = true;
+    snapshot.turbo_surge_severity = 1.0;
     synth.set_snapshot(&snapshot);
     render(&mut synth, 48_000);
 
@@ -1395,7 +1408,10 @@ fn only_a_fitted_turbo_makes_turbo_sound() {
         snapshot.blowdown_delta = [0.0; MAX_CYLINDERS];
         snapshot.intake_mass_flow = 0.0;
         snapshot.turbo_rpm = 150_000.0;
-        snapshot.turbo_surge = 0.8;
+        snapshot.turbo_blade_count = 7;
+        snapshot.turbo_compressor_power = 12_000.0;
+        snapshot.turbo_surging = true;
+        snapshot.turbo_surge_severity = 0.8;
         synth.set_snapshot(&snapshot);
         render(&mut synth, 48_000); // settle
         peak(&render(&mut synth, 48_000))
@@ -3262,42 +3278,103 @@ fn centrifugal_supercharger_whine_tracks_shaft_order_without_lag() {
 }
 
 #[test]
-fn dump_valve_fires_on_lift_with_boost_present_and_never_without_boost() {
-    let voicing = BlowOffVoicing::default();
-    let ref_rpm = 130_000.0;
-    let mut noise = Noise::new(42);
-
-    // Case 1: Lift without boost (turbo shaft not spinning)
-    let mut voice = BlowOffVoice::new(FS);
-    // Throttle opened without boost
-    voice.tune(&voicing, 1.0, 0.0, ref_rpm);
-    // Driver lifts
-    voice.tune(&voicing, 0.0, 0.0, ref_rpm);
-    assert_eq!(
-        voice.envelope, 0.0,
-        "dump valve must not trigger without boost"
+fn turbo_whistle_pitches_at_shaft_speed_times_blade_count() {
+    // The blade-pass frequency, exactly — see `docs/TURBO_PLAN.md`'s TB6.
+    let mut voice = TurboVoice::new(FS);
+    let shaft_rpm = 90_000.0f32;
+    let blade_count = 7u32;
+    voice.tune(shaft_rpm, blade_count, 12_000.0, false, 0.0);
+    // Let the smoothed target settle.
+    let mut noise = Noise::new(1);
+    for _ in 0..200_000 {
+        voice.process(&mut noise);
+    }
+    let expected_hz = shaft_rpm / 60.0 * blade_count as f32;
+    assert!(
+        (voice.tone_hz.value() - expected_hz).abs() < 1.0,
+        "expected {expected_hz} Hz, got {}",
+        voice.tone_hz.value()
     );
+}
+
+#[test]
+fn turbo_whistle_is_quieter_at_the_same_speed_with_less_compressor_work() {
+    // A compressor moving no air is silent however fast it turns — level
+    // comes from real shaft power, not from speed alone.
+    let same_shaft_rpm = 120_000.0;
+    let level = |compressor_power: f32| {
+        let mut voice = TurboVoice::new(FS);
+        voice.tune(same_shaft_rpm, 7, compressor_power, false, 0.0);
+        let mut noise = Noise::new(7);
+        let mut sum = 0.0f32;
+        for _ in 0..5_000 {
+            sum += voice.process(&mut noise).powi(2);
+        }
+        sum
+    };
+    let closed_throttle = level(200.0); // spinning on pumped air, doing little work
+    let flowing_air = level(12_000.0); // the same shaft speed, genuinely loaded
+    assert!(
+        closed_throttle < flowing_air,
+        "a compressor doing no work must be quieter at the same shaft speed: \
+         closed={closed_throttle}, flowing={flowing_air}"
+    );
+}
+
+#[test]
+fn turbo_surge_flutter_rate_matches_the_measured_period_not_a_constant() {
+    // Drive two different, known surge periods through `tune` and check the
+    // flutter locks to each one rather than to a fixed function of severity.
+    let flutter_hz_after_cycling = |period_s: f32| {
+        let mut voice = TurboVoice::new(FS);
+        let ticks_per_cycle = (period_s * FS / CONTROL_BLOCK as f32).round() as usize;
+        // A few full on/off cycles so the measured period has settled.
+        for cycle in 0..8 {
+            for tick in 0..ticks_per_cycle {
+                let surging = tick == 0 && cycle > 0;
+                voice.tune(100_000.0, 7, 12_000.0, surging, if surging { 0.5 } else { 0.0 });
+            }
+        }
+        voice.flutter_hz.target()
+    };
+
+    let fast = flutter_hz_after_cycling(1.0 / 25.0);
+    let slow = flutter_hz_after_cycling(1.0 / 8.0);
+    assert!(
+        (fast - 25.0).abs() < 2.0,
+        "expected the flutter to lock to the measured 25 Hz period, got {fast}"
+    );
+    assert!(
+        (slow - 8.0).abs() < 1.0,
+        "expected the flutter to lock to the measured 8 Hz period, got {slow}"
+    );
+    assert!(
+        fast != slow,
+        "flutter rate must come from the measured period, not a constant"
+    );
+}
+
+#[test]
+fn dump_valve_is_silent_with_no_vented_flow_and_loud_with_some() {
+    let voicing = BlowOffVoicing::default();
+    let mut noise = Noise::new(42);
+    let mut voice = BlowOffVoice::new(FS);
+
+    // No vented mass at all: the valve is not venting, so it is not heard,
+    // regardless of what the throttle or the shaft are doing — see
+    // `docs/TURBO_PLAN.md`'s TB6.
+    voice.tune(&voicing, 0.0);
     let mut silent_sum = 0.0f32;
     for _ in 0..2000 {
         silent_sum += voice.process(&mut noise).abs();
     }
     assert_eq!(
         silent_sum, 0.0,
-        "dump valve without boost must produce zero audio"
+        "dump valve without vented flow must produce zero audio"
     );
 
-    // Case 2: Lift with boost (turbo spinning fast)
-    // Throttle opened with boost
-    voice.tune(&voicing, 1.0, 110_000.0, ref_rpm);
-    // Driver lifts
-    voice.tune(&voicing, 0.0, 110_000.0, ref_rpm);
-    let initial_env = voice.envelope;
-    assert!(
-        initial_env > 0.5,
-        "dump valve must trigger on lift with boost present, got envelope {initial_env}"
-    );
-
-    // Process venting whoosh
+    // A real vent, at the reference flow: loud.
+    voice.tune(&voicing, REFERENCE_BLOW_OFF_FLOW);
     let mut whoosh_sum = 0.0f32;
     for _ in 0..2000 {
         let s = voice.process(&mut noise);
@@ -3306,56 +3383,63 @@ fn dump_valve_fires_on_lift_with_boost_present_and_never_without_boost() {
     }
     assert!(
         whoosh_sum > 1.0,
-        "dump valve with boost must produce audible venting whoosh"
-    );
-    assert!(
-        voice.envelope < initial_env,
-        "dump valve envelope must decay while venting"
+        "dump valve with real vented flow must produce audible venting whoosh"
     );
 
-    // Advance further (~0.5s) so the envelope decays fully
+    // And the flow itself is the whole envelope: shutting it off falls
+    // silent again in one smoothing window, not a hand-picked decay time.
+    voice.tune(&voicing, 0.0);
     for _ in 0..24_000 {
         voice.process(&mut noise);
     }
+    let mut settled_sum = 0.0f32;
+    for _ in 0..2000 {
+        settled_sum += voice.process(&mut noise).abs();
+    }
     assert!(
-        voice.envelope < 0.05,
-        "dump valve envelope should decay toward zero over half a second, got {}",
-        voice.envelope
+        settled_sum < 1e-3,
+        "dump valve should fall silent once the vented flow stops: {settled_sum}"
     );
 }
 
 #[test]
-fn wastegate_chatter_flutters_at_high_boost_under_load() {
+fn wastegate_chatter_appears_only_while_the_gate_is_actually_moving() {
     let voicing = WastegateVoicing::default();
-    let ref_rpm = 130_000.0;
     let mut noise = Noise::new(1234);
     let mut voice = WastegateVoice::new(FS);
+    // Establish where the gate is sitting before measuring: the very first
+    // reading is a jump from the voice's own rest state, not a real gate
+    // movement.
+    voice.tune(&voicing, 0.8);
 
-    // Under low throttle or low boost, wastegate stays quiet
-    voice.tune(&voicing, 0.2, 50_000.0, ref_rpm);
+    // Sitting open and stable, however far open: no movement, no chatter —
+    // see `docs/TURBO_PLAN.md`'s TB6.
     let mut quiet_sum = 0.0f32;
     for _ in 0..1000 {
+        voice.tune(&voicing, 0.8);
         quiet_sum += voice.process(&mut noise).abs();
     }
     assert_eq!(
         quiet_sum, 0.0,
-        "wastegate must not chatter below boost and load threshold"
+        "a wastegate sitting open and stable must not chatter"
     );
 
-    // Under high boost and heavy throttle, wastegate flutters
-    voice.tune(&voicing, 1.0, 125_000.0, ref_rpm);
-    // Advance smoothing
-    for _ in 0..500 {
-        voice.process(&mut noise);
-    }
+    // Hunting: the open fraction swings hard every tick.
     let mut chatter_sum = 0.0f32;
-    for _ in 0..1000 {
+    for i in 0..1000 {
+        let open_fraction = if i % 2 == 0 { 0.9 } else { 0.1 };
+        voice.tune(&voicing, open_fraction);
         let s = voice.process(&mut noise);
         assert!(s.is_finite());
         chatter_sum += s.abs();
     }
     assert!(
         chatter_sum > 0.1,
-        "wastegate must chatter under high boost and heavy load, got sum {chatter_sum}"
+        "a hunting wastegate must chatter, got sum {chatter_sum}"
     );
+}
+
+#[test]
+fn zzz_print_snapshot_size() {
+    eprintln!("size = {}", std::mem::size_of::<EngineSnapshot>());
 }

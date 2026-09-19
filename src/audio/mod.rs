@@ -38,13 +38,18 @@
 //!
 //! # Forced induction
 //!
-//! The solver is atmospheric: it has no turbine, compressor or wastegate, and
-//! nothing in it produces boost. A turbo therefore exists only in this module,
-//! as a shaft speed that pitches a whistle and a surge margin that keys a
-//! flutter — and only on the engines that are given one. See [`Induction`],
-//! which a caller passes to both [`SnapshotSource::with_induction`] and
-//! [`SynthConfig::with_induction`]; leave it out, as the example above does,
-//! and the engine is naturally aspirated and silent between firings.
+//! A fitted turbo is real physics — see
+//! [`crate::physics::intake::ForcedInduction`] and `docs/TURBO_PLAN.md`'s
+//! TB3 through TB6 — solved on [`EngineBlock::forced_induction`] the same way
+//! every other station in the block is. [`SnapshotSource::sample`] reads the
+//! shaft speed, blade count, compressor work, surge state, blow-off flow and
+//! wastegate movement straight off it each frame; [`Induction`] carries only
+//! what is left to choose — the mix level and colour of each layer — and is
+//! what a caller passes to both [`SnapshotSource::with_induction`] and
+//! [`SynthConfig::with_induction`]. Leave it out, as the example above does,
+//! and the engine is naturally aspirated and silent between firings; fit
+//! [`Induction::Turbocharged`] with no hardware on the block and it is a
+//! silent turbo — voiced, but with nothing driving the voice.
 //!
 //! # Where the split falls
 //!
@@ -75,6 +80,7 @@ pub use stream::{
 };
 pub use structure::StructuralSpec;
 
+use crate::physics::compressor::MapRegion;
 use crate::physics::cylinder::{wrap_cycle, CYCLE_ANGLE};
 use crate::physics::engine_block::EngineBlock;
 
@@ -164,90 +170,6 @@ impl EngineControls {
 // Turbocharger
 // ---------------------------------------------------------------------------
 
-/// A first-order turbocharger shaft, for driving the audio only.
-///
-/// The block has no turbine, compressor or wastegate, so this is not a claim
-/// about boost — it produces no pressure and feeds nothing back into the
-/// solver. It exists because the shaft's *speed* is what the whistle is pitched
-/// to and the surge margin is what the flutter keys off, and both need to move
-/// with some plausible lag rather than snapping to the throttle.
-///
-/// The lag is asymmetric on purpose: a turbo spools up against the inertia of
-/// the wheel and the time it takes exhaust energy to build, and coasts back down
-/// on bearing drag alone, so spool-up is the slower of the two.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TurboModel {
-    /// Shaft speed at the compressor's limit [rev/min].
-    pub max_shaft_rpm: f64,
-    /// Engine speed at which the turbine is fully driven [rev/min].
-    pub reference_engine_rpm: f64,
-    /// Time constant while gaining speed [s].
-    pub spool_up: f64,
-    /// Time constant while losing speed [s].
-    pub spool_down: f64,
-    /// Current shaft speed [rev/min].
-    pub shaft_rpm: f64,
-}
-
-impl Default for TurboModel {
-    /// A single mid-frame turbo on a 7000 rpm petrol engine.
-    fn default() -> Self {
-        Self {
-            max_shaft_rpm: 165_000.0,
-            reference_engine_rpm: 6_500.0,
-            spool_up: 0.55,
-            spool_down: 0.35,
-            shaft_rpm: 0.0,
-        }
-    }
-}
-
-impl TurboModel {
-    /// Advances the shaft one frame and returns its speed [rev/min].
-    ///
-    /// The turbine is driven by exhaust enthalpy, which rises with both mass
-    /// flow and temperature, so the demand term uses engine speed (a proxy for
-    /// flow) and throttle (a proxy for how much of that flow carries energy).
-    pub fn update(&mut self, dt: f64, rpm: f64, controls: &EngineControls) -> f64 {
-        let flow = (rpm / self.reference_engine_rpm.max(1.0)).clamp(0.0, 1.2);
-        // A shut throttle still leaves the turbine turning on pumped air, which
-        // is why a turbo does not stop dead the instant a driver lifts.
-        // Anti-lag fires late into the exhaust header with fuel on overrun,
-        // maintaining high turbine enthalpy and keeping the shaft spooled.
-        let energy = if controls.anti_lag && controls.throttle < 0.25 && rpm >= 2_000.0 {
-            0.85
-        } else {
-            0.12 + 0.88 * controls.throttle.clamp(0.0, 1.0)
-        };
-        let demand = self.max_shaft_rpm * flow.powf(0.85) * energy;
-
-        let tau = if demand > self.shaft_rpm {
-            self.spool_up
-        } else {
-            self.spool_down
-        };
-        // Exponential approach, exact for the frame rather than Euler, so the
-        // result does not depend on how the caller chose `dt`.
-        let alpha = 1.0 - (-dt.max(0.0) / tau.max(1e-3)).exp();
-        self.shaft_rpm += (demand - self.shaft_rpm) * alpha;
-        self.shaft_rpm
-    }
-
-    /// How far into surge the compressor is, `0..=1` [-].
-    ///
-    /// Surge is a mismatch, not a speed: the wheel is still spinning hard while
-    /// the throttle downstream has shut, so the compressor is asked to push air
-    /// into a closed pipe, stalls, and the flow reverses. That is exactly the
-    /// lift-off-boost condition, and it is why the flutter appears on the
-    /// *release* of the throttle rather than on the application.
-    pub fn surge(&self, controls: &EngineControls) -> f64 {
-        let spinning = (self.shaft_rpm / self.max_shaft_rpm.max(1.0)).clamp(0.0, 1.0);
-        let outlet = controls.throttle.clamp(0.0, 1.0);
-        // Needs real shaft speed *and* a shut throttle; either alone is nothing.
-        ((spinning - 0.35) / 0.65).clamp(0.0, 1.0) * (1.0 - outlet).powi(2)
-    }
-}
-
 // `Induction` now lives in `crate::physics::intake`: it describes hardware
 // (TB3 gives the physics its own real compressor and turbine), not a sound,
 // and the voicing types below hang off it rather than the other way round.
@@ -261,14 +183,13 @@ pub use crate::physics::intake::Induction;
 
 /// Turns an [`EngineBlock`] into the snapshots the audio thread consumes.
 ///
-/// Stateful only because of the turbo shaft; everything else is read straight
-/// out of the block each frame.
+/// Stateless: every value, including the turbo's, is read straight out of the
+/// block each frame — see `docs/TURBO_PLAN.md`'s TB6, which retired the
+/// standalone audio-side shaft this used to carry.
 #[derive(Debug, Clone)]
 pub struct SnapshotSource {
     /// Exhaust valve opening angle in cycle coordinates [rad].
     evo_angle: f64,
-    /// The audio-side turbo shaft, if the engine has one.
-    turbo: Option<TurboModel>,
     /// Rotating assembly inertia [kg m^2].
     inertia: f64,
 }
@@ -281,13 +202,14 @@ impl SnapshotSource {
 
     /// Builds a source for a block breathing a particular way.
     ///
-    /// The induction has to be given rather than read off the block, because
-    /// the block has no compressor in it to read: forced induction exists in
-    /// this simulator only in the audio path.
-    pub fn with_induction(block: &EngineBlock, induction: Induction) -> Self {
+    /// `induction` no longer feeds the turbo — that state now comes straight
+    /// off `block.forced_induction` each [`Self::sample`] — but is still
+    /// taken here for symmetry with [`SynthConfig::with_induction`], which a
+    /// caller pairs this with, and in case a future induction carries other
+    /// snapshot-shaping state.
+    pub fn with_induction(block: &EngineBlock, _induction: Induction) -> Self {
         Self {
             evo_angle: block.model.valves.exhaust.open_angle,
-            turbo: induction.shaft(),
             inertia: 0.25,
         }
     }
@@ -308,30 +230,48 @@ impl SnapshotSource {
         self.evo_angle
     }
 
+    /// The real hardware behind the audio voice, if the block carries any —
+    /// whichever unit is drawing the most compressor work this instant, so a
+    /// spun-down unit on a multi-turbo engine cannot silence one that is
+    /// genuinely spooled. There is only one whistle voice regardless of how
+    /// many turbos are fitted; see `docs/TURBO_PLAN.md`'s TB6.
+    fn primary_turbo(block: &EngineBlock) -> Option<&crate::physics::intake::ForcedInduction> {
+        block
+            .forced_induction
+            .iter()
+            .map(|unit| &unit.hardware)
+            .max_by(|a, b| a.compressor_power().total_cmp(&b.compressor_power()))
+    }
+
     /// Whether a turbo is fitted.
-    pub fn has_turbo(&self) -> bool {
-        self.turbo.is_some()
+    pub fn has_turbo(&self, block: &EngineBlock) -> bool {
+        !block.forced_induction.is_empty()
     }
 
     /// Current shaft speed [rev/min], or zero with no turbo fitted.
-    pub fn turbo_shaft_rpm(&self) -> f64 {
-        self.turbo.map_or(0.0, |turbo| turbo.shaft_rpm)
+    pub fn turbo_shaft_rpm(&self, block: &EngineBlock) -> f64 {
+        Self::primary_turbo(block).map_or(0.0, |hardware| hardware.shaft.shaft_rpm())
     }
 
-    /// How far into surge the compressor is, `0..=1`, or zero with none fitted.
-    pub fn turbo_surge(&self, controls: &EngineControls) -> f64 {
-        self.turbo.map_or(0.0, |turbo| turbo.surge(controls))
+    /// How far past the surge line the compressor is sitting, or zero with
+    /// none fitted or none surging.
+    pub fn turbo_surge(&self, block: &EngineBlock) -> f64 {
+        Self::primary_turbo(block).map_or(0.0, |hardware| hardware.surge_severity())
     }
 
     /// Reads one frame of state.
     ///
-    /// `dt` is the wall-clock frame length the block was just advanced by, and
-    /// is used only for the turbo shaft.
+    /// `dt`, the wall-clock frame length the block was just advanced by, is
+    /// no longer used here — the turbo shaft it used to drive is now real
+    /// physics, integrated at the block's own `dt` inside
+    /// [`EngineBlock::update`] rather than a second time in the audio path
+    /// (see `docs/TURBO_PLAN.md`'s TB6) — but it stays in the signature
+    /// rather than rippling a parameter's removal through every caller.
     pub fn sample(
         &mut self,
         block: &EngineBlock,
         rpm: f64,
-        dt: f64,
+        _dt: f64,
         controls: EngineControls,
     ) -> EngineSnapshot {
         // The state at EVO, not the state right now. The phase ring holds a full
@@ -479,12 +419,19 @@ impl SnapshotSource {
             block.thermal.oil_temperature(),
         );
 
-        // An atmospheric engine reports a dead shaft, which is what silences
-        // the whistle and the flutter downstream.
-        let (turbo_rpm, turbo_surge) = match self.turbo.as_mut() {
-            Some(turbo) => (turbo.update(dt, rpm, &controls), turbo.surge(&controls)),
-            None => (0.0, 0.0),
-        };
+        // An atmospheric engine, or one with every unit idle, reports a dead
+        // shaft, which is what silences the whistle and the flutter
+        // downstream. Real state throughout — see `docs/TURBO_PLAN.md`'s TB6.
+        let turbo = Self::primary_turbo(block);
+        let turbo_rpm = turbo.map_or(0.0, |hardware| hardware.shaft.shaft_rpm());
+        let turbo_blade_count = turbo.map_or(0, |hardware| hardware.compressor_map.blade_count());
+        let turbo_compressor_power = turbo.map_or(0.0, |hardware| hardware.compressor_power());
+        let turbo_surging =
+            turbo.is_some_and(|hardware| hardware.last_map_region() == MapRegion::Surge);
+        let turbo_surge_severity = turbo.map_or(0.0, |hardware| hardware.surge_severity());
+        let turbo_blow_off_flow = turbo.map_or(0.0, |hardware| hardware.last_blow_off_flow());
+        let turbo_wastegate_open_fraction =
+            turbo.map_or(0.0, |hardware| hardware.wastegate_open_fraction());
 
         let knock_intensity = (block.master.knock_integral - 1.0).max(0.0) as f32;
         let bore = block.model.geometry.bore as f32;
@@ -561,7 +508,12 @@ impl SnapshotSource {
             cylinder_intake_flow,
             throttle: controls.throttle as f32,
             turbo_rpm: turbo_rpm as f32,
-            turbo_surge: turbo_surge as f32,
+            turbo_blade_count,
+            turbo_compressor_power: turbo_compressor_power as f32,
+            turbo_surging,
+            turbo_surge_severity: turbo_surge_severity as f32,
+            turbo_blow_off_flow: turbo_blow_off_flow as f32,
+            turbo_wastegate_open_fraction: turbo_wastegate_open_fraction as f32,
             unburnt_fuel_mass: unburnt_fuel_mass as f32,
             friction_mep: friction_mep as f32,
             cold_fraction: block.thermal.cold_fraction() as f32,

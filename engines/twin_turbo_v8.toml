@@ -202,18 +202,11 @@ temperature = 300.0
 
 [induction]
 type = "Turbocharged"
-max_shaft_rpm = 172000.0
-reference_engine_rpm = 7100.0
-spool_up = 0.5
-spool_down = 0.32
-order = 1.9
-reference_rpm = 145000.0
 level = 0.02
 
 [induction.wastegate]
 flutter_hz = 65.0
 rattle_hz = 1800.0
-threshold = 0.75
 level = 0.02500000037252903
 
 [induction.hardware]

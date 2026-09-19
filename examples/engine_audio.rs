@@ -31,14 +31,33 @@ use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::audio::{EngineAudio, Induction, SnapshotSource, SynthConfig};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
+use rust_engine_sim::physics::compressor::FrameSize;
+use rust_engine_sim::physics::intake::ForcedInductionSpec;
+use rust_engine_sim::physics::turbine::BearingType;
 
-/// The induction fitted to this example's V8.
+/// The catalogue V8 with a demo pair of turbos fitted, one per bank.
 ///
-/// The block itself is atmospheric, and so is the catalogue engine it is built
-/// from; forced induction lives in the audio path, and this example bolts on a
-/// pair because the lift-off surge is one of the layers it sets out to
-/// demonstrate.
-const DEMO_INDUCTION: Induction = Induction::twin();
+/// The catalogue engine is atmospheric (it wears a Roots blower), and the
+/// lift-off surge is one of the layers this example sets out to demonstrate,
+/// so it fits its own hardware — both the real turbos the block now solves
+/// and the voicing that says what they sound like. See
+/// `docs/TURBO_PLAN.md`'s TB6, which retired the audio-only proxy this demo
+/// used to get by on.
+fn demo_preset() -> EnginePreset {
+    let mut preset = EnginePreset::cross_plane_v8();
+    preset.induction = Induction::twin();
+    let per_bank = ForcedInductionSpec {
+        frame: FrameSize::Small,
+        inertia: 4.0e-5,
+        mechanical_efficiency: 0.97,
+        bearing: BearingType::BallBearing,
+        charge_pipe_volume: 1.2e-3,
+        wastegate: None,
+        blow_off: None,
+    };
+    preset.forced_induction = vec![(per_bank, vec![0], false), (per_bank, vec![1], false)];
+    preset
+}
 
 // ---------------------------------------------------------------------------
 // The drive cycle
@@ -83,7 +102,7 @@ fn drive_cycle(seconds: f64) -> RenderScript {
 // ---------------------------------------------------------------------------
 
 fn run_live(seconds: f64, gain: f64) -> Result<()> {
-    let preset = EnginePreset::cross_plane_v8();
+    let preset = demo_preset();
     let script = drive_cycle(seconds);
     let mut block = preset.block(Environment::default());
     let dt = 1.0 / PHYSICS_HZ;
@@ -93,7 +112,7 @@ fn run_live(seconds: f64, gain: f64) -> Result<()> {
 
     // The sample rate here is provisional: `EngineAudio` overwrites it with
     // whatever the device negotiates before building the synth.
-    let mut config = SynthConfig::from_block(&block, 48_000.0).with_induction(DEMO_INDUCTION);
+    let mut config = SynthConfig::from_block(&block, 48_000.0).with_induction(preset.induction);
     config.master_gain *= gain;
 
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
@@ -119,7 +138,7 @@ fn run_live(seconds: f64, gain: f64) -> Result<()> {
     }
     println!("\nrunning a {seconds:.0} s drive cycle at gain {gain:.2}\n");
 
-    let mut source = SnapshotSource::with_induction(&block, DEMO_INDUCTION);
+    let mut source = SnapshotSource::with_induction(&block, preset.induction);
     let start = Instant::now();
     let mut next_report = 1.0;
     let mut next_step = start;
@@ -140,7 +159,7 @@ fn run_live(seconds: f64, gain: f64) -> Result<()> {
                 "  t={elapsed:5.1}s  {rpm:6.0} rpm  throttle {:.2}  turbo {:6.0} rpm  \
                  peak {:.3}  callbacks {:6}  starved {:.1}%  errors {}  dropped {}",
                 controls.throttle,
-                source.turbo_shaft_rpm(),
+                source.turbo_shaft_rpm(&block),
                 stats.peak(),
                 stats.callbacks(),
                 stats.starvation_ratio() * 100.0,
@@ -204,10 +223,10 @@ fn main() -> Result<()> {
     match offline {
         None => run_live(seconds, gain),
         Some(path) => {
-            let preset = EnginePreset::cross_plane_v8();
+            let preset = demo_preset();
             let script = drive_cycle(seconds);
             let render = RenderPlan::new(&preset, &script)
-                .with_induction(DEMO_INDUCTION)
+                .with_induction(preset.induction)
                 .with_gain(gain)
                 .render();
             let report = render.continuity();

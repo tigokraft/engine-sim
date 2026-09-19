@@ -224,10 +224,29 @@ pub struct EngineSnapshot {
     pub cylinder_intake_flow: [f32; MAX_CYLINDERS],
     /// Throttle position, `0..=1` [-].
     pub throttle: f32,
-    /// Turbocharger shaft speed [rev/min].
+    /// Turbocharger shaft speed [rev/min], solved from real turbine and
+    /// compressor maps rather than a proxy — see `docs/TURBO_PLAN.md`'s TB6.
+    /// Zero with no turbo fitted.
     pub turbo_rpm: f32,
-    /// Compressor surge severity, `0..=1` [-].
-    pub turbo_surge: f32,
+    /// Number of blades on the compressor wheel this shaft is turning.
+    /// Meaningless (and zero) with no turbo fitted.
+    pub turbo_blade_count: u32,
+    /// Shaft power the compressor is drawing [W] — the real quantity a
+    /// whistle should be loud with, since a wheel moving no air is silent
+    /// however fast it turns. Zero with no turbo fitted.
+    pub turbo_compressor_power: f32,
+    /// Whether the compressor is being asked for more pressure ratio than
+    /// its map can make at the current corrected speed — a real map
+    /// crossing, not a speed-and-throttle heuristic.
+    pub turbo_surging: bool,
+    /// How far past the surge line the demand sits, `0.0` off it entirely
+    /// and rising with the pressure ratio overshoot [-].
+    pub turbo_surge_severity: f32,
+    /// Mass flow currently venting through a fitted blow-off valve [kg/s].
+    /// Zero with none fitted or none venting.
+    pub turbo_blow_off_flow: f32,
+    /// Fraction open, `0..=1`, of a fitted wastegate. Zero with none fitted.
+    pub turbo_wastegate_open_fraction: f32,
     /// Unburnt fuel mass being dumped into the exhaust per cycle [kg].
     pub unburnt_fuel_mass: f32,
     /// Chen-Flynn friction mean effective pressure [Pa].
@@ -362,7 +381,12 @@ impl Default for EngineSnapshot {
             cylinder_intake_flow: [0.0; MAX_CYLINDERS],
             throttle: 0.0,
             turbo_rpm: 0.0,
-            turbo_surge: 0.0,
+            turbo_blade_count: 0,
+            turbo_compressor_power: 0.0,
+            turbo_surging: false,
+            turbo_surge_severity: 0.0,
+            turbo_blow_off_flow: 0.0,
+            turbo_wastegate_open_fraction: 0.0,
             unburnt_fuel_mass: 0.0,
             friction_mep: 0.0,
             cold_fraction: 0.0,
@@ -444,7 +468,10 @@ impl EngineSnapshot {
         }
         guard!(throttle, 0.0, 1.0);
         guard!(turbo_rpm, 0.0, 400_000.0);
-        guard!(turbo_surge, 0.0, 1.0);
+        guard!(turbo_compressor_power, 0.0, 200_000.0);
+        guard!(turbo_surge_severity, 0.0, 5.0);
+        guard!(turbo_blow_off_flow, 0.0, 2.0);
+        guard!(turbo_wastegate_open_fraction, 0.0, 1.0);
         guard!(unburnt_fuel_mass, 0.0, 1.0);
         guard!(friction_mep, 0.0, 2.0e6);
         guard!(cold_fraction, 0.0, 1.0);
@@ -518,31 +545,13 @@ pub struct CylinderTap {
 /// Static description of the engine's acoustic plumbing.
 /// What a fitted turbocharger sounds like.
 ///
-/// This is the compressor's *voice*, kept apart from
-/// [`crate::audio::TurboModel`], which is its shaft. The shaft says how fast
-/// the wheel is turning; this says what a wheel turning that fast is heard as,
-/// and it is what separates a small twin-scroll unit on a two-litre four from
-/// the truck-sized single hung off a drag six.
+/// The shaft speed, blade count, and compressor work that pitch and level the
+/// tone are read from the real turbo hardware each frame — see
+/// [`EngineSnapshot::turbo_rpm`] and `docs/TURBO_PLAN.md`'s TB6 — so all this
+/// carries is the one thing that is a voicing choice rather than a solved
+/// quantity: how loud the result sits in the mix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TurboVoicing {
-    /// Order of the turbo tone relative to shaft speed [-].
-    ///
-    /// True blade-pass frequency is shaft speed times blade count, which for a
-    /// modern compressor wheel at full song is above 25 kHz — inaudible, and
-    /// above Nyquist. The tone people actually hear is a lower circumferential
-    /// order of the same wheel, so this is left as a tuning parameter rather
-    /// than hard-wired to a blade count. A larger wheel turns slower for the
-    /// same air, so a big single is voiced at a lower order than a small twin;
-    /// order and speed together have to keep the tone inside the audible band
-    /// and below the anti-alias ceiling `TurboVoice::tune` applies — a wheel
-    /// voiced too high simply pins against that clamp and whistles at a fixed
-    /// pitch no matter what the shaft is doing.
-    pub order: f64,
-    /// Shaft speed at which the turbo tone reaches full level [rev/min].
-    ///
-    /// Belongs a little under the shaft's own limit, so the whistle arrives
-    /// before the compressor runs out of wheel rather than exactly with it.
-    pub reference_rpm: f64,
     /// Level of the turbo layer in the mix [-].
     ///
     /// Measured against a unity-RMS source — see `TURBO_UNITY_RMS` — so it is
@@ -556,11 +565,7 @@ pub struct TurboVoicing {
 impl Default for TurboVoicing {
     /// A single mid-frame turbo: present, but not the thing you hear first.
     fn default() -> Self {
-        Self {
-            order: 2.5,
-            reference_rpm: 130_000.0,
-            level: 0.018,
-        }
+        Self { level: 0.018 }
     }
 }
 
@@ -646,13 +651,12 @@ impl Default for CentrifugalVoicing {
 /// Distinct from compressor surge flutter: rather than periodic cyclic stall
 /// pulses chuffing through the compressor inlet, a dump valve vents trapped
 /// charge air into the atmosphere upon throttle lift under boost as a smooth,
-/// broadband whoosh.
+/// broadband whoosh. Whether it opens at all, and how much and for how long
+/// it vents, comes from the real valve's own vented mass flow — see
+/// [`EngineSnapshot::turbo_blow_off_flow`] and `docs/TURBO_PLAN.md`'s TB6 —
+/// so this carries only the tone's colour and the mix level.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlowOffVoicing {
-    /// Compressor speed fraction of reference speed required to open the valve [-].
-    pub threshold: f32,
-    /// Decay time constant for the venting whoosh envelope [s].
-    pub decay_time: f32,
     /// Center frequency of the broadband venting noise [Hz].
     pub center_hz: f32,
     /// Level of the blow-off valve in the mix [-].
@@ -663,8 +667,6 @@ impl Default for BlowOffVoicing {
     /// A fast atmospheric dump valve releasing a ~2.8 kHz rush of air.
     fn default() -> Self {
         Self {
-            threshold: 0.35,
-            decay_time: 0.15,
             center_hz: 2_800.0,
             level: 0.045,
         }
@@ -675,15 +677,17 @@ impl Default for BlowOffVoicing {
 ///
 /// Under heavy throttle near peak boost, as the wastegate cracks open to regulate
 /// turbine enthalpy, the valve flap rapidly hunts against exhaust gas pulsations,
-/// producing a metallic fluttering rattle.
+/// producing a metallic fluttering rattle. *Whether* it is hunting at all comes
+/// from the real gate's own open fraction actually moving frame to frame — see
+/// [`EngineSnapshot::turbo_wastegate_open_fraction`] and
+/// `docs/TURBO_PLAN.md`'s TB6 — in place of a boost-and-throttle threshold, so
+/// a gate sitting open and stable at high boost is correctly silent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WastegateVoicing {
     /// Gate hunting flutter oscillation frequency [Hz].
     pub flutter_hz: f32,
     /// Center frequency of the metallic gate rattle resonance [Hz].
     pub rattle_hz: f32,
-    /// Boost threshold (fraction of reference shaft speed) to crack the gate [-].
-    pub threshold: f32,
     /// Level of the wastegate chatter in the mix [-].
     pub level: f32,
 }
@@ -694,7 +698,6 @@ impl Default for WastegateVoicing {
         Self {
             flutter_hz: 65.0,
             rattle_hz: 1_800.0,
-            threshold: 0.75,
             level: 0.025,
         }
     }
@@ -2468,18 +2471,36 @@ impl StarterVoice {
 /// chosen by ear on one engine is wrong on the next.
 const TURBO_UNITY_RMS: f32 = 2.475;
 
+/// Shaft power that maps to full turbo whistle level [W].
+///
+/// A compressor moving no air draws none, however fast it turns, so level
+/// comes from real shaft power rather than a per-preset reference speed — see
+/// `docs/TURBO_PLAN.md`'s TB6. One shared reference, the same way
+/// [`REFERENCE_INTAKE_FLOW`] is one shared reference for the Roots and
+/// centrifugal voices: a small single spooled hard and a big single loafing
+/// both draw real, comparable work, and the difference in how loud each
+/// reads is the point, not an error to calibrate away per preset.
+const REFERENCE_COMPRESSOR_POWER: f32 = 12_000.0;
+
+/// Shortest and longest surge period this voice will track [s], bounding the
+/// flutter rate the way a hand-picked constant used to.
+const SURGE_PERIOD_RANGE: (f32, f32) = (1.0 / 40.0, 1.0 / 3.0);
+
 /// Turbo whistle plus compressor surge flutter.
 ///
-/// The whistle is a near-pure tone locked to shaft speed, with a second harmonic
-/// and a trace of shaft-order imbalance under it. Level rises with the square of
-/// shaft speed, following radiated acoustic power rather than amplitude, which
-/// is why a turbo is inaudible at low boost and dominant near its limit.
+/// The whistle is a near-pure tone at the compressor's true blade-pass
+/// frequency — shaft speed times blade count — with a second harmonic and a
+/// trace of imbalance under it. Level rises with the square of compressor
+/// shaft power, following radiated acoustic power rather than amplitude,
+/// which is why a turbo is inaudible at low boost and dominant near its
+/// limit.
 ///
-/// Surge is the other half. When the compressor is pushed against a closed
-/// throttle it stalls, the flow reverses, pressure collapses, and the cycle
-/// repeats at 10-30 Hz. That is heard as chuffing — bursts of broadband noise at
-/// the surge frequency, with the whistle warbling as the shaft loads and
-/// unloads.
+/// Surge is the other half. When the compressor is pushed past its own map's
+/// surge line it stalls, the flow reverses, pressure collapses, and the cycle
+/// repeats — at a rate this voice measures from the map crossings themselves,
+/// not a hand-picked function of severity. That is heard as chuffing — bursts
+/// of broadband noise at the surge frequency, with the whistle warbling as
+/// the shaft loads and unloads.
 #[derive(Debug, Clone)]
 struct TurboVoice {
     phase: f32,
@@ -2490,6 +2511,12 @@ struct TurboVoice {
     tone_hz: Smoothed,
     flutter_hz: Smoothed,
     sample_rate: f32,
+    /// Whether the last [`Self::tune`] call read the compressor as surging.
+    was_surging: bool,
+    /// Time since the surge state last went from off to on [s].
+    time_since_surge_onset: f32,
+    /// Most recently measured surge period [s], held between onsets.
+    measured_surge_period: f32,
 }
 
 impl TurboVoice {
@@ -2503,23 +2530,47 @@ impl TurboVoice {
             tone_hz: Smoothed::new(0.0, sample_rate, 0.025),
             flutter_hz: Smoothed::new(18.0, sample_rate, 0.050),
             sample_rate,
+            was_surging: false,
+            time_since_surge_onset: 0.0,
+            measured_surge_period: 1.0 / 15.0,
         }
     }
 
-    fn tune(&mut self, voicing: &TurboVoicing, turbo_rpm: f32, surge: f32) {
-        let shaft_hz = turbo_rpm / 60.0;
-        let tone = shaft_hz * voicing.order as f32;
+    fn tune(
+        &mut self,
+        shaft_rpm: f32,
+        blade_count: u32,
+        compressor_power: f32,
+        surging: bool,
+        surge_severity: f32,
+    ) {
+        let shaft_hz = shaft_rpm / 60.0;
+        let tone = shaft_hz * blade_count as f32;
         // Half of Nyquist, so the second harmonic stays below it too. Above this
         // the tone is inaudible anyway, and letting it wrap would fold a loud
         // partial back down into the middle of the exhaust note.
         self.tone_hz.set_target(tone.min(0.22 * self.sample_rate));
 
-        let load = (turbo_rpm / voicing.reference_rpm as f32).clamp(0.0, 1.4);
+        let load = (compressor_power / REFERENCE_COMPRESSOR_POWER).clamp(0.0, 1.4);
         self.gain.set_target(load * load);
-        self.surge_gain.set_target(surge.clamp(0.0, 1.0));
+        let severity = surge_severity.clamp(0.0, 1.0);
+        self.surge_gain.set_target(severity);
 
-        // Surge speeds up as the compressor is driven further past the line.
-        self.flutter_hz.set_target(11.0 + 17.0 * surge);
+        // The rate comes from the loop's own measured surge period: time this
+        // voice is ticked at a fixed `CONTROL_BLOCK` cadence, so the elapsed
+        // time between one onset and the next is the surge cycle itself.
+        self.time_since_surge_onset += CONTROL_BLOCK as f32 / self.sample_rate;
+        if surging && !self.was_surging {
+            if self.time_since_surge_onset > SURGE_PERIOD_RANGE.0 {
+                self.measured_surge_period = self
+                    .time_since_surge_onset
+                    .clamp(SURGE_PERIOD_RANGE.0, SURGE_PERIOD_RANGE.1);
+            }
+            self.time_since_surge_onset = 0.0;
+        }
+        self.was_surging = surging;
+        self.flutter_hz.set_target(1.0 / self.measured_surge_period);
+
         // The chuff sits where a compressor's reversed flow makes its noise.
         self.chuff.set_coeffs(BiquadCoeffs::bandpass(
             self.sample_rate,
@@ -2563,6 +2614,8 @@ impl TurboVoice {
         self.phase = 0.0;
         self.flutter_phase = 0.0;
         self.chuff.reset();
+        self.was_surging = false;
+        self.time_since_surge_onset = 0.0;
     }
 }
 
@@ -2701,42 +2754,39 @@ impl CentrifugalVoice {
 /// Scaling that normalises [`BlowOffVoice`] to roughly unity RMS during peak venting.
 const BLOW_OFF_UNITY_RMS: f32 = 2.8;
 
+/// Vented mass flow that maps to full blow-off level [kg/s].
+///
+/// A small vent and a big one are not the same sound: loudness and duration
+/// both come from the real valve's own vented flow now — see
+/// `docs/TURBO_PLAN.md`'s TB6 — rather than a throttle-lift edge detector and
+/// a hand-picked decay time. One shared reference, the same way
+/// [`REFERENCE_INTAKE_FLOW`] is one shared reference for the induction voices.
+const REFERENCE_BLOW_OFF_FLOW: f32 = 0.05;
+
 /// Atmospheric blow-off / dump valve voice.
 ///
-/// Venting triggered when the driver lifts off the throttle with boost pressure
-/// in the charge tract. Emits a smooth broadband whoosh that decays exponentially,
-/// distinct from cyclic compressor surge flutter.
+/// A real vent from the charge pipe: loud while it is actually venting mass,
+/// and silent the instant it is not, which is what a real valve does — the
+/// envelope is the physics' own decompression, not a synthesised decay.
 #[derive(Debug, Clone)]
 struct BlowOffVoice {
-    envelope: f32,
-    decay_rate: f32,
+    gain: Smoothed,
     filter: Biquad,
-    prev_throttle: f32,
     sample_rate: f32,
 }
 
 impl BlowOffVoice {
     fn new(sample_rate: f32) -> Self {
         Self {
-            envelope: 0.0,
-            decay_rate: (-1.0 / (0.15 * sample_rate)).exp(),
+            gain: Smoothed::new(0.0, sample_rate, 0.010),
             filter: Biquad::new(BiquadCoeffs::bandpass(sample_rate, 2_800.0, 1.2)),
-            prev_throttle: 0.0,
             sample_rate,
         }
     }
 
-    fn tune(&mut self, voicing: &BlowOffVoicing, throttle: f32, turbo_rpm: f32, ref_rpm: f32) {
-        let boost_ratio = (turbo_rpm / ref_rpm.max(1.0)).clamp(0.0, 1.5);
-        // Lift condition: throttle was significantly open and is now closed.
-        let is_lift = self.prev_throttle > 0.30 && throttle < 0.15;
-        if is_lift && boost_ratio > voicing.threshold {
-            // Valve snaps open with intensity proportional to trapped boost.
-            self.envelope = (self.envelope + boost_ratio).min(1.5);
-        }
-        self.prev_throttle = throttle;
-
-        self.decay_rate = (-1.0 / (voicing.decay_time.max(0.01) * self.sample_rate)).exp();
+    fn tune(&mut self, voicing: &BlowOffVoicing, vented_mass_flow: f32) {
+        self.gain
+            .set_target((vented_mass_flow / REFERENCE_BLOW_OFF_FLOW).clamp(0.0, 1.5));
         self.filter.set_coeffs(BiquadCoeffs::bandpass(
             self.sample_rate,
             voicing.center_hz,
@@ -2746,17 +2796,15 @@ impl BlowOffVoice {
 
     #[inline(always)]
     fn process(&mut self, noise: &mut Noise) -> f32 {
-        if self.envelope < 1e-5 {
+        let gain = self.gain.next_value();
+        if gain < 1e-4 {
             return 0.0;
         }
-        let env = self.envelope;
-        self.envelope *= self.decay_rate;
-        self.filter.process(noise.next_bipolar()) * env * BLOW_OFF_UNITY_RMS
+        self.filter.process(noise.next_bipolar()) * gain * BLOW_OFF_UNITY_RMS
     }
 
     fn reset(&mut self) {
-        self.envelope = 0.0;
-        self.prev_throttle = 0.0;
+        self.gain.snap(0.0);
         self.filter.reset();
     }
 }
@@ -2764,11 +2812,20 @@ impl BlowOffVoice {
 /// Scaling that normalises [`WastegateVoice`] to roughly unity RMS during peak hunting.
 const WASTEGATE_UNITY_RMS: f32 = 3.2;
 
+/// Rate of open-fraction change that maps to full wastegate chatter [1/s].
+///
+/// A gate swinging fully open to fully shut roughly every 40 ms is a furious
+/// hunt; one holding position, however far open, moves at zero and is
+/// correctly silent — see `docs/TURBO_PLAN.md`'s TB6.
+const REFERENCE_WASTEGATE_RATE: f32 = 1.0 / 0.04;
+
 /// Wastegate chatter voice.
 ///
-/// Under high boost and heavy throttle, the wastegate valve disk flutters and
-/// hunts against exhaust gas pressure pulsations, producing a rapid metallic
-/// rattle modulated at the valve flutter rate.
+/// Under high boost, the wastegate valve disk flutters and hunts against
+/// exhaust gas pressure pulsations, producing a rapid metallic rattle
+/// modulated at the valve flutter rate. It appears when the gate's own open
+/// fraction is actually moving — a gate sitting open and stable is silent
+/// regardless of how much boost or throttle put it there.
 #[derive(Debug, Clone)]
 struct WastegateVoice {
     phase: f32,
@@ -2776,6 +2833,7 @@ struct WastegateVoice {
     flutter_hz: Smoothed,
     filter: Biquad,
     sample_rate: f32,
+    previous_open_fraction: f32,
 }
 
 impl WastegateVoice {
@@ -2786,17 +2844,16 @@ impl WastegateVoice {
             flutter_hz: Smoothed::new(65.0, sample_rate, 0.050),
             filter: Biquad::new(BiquadCoeffs::bandpass(sample_rate, 1_800.0, 2.5)),
             sample_rate,
+            previous_open_fraction: 0.0,
         }
     }
 
-    fn tune(&mut self, voicing: &WastegateVoicing, throttle: f32, turbo_rpm: f32, ref_rpm: f32) {
-        let shaft_load = turbo_rpm / ref_rpm.max(1.0);
-        // Gate flutters only when boost exceeds threshold AND throttle is applied.
-        let boost_excess =
-            (shaft_load - voicing.threshold).max(0.0) / (1.0 - voicing.threshold).max(0.05);
-        let load_factor = (throttle - 0.50).max(0.0) / 0.50;
-        let activity = (boost_excess * load_factor).clamp(0.0, 1.0);
+    fn tune(&mut self, voicing: &WastegateVoicing, open_fraction: f32) {
+        let dt = CONTROL_BLOCK as f32 / self.sample_rate;
+        let rate = (open_fraction - self.previous_open_fraction).abs() / dt;
+        self.previous_open_fraction = open_fraction;
 
+        let activity = (rate / REFERENCE_WASTEGATE_RATE).clamp(0.0, 1.0);
         self.gain.set_target(activity * activity);
         self.flutter_hz.set_target(voicing.flutter_hz);
         self.filter.set_coeffs(BiquadCoeffs::bandpass(
@@ -2832,6 +2889,7 @@ impl WastegateVoice {
         self.gain.snap(0.0);
         self.flutter_hz.snap(65.0);
         self.filter.reset();
+        self.previous_open_fraction = 0.0;
     }
 }
 
@@ -3897,9 +3955,14 @@ impl EngineSynth {
         );
         // Nothing to tune on an atmospheric engine: the voice is left cold and
         // never asked for a sample, rather than run at a level of zero.
-        if let Some(voicing) = self.config.turbo {
-            self.turbo
-                .tune(&voicing, self.snapshot.turbo_rpm, self.snapshot.turbo_surge);
+        if self.config.turbo.is_some() {
+            self.turbo.tune(
+                self.snapshot.turbo_rpm,
+                self.snapshot.turbo_blade_count,
+                self.snapshot.turbo_compressor_power,
+                self.snapshot.turbo_surging,
+                self.snapshot.turbo_surge_severity,
+            );
         }
         if let Some(voicing) = self.config.roots {
             self.roots
@@ -3910,28 +3973,12 @@ impl EngineSynth {
                 .tune(&voicing, self.snapshot.rpm, self.intake_flow.value());
         }
         if let Some(voicing) = self.config.blow_off {
-            let ref_rpm = self
-                .config
-                .turbo
-                .map_or(130_000.0, |t| t.reference_rpm as f32);
-            self.blow_off.tune(
-                &voicing,
-                self.snapshot.throttle,
-                self.snapshot.turbo_rpm,
-                ref_rpm,
-            );
+            self.blow_off
+                .tune(&voicing, self.snapshot.turbo_blow_off_flow);
         }
         if let Some(voicing) = self.config.wastegate {
-            let ref_rpm = self
-                .config
-                .turbo
-                .map_or(130_000.0, |t| t.reference_rpm as f32);
-            self.wastegate.tune(
-                &voicing,
-                self.snapshot.throttle,
-                self.snapshot.turbo_rpm,
-                ref_rpm,
-            );
+            self.wastegate
+                .tune(&voicing, self.snapshot.turbo_wastegate_open_fraction);
         }
 
         self.backfire.tune(&self.config, &self.snapshot);

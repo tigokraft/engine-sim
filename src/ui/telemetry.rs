@@ -318,9 +318,11 @@ pub struct Telemetry {
     /// Without one there is no shaft, and the two readings below stay at zero
     /// because nothing is turning — not because nothing is happening.
     pub turbo_fitted: bool,
-    /// Audio-path turbo shaft speed [rev/min]; see [`crate::audio::TurboModel`].
+    /// Real turbo shaft speed [rev/min], solved from the block's own
+    /// [`crate::physics::intake::ForcedInduction`].
     pub turbo_rpm: f64,
-    /// How far into surge the compressor is, `0..=1`.
+    /// How far past the compressor's own surge line the demand sits, `0.0`
+    /// off it entirely.
     pub turbo_surge: f64,
 
     /// The pressure-volume loop: `(volume [cc], pressure [bar])`.

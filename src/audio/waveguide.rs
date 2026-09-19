@@ -2400,8 +2400,9 @@ impl Turbine {
 
     /// Sets the shaft speed driving the blade-pass oscillator [rev/min].
     ///
-    /// Taken from the existing [`crate::audio::TurboModel`] for now; a later
-    /// stage rewires this to the solved shaft once one exists.
+    /// The real solved shaft speed — see
+    /// [`EngineSnapshot::turbo_rpm`](crate::audio::dsp::EngineSnapshot::turbo_rpm)
+    /// and `docs/TURBO_PLAN.md`'s TB6.
     pub fn set_shaft_rpm(&mut self, rpm: f32) {
         self.shaft_hz = rpm.max(0.0) / 60.0;
     }
@@ -3142,8 +3143,9 @@ impl ExhaustNetwork {
     /// Sets the shaft speed driving each fitted turbine's blade-pass content
     /// [rev/min].
     ///
-    /// Taken from the existing [`crate::audio::TurboModel`] for now; a later
-    /// stage rewires this to the solved shaft once one exists.
+    /// The real solved shaft speed — see
+    /// [`EngineSnapshot::turbo_rpm`](crate::audio::dsp::EngineSnapshot::turbo_rpm)
+    /// and `docs/TURBO_PLAN.md`'s TB6.
     pub fn set_turbine_shaft_rpm(&mut self, rpm: f32) {
         for turbine in self.turbines.iter_mut().flatten() {
             turbine.set_shaft_rpm(rpm);

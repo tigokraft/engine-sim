@@ -553,9 +553,9 @@ fn publish(
         .autoignition
         .map(|ignition| ignition.delay);
 
-    shared.turbo_fitted = rig.source.has_turbo();
-    shared.turbo_rpm = rig.source.turbo_shaft_rpm();
-    shared.turbo_surge = rig.source.turbo_surge(&driveline.controls());
+    shared.turbo_fitted = rig.source.has_turbo(block);
+    shared.turbo_rpm = rig.source.turbo_shaft_rpm(block);
+    shared.turbo_surge = rig.source.turbo_surge(block);
 
     // The whole cycle, every other cell. 360 points is finer than a braille
     // canvas can resolve in any terminal this will run in, and halves what the

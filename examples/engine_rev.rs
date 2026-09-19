@@ -48,7 +48,10 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
 use rust_engine_sim::audio::{EngineAudio, EngineControls, Induction, SnapshotSource, SynthConfig};
 use rust_engine_sim::environment::Environment;
+use rust_engine_sim::physics::compressor::FrameSize;
 use rust_engine_sim::physics::engine_block::EngineBlock;
+use rust_engine_sim::physics::intake::ForcedInductionSpec;
+use rust_engine_sim::physics::turbine::BearingType;
 
 /// Physics updates per second.
 const PHYSICS_HZ: f64 = 240.0;
@@ -68,6 +71,22 @@ const STALL_RPM: f64 = 400.0;
 /// pair because the lift-off surge is one of the layers it sets out to
 /// demonstrate.
 const DEMO_INDUCTION: Induction = Induction::twin();
+
+/// The real hardware behind [`DEMO_INDUCTION`]: one small unit per bank,
+/// fitted directly to the block rather than assumed — see
+/// `docs/TURBO_PLAN.md`'s TB6, which retired the audio-only proxy this demo
+/// used to get by on.
+fn demo_forced_induction() -> ForcedInductionSpec {
+    ForcedInductionSpec {
+        frame: FrameSize::Small,
+        inertia: 4.0e-5,
+        mechanical_efficiency: 0.97,
+        bearing: BearingType::BallBearing,
+        charge_pipe_volume: 1.2e-3,
+        wastegate: None,
+        blow_off: None,
+    }
+}
 
 /// Restores the terminal however the program exits, including on a panic.
 ///
@@ -220,7 +239,7 @@ fn run_auto(
         if now >= next_report {
             println!(
                 "  t={elapsed:5.1}s{}",
-                status(&driveline, &source, audio.stats().peak())
+                status(&driveline, &source, &block, audio.stats().peak())
             );
             next_report = now + Duration::from_millis(250);
         }
@@ -256,7 +275,7 @@ fn run_auto(
 }
 
 /// One line of live telemetry, redrawn in place.
-fn status(driveline: &Driveline, source: &SnapshotSource, peak: f32) -> String {
+fn status(driveline: &Driveline, source: &SnapshotSource, block: &EngineBlock, peak: f32) -> String {
     let bar = |value: f64, width: usize| {
         let filled = ((value.clamp(0.0, 1.0)) * width as f64).round() as usize;
         format!("{}{}", "#".repeat(filled), "-".repeat(width - filled))
@@ -268,7 +287,7 @@ fn status(driveline: &Driveline, source: &SnapshotSource, peak: f32) -> String {
         driveline.rpm,
         bar(tacho, 24),
         bar(driveline.throttle, 10),
-        source.turbo_shaft_rpm(),
+        source.turbo_shaft_rpm(block),
         peak,
         if driveline.manual_cut {
             "CUT     "
@@ -297,6 +316,12 @@ fn main() -> Result<()> {
     }
 
     let mut block = EngineBlock::cross_plane_v8(Environment::default());
+    let env = Environment::default();
+    // The catalogue V8 is atmospheric, and half the point of this example is
+    // the surge on the lift, so it fits a pair of turbos itself — the real
+    // hardware behind [`DEMO_INDUCTION`]'s voicing.
+    block.fit_forced_induction(demo_forced_induction().build(&env, &block.model.gas), vec![0], false);
+    block.fit_forced_induction(demo_forced_induction().build(&env, &block.model.gas), vec![1], false);
     let dt = 1.0 / PHYSICS_HZ;
 
     // Prime the phase ring so the first sound is a running engine rather than a
@@ -305,8 +330,6 @@ fn main() -> Result<()> {
         block.update(dt, IDLE_RPM);
     }
 
-    // The catalogue V8 is atmospheric, and half the point of this example is
-    // the surge on the lift, so it fits a pair of turbos itself.
     let config = SynthConfig::from_block(&block, 48_000.0).with_induction(DEMO_INDUCTION);
     let source = SnapshotSource::with_induction(&block, DEMO_INDUCTION);
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
@@ -367,7 +390,7 @@ fn main() -> Result<()> {
             write!(
                 out,
                 "\r{}",
-                status(&driveline, &source, audio.stats().peak())
+                status(&driveline, &source, &block, audio.stats().peak())
             )?;
             out.flush()?;
             next_redraw = now + Duration::from_millis(50);

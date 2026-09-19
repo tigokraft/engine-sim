@@ -157,12 +157,6 @@ temperature = 300.0
 
 [induction]
 type = "Turbocharged"
-max_shaft_rpm = 165000.0
-reference_engine_rpm = 4600.0
-spool_up = 0.3
-spool_down = 0.42
-order = 2.0
-reference_rpm = 132000.0
 level = 0.026
 
 [induction.hardware]

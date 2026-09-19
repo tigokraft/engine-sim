@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::{
     AperturePositions, BlowOffVoicing, CentrifugalVoicing, ImpulsiveSpec, Induction,
-    MechanicalSpec, RootsVoicing, SourceRate, TurboModel, TurboVoicing, WastegateVoicing,
+    MechanicalSpec, RootsVoicing, SourceRate, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
 use crate::physics::compressor::FrameSize;
@@ -431,23 +431,15 @@ pub struct IntakeConfig {
 pub enum InductionConfig {
     NaturallyAspirated,
     Turbocharged {
-        max_shaft_rpm: f64,
-        reference_engine_rpm: f64,
-        spool_up: f64,
-        spool_down: f64,
-        order: f64,
-        reference_rpm: f64,
         level: f64,
         #[serde(default)]
         blow_off: Option<BlowOffConfig>,
         #[serde(default)]
         wastegate: Option<WastegateConfig>,
-        /// Real turbocharger hardware — see `docs/TURBO_PLAN.md`'s TB6,
-        /// which is what gives the block above's shaft and voicing a solved
-        /// state to key off instead of the standalone proxies they still are.
-        /// `None` on a preset predating it, which keeps the block above
-        /// running exactly as it always has: an audio-only proxy over an
-        /// atmospheric solver.
+        /// Real turbocharger hardware. Shaft speed, blade count, compressor
+        /// work, surge state, blow-off flow and wastegate movement all come
+        /// from this each frame — see `docs/TURBO_PLAN.md`'s TB6 — so `None`
+        /// here is a silent turbo: fitted in name, nothing driving the sound.
         #[serde(default)]
         hardware: Option<Box<ForcedInductionHardwareConfig>>,
     },
@@ -467,8 +459,6 @@ pub enum InductionConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlowOffConfig {
-    pub threshold: f32,
-    pub decay_time: f32,
     pub center_hz: f32,
     pub level: f32,
 }
@@ -477,7 +467,6 @@ pub struct BlowOffConfig {
 pub struct WastegateConfig {
     pub flutter_hz: f32,
     pub rattle_hz: f32,
-    pub threshold: f32,
     pub level: f32,
 }
 
@@ -953,28 +942,18 @@ impl EngineConfig {
         let induction = match preset.induction {
             Induction::NaturallyAspirated => InductionConfig::NaturallyAspirated,
             Induction::Turbocharged {
-                shaft,
                 voice,
                 blow_off,
                 wastegate,
             } => InductionConfig::Turbocharged {
-                max_shaft_rpm: shaft.max_shaft_rpm,
-                reference_engine_rpm: shaft.reference_engine_rpm,
-                spool_up: shaft.spool_up,
-                spool_down: shaft.spool_down,
-                order: voice.order,
-                reference_rpm: voice.reference_rpm,
                 level: voice.level,
                 blow_off: blow_off.map(|b| BlowOffConfig {
-                    threshold: b.threshold,
-                    decay_time: b.decay_time,
                     center_hz: b.center_hz,
                     level: b.level,
                 }),
                 wastegate: wastegate.map(|w| WastegateConfig {
                     flutter_hz: w.flutter_hz,
                     rattle_hz: w.rattle_hz,
-                    threshold: w.threshold,
                     level: w.level,
                 }),
                 hardware: preset.forced_induction.first().map(|(spec, banks, twin_scroll)| {
@@ -1003,8 +982,6 @@ impl EngineConfig {
                     order: voice.order,
                     level: voice.level,
                     blow_off: blow_off.map(|b| BlowOffConfig {
-                        threshold: b.threshold,
-                        decay_time: b.decay_time,
                         center_hz: b.center_hz,
                         level: b.level,
                     }),
@@ -1366,40 +1343,20 @@ impl EngineConfig {
         let (induction, forced_induction) = match &self.induction {
             InductionConfig::NaturallyAspirated => (Induction::NaturallyAspirated, Vec::new()),
             InductionConfig::Turbocharged {
-                max_shaft_rpm,
-                reference_engine_rpm,
-                spool_up,
-                spool_down,
-                order,
-                reference_rpm,
                 level,
                 blow_off,
                 wastegate,
                 hardware,
             } => {
                 let induction = Induction::Turbocharged {
-                    shaft: TurboModel {
-                        max_shaft_rpm: *max_shaft_rpm,
-                        reference_engine_rpm: *reference_engine_rpm,
-                        spool_up: *spool_up,
-                        spool_down: *spool_down,
-                        shaft_rpm: 0.0,
-                    },
-                    voice: TurboVoicing {
-                        order: *order,
-                        reference_rpm: *reference_rpm,
-                        level: *level,
-                    },
+                    voice: TurboVoicing { level: *level },
                     blow_off: blow_off.as_ref().map(|b| BlowOffVoicing {
-                        threshold: b.threshold,
-                        decay_time: b.decay_time,
                         center_hz: b.center_hz,
                         level: b.level,
                     }),
                     wastegate: wastegate.as_ref().map(|w| WastegateVoicing {
                         flutter_hz: w.flutter_hz,
                         rattle_hz: w.rattle_hz,
-                        threshold: w.threshold,
                         level: w.level,
                     }),
                 };
@@ -1443,8 +1400,6 @@ impl EngineConfig {
                         level: *level,
                     },
                     blow_off: blow_off.as_ref().map(|b| BlowOffVoicing {
-                        threshold: b.threshold,
-                        decay_time: b.decay_time,
                         center_hz: b.center_hz,
                         level: b.level,
                     }),

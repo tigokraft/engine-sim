@@ -17,10 +17,10 @@ Every figure below is *relative*: an order against the firing order, a measured 
 | [V10](#v10) | 5 | 17.0 dB | -27.2 dB on 8.5 | +3.0 dB on 3, not enforced | 1/4 of 10 | -7.9 dB/oct |
 | [V12](#v12) | 6 | 7.8 dB | -10.9 dB on 9 | +4.7 dB on 3.5, not enforced | 3/6 of 10 | -11.8 dB/oct |
 | [2-Rotor Wankel](#2-rotor-wankel) | 2 | 0.3 dB | -0.5 dB on 4 | -19.1 dB on 0.5 | 3/4 of 9 | -9.5 dB/oct |
-| [Turbo Inline-4](#turbo-inline-4) | 2 | 8.2 dB | -11.7 dB on 4 | -27.3 dB on 1, not enforced | 1/3 of 11 | -8.7 dB/oct |
-| [Twin-turbo V8](#twin-turbo-v8) | 4 | 15.1 dB | -22.6 dB on 5.5 | -18.5 dB on 1, not enforced | 1/5 of 11 | -6.8 dB/oct |
-| [Turbo Inline-6](#turbo-inline-6) | 3 | 5.8 dB | -8.3 dB on 6 | -21.1 dB on 0.5, not enforced | 2/3 of 10 | -11.1 dB/oct |
-| [Turbodiesel I4](#turbodiesel-i4) | 2 | 5.6 dB | -8.0 dB on 4 | -3.6 dB on 1, not enforced | 2/4 of 12 | -4.7 dB/oct |
+| [Turbo Inline-4](#turbo-inline-4) | 2 | 8.2 dB | -11.7 dB on 4 | -27.3 dB on 1, not enforced | 1/3 of 11 | -10.0 dB/oct |
+| [Twin-turbo V8](#twin-turbo-v8) | 4 | 14.1 dB | -21.2 dB on 5.5 | -18.9 dB on 1, not enforced | 0/4 of 11 | -8.7 dB/oct |
+| [Turbo Inline-6](#turbo-inline-6) | 3 | 5.8 dB | -8.3 dB on 6 | -21.1 dB on 0.5, not enforced | 2/4 of 10 | -12.2 dB/oct |
+| [Turbodiesel I4](#turbodiesel-i4) | 2 | 5.6 dB | -8.0 dB on 4 | -3.6 dB on 1, not enforced | 2/4 of 12 | -9.2 dB/oct |
 | [Big Single](#big-single) | 0.5 | 8.8 dB | +12.4 dB on 1 | — | 4/6 of 9 | -8.6 dB/oct |
 | [Porsche 911 GT3 Cup (992)](#porsche-911-gt3-cup-992) | 3 | 17.7 dB | -26.5 dB on 4.5 | -22.8 dB on 1, not enforced | 2/5 of 9 | -8.7 dB/oct |
 | [Porsche 911 GT3 Cup (997.2)](#porsche-911-gt3-cup-9972) | 3 | 19.9 dB | -28.2 dB on 1.5 | -28.1 dB on 1, not enforced | 4/5 of 9 | -8.2 dB/oct |
@@ -646,7 +646,7 @@ Driven orders: rms **8.2 dB**, mean -5.8 dB, worst -11.7 dB on order 4 (toleranc
 | exhaust primary, quarter wave | `c(1-M^2)/4(L+d) = 1 x 799 x 0.984/(4 x 0.366)` | 537.8 | not found | — | — | — |  |
 | collector to mouth, fifth mode | `5/4T with T = sum(L/c) = 0.00229 s over 1.62 m` | 546.2 | not found | — | — | — |  |
 | expansion chamber, first pass band | `nc/2L = 1 x 744/(2 x 0.400)` | 930.2 | 1131.3 | +21.6 % | -49.9 | 15.5 | chamber length 0.400 m, volume 3.1 L → 0.329 m |
-| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 799 x 0.984/(4 x 0.366)` | 1613.4 | 1649.8 | +2.3 % | -55.8 | 26.5 | primary length 0.350 m → 0.342 m |
+| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 799 x 0.984/(4 x 0.366)` | 1613.4 | 1649.8 | +2.3 % | -55.8 | 26.6 | primary length 0.350 m → 0.342 m |
 | expansion chamber, second pass band | `nc/2L = 2 x 744/(2 x 0.400)` | 1860.3 | not found | — | — | — |  |
 
 ### Peaks in the sweep average
@@ -656,29 +656,29 @@ Driven orders: rms **8.2 dB**, mean -5.8 dB, worst -11.7 dB on order 4 (toleranc
 | 207.0 | -31.9 | 25.9 |
 | 392.4 | -45.5 | 12.0 |
 | 1131.3 | -49.9 | 15.5 |
-| 1649.8 | -55.8 | 26.5 |
-| 2409.4 | -74.5 | 13.0 |
-| 3208.9 | -72.2 | 11.1 |
-| 3544.1 | -72.7 | 10.3 |
-| 3966.7 | -69.7 | 17.7 |
-| 4734.9 | -71.8 | 14.6 |
-| 6480.3 | -71.2 | 12.9 |
-| 7066.3 | -86.2 | 11.0 |
-| 9854.7 | -84.5 | 19.5 |
-| 13109.6 | -85.8 | 16.9 |
+| 1649.8 | -55.8 | 26.6 |
+| 2409.1 | -74.6 | 14.3 |
+| 3208.7 | -72.5 | 14.8 |
+| 3544.0 | -73.6 | 13.4 |
+| 3966.2 | -69.8 | 22.1 |
+| 4322.5 | -75.6 | 11.0 |
+| 4734.0 | -73.8 | 13.7 |
+| 5504.3 | -72.5 | 14.8 |
+| 6480.2 | -84.2 | 10.2 |
+| 7066.3 | -86.5 | 12.4 |
+| 10559.5 | -48.9 | 60.9 |
+| 12000.0 | -97.9 | 10.1 |
 | 14198.6 | -97.9 | 10.7 |
-| 14646.1 | -100.8 | 10.5 |
-| 14968.3 | -99.8 | 12.0 |
-| 15456.4 | -100.7 | 9.6 |
-| 15743.5 | -100.1 | 17.3 |
-| 16241.5 | -100.5 | 12.7 |
-| 20065.8 | -106.2 | 9.7 |
-| 20528.7 | -107.0 | 9.1 |
-| 20835.7 | -104.7 | 13.4 |
-| 21306.6 | -106.2 | 14.0 |
-| 22096.3 | -106.8 | 15.0 |
+| 14645.9 | -100.8 | 10.4 |
+| 14968.2 | -99.8 | 11.6 |
+| 15743.6 | -100.1 | 12.9 |
+| 16321.7 | -94.9 | 22.4 |
+| 20153.9 | -104.5 | 10.7 |
+| 21118.9 | -63.5 | 58.8 |
+| 21306.5 | -106.3 | 13.7 |
+| 22096.1 | -106.7 | 15.3 |
 
-Noise floor tilt over 200 Hz-12 kHz: **-8.7 dB/octave**.
+Noise floor tilt over 200 Hz-12 kHz: **-10.0 dB/octave**.
 
 
 ## Twin-turbo V8
@@ -693,24 +693,24 @@ Reference: the crank itself: 8 firings a cycle on 2 banks
 
 | Order | Reference | Synth | Delta |
 |---:|---:|---:|---:|
-| 0.5 | -11.4 | -17.8 | -6.4 |
-| 1 | null | -18.5 | — |
+| 0.5 | -11.4 | -15.5 | -4.2 |
+| 1 | null | -18.9 | — |
 | 1.5 | -3.7 | -14.4 | -10.7 |
-| 2 | null | -26.2 | — |
-| 2.5 | -3.7 | -13.9 | -10.2 |
-| 3 | null | -36.1 | — |
-| 3.5 | -11.4 | -29.5 | -18.1 |
+| 2 | null | -25.7 | — |
+| 2.5 | -3.7 | -14.5 | -10.8 |
+| 3 | null | -40.1 | — |
+| 3.5 | -11.4 | -25.1 | -13.8 |
 | **4** | +0.0 | +0.0 | +0.0 |
-| 4.5 | -11.4 | -31.3 | -19.9 |
+| 4.5 | -11.4 | -30.9 | -19.6 |
 | 5 | null | -26.2 | — |
-| 5.5 | -3.7 | -26.3 | -22.6 |
-| 6 | null | -26.2 | — |
-| 6.5 | -3.7 | -20.7 | -17.0 |
-| 7 | null | -32.6 | — |
-| 7.5 | -11.4 | -30.2 | -18.8 |
+| 5.5 | -3.7 | -24.9 | -21.2 |
+| 6 | null | -26.3 | — |
+| 6.5 | -3.7 | -20.4 | -16.8 |
+| 7 | null | -31.9 | — |
+| 7.5 | -11.4 | -29.3 | -17.9 |
 | 8 | +0.0 | -11.5 | -11.5 |
 
-Driven orders: rms **15.1 dB**, mean -13.5 dB, worst -22.6 dB on order 5.5 (tolerance 8 dB, pass). Orders the crank cannot drive are marked `null` and are held under -12 dB instead of compared: loudest -18.5 dB on order 1 (pass).
+Driven orders: rms **14.1 dB**, mean -12.6 dB, worst -21.2 dB on order 5.5 (tolerance 8 dB, pass). Orders the crank cannot drive are marked `null` and are held under -12 dB instead of compared: loudest -18.9 dB on order 1 (pass).
 
 ### Resonance placement
 
@@ -718,46 +718,46 @@ Driven orders: rms **15.1 dB**, mean -13.5 dB, worst -22.6 dB on order 5.5 (tole
 |---|---|---:|---:|---:|---:|---:|---|
 | collector to mouth, quarter wave | `1/4T with T = sum(L/c) = 0.00383 s over 2.52 m` | 65.3 | not found | — | — | — |  |
 | block, first bending mode | `mass law on 235 kg` | 70.0 | not found | — | — | — |  |
-| tailpipe, quarter wave | `c(1-M^2)/4(L+d) = 628 x 1.000/(4 x (1.400 + 0.020))` | 110.5 | 109.2 | -1.3 % | -51.2 | 6.1 | tailpipe length 1.400 m, mouth radius 0.033 m → 1.438 m |
+| tailpipe, quarter wave | `c(1-M^2)/4(L+d) = 628 x 1.000/(4 x (1.400 + 0.020))` | 110.5 | not found | — | — | — |  |
 | intake plenum, helmholtz | `(c/2pi)sqrt(A/VL) with V = 4.5 L` | 173.8 | not found | — | — | — |  |
 | collector to mouth, third mode | `3/4T with T = sum(L/c) = 0.00383 s over 2.52 m` | 196.0 | not found | — | — | — |  |
 | intake runner, ram quarter wave | `c/4(L+d) = 347/(4 x (0.260 + 0.018))` | 312.1 | not found | — | — | — |  |
-| collector to mouth, fifth mode | `5/4T with T = sum(L/c) = 0.00383 s over 2.52 m` | 326.7 | 366.6 | +12.2 % | -45.6 | 20.6 | downstream run 2.52 m → 2.246 m |
+| collector to mouth, fifth mode | `5/4T with T = sum(L/c) = 0.00383 s over 2.52 m` | 326.7 | 366.8 | +12.3 % | -45.6 | 20.9 | downstream run 2.52 m → 2.245 m |
 | exhaust primary, quarter wave | `c(1-M^2)/4(L+d) = 1 x 793 x 1.000/(4 x 0.468)` | 423.3 | not found | — | — | — |  |
-| expansion chamber, first pass band | `nc/2L = 1 x 732/(2 x 0.550)` | 665.8 | 737.8 | +10.8 % | -55.5 | 12.6 | chamber length 0.550 m, volume 13.1 L → 0.496 m |
-| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 793 x 1.000/(4 x 0.468)` | 1269.8 | 1108.1 | -12.7 % | -49.3 | 25.0 | primary length 0.450 m → 0.516 m |
-| expansion chamber, second pass band | `nc/2L = 2 x 732/(2 x 0.550)` | 1331.6 | 1518.1 | +14.0 % | -67.1 | 25.6 | chamber length 0.550 m, volume 13.1 L → 0.482 m |
+| expansion chamber, first pass band | `nc/2L = 1 x 732/(2 x 0.550)` | 665.8 | 737.7 | +10.8 % | -55.4 | 12.4 | chamber length 0.550 m, volume 13.1 L → 0.496 m |
+| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 793 x 1.000/(4 x 0.468)` | 1269.8 | 1108.1 | -12.7 % | -49.3 | 25.2 | primary length 0.450 m → 0.516 m |
+| expansion chamber, second pass band | `nc/2L = 2 x 732/(2 x 0.550)` | 1331.6 | 1518.0 | +14.0 % | -67.1 | 25.3 | chamber length 0.550 m, volume 13.1 L → 0.482 m |
 
 ### Peaks in the sweep average
 
 | Hz | dBFS | Prominence [dB] |
 |---:|---:|---:|
-| 109.2 | -51.2 | 6.1 |
-| 366.6 | -45.6 | 20.6 |
-| 737.8 | -55.5 | 12.6 |
-| 903.8 | -64.8 | 6.2 |
-| 1108.1 | -49.3 | 25.0 |
-| 1518.1 | -67.1 | 25.6 |
-| 1813.7 | -71.0 | 10.3 |
-| 2636.7 | -77.2 | 8.0 |
-| 3012.8 | -73.2 | 11.7 |
-| 3763.5 | -72.4 | 15.1 |
-| 4213.7 | -73.0 | 10.4 |
-| 4513.3 | -79.4 | 7.1 |
-| 4770.6 | -76.7 | 9.3 |
-| 5263.0 | -88.0 | 9.2 |
-| 6329.6 | -75.7 | 31.9 |
-| 8333.6 | -95.0 | 9.6 |
-| 10458.4 | -81.9 | 26.7 |
-| 12077.6 | -106.6 | 7.6 |
-| 13171.5 | -87.5 | 35.1 |
-| 16763.7 | -102.3 | 21.9 |
-| 19877.6 | -111.1 | 17.1 |
-| 22185.1 | -119.1 | 12.4 |
-| 22476.1 | -120.6 | 12.1 |
-| 22936.6 | -125.9 | 7.9 |
+| 366.8 | -45.6 | 20.9 |
+| 737.7 | -55.4 | 12.4 |
+| 1108.1 | -49.3 | 25.2 |
+| 1518.0 | -67.1 | 25.3 |
+| 1813.7 | -71.0 | 10.5 |
+| 2636.9 | -77.7 | 13.8 |
+| 3015.2 | -74.6 | 17.5 |
+| 3424.5 | -78.6 | 12.1 |
+| 3765.7 | -75.4 | 17.8 |
+| 4190.2 | -83.4 | 10.0 |
+| 4513.1 | -79.7 | 17.7 |
+| 4941.0 | -86.8 | 11.6 |
+| 5262.5 | -88.1 | 10.2 |
+| 6386.3 | -76.1 | 32.3 |
+| 8334.8 | -96.1 | 15.7 |
+| 8679.8 | -97.7 | 10.3 |
+| 9067.0 | -96.0 | 10.1 |
+| 10559.5 | -56.1 | 60.3 |
+| 13088.6 | -87.4 | 35.6 |
+| 16321.9 | -100.5 | 26.5 |
+| 21118.9 | -70.7 | 62.0 |
+| 22185.6 | -119.0 | 12.0 |
+| 22474.5 | -120.6 | 11.5 |
+| 23049.4 | -127.4 | 10.0 |
 
-Noise floor tilt over 200 Hz-12 kHz: **-6.8 dB/octave**.
+Noise floor tilt over 200 Hz-12 kHz: **-8.7 dB/octave**.
 
 
 ## Turbo Inline-6
@@ -773,16 +773,16 @@ Reference: the crank itself: 6 firings a cycle on 1 bank
 | Order | Reference | Synth | Delta |
 |---:|---:|---:|---:|
 | 0.5 | null | -21.1 | — |
-| 1 | null | -24.2 | — |
-| 1.5 | null | -25.7 | — |
-| 2 | null | -30.6 | — |
+| 1 | null | -24.1 | — |
+| 1.5 | null | -25.2 | — |
+| 2 | null | -30.0 | — |
 | 2.5 | null | — | — |
 | **3** | +0.0 | +0.0 | +0.0 |
 | 3.5 | null | — | — |
-| 4 | null | -40.0 | — |
-| 4.5 | null | -38.4 | — |
-| 5 | null | -35.1 | — |
-| 5.5 | null | -47.2 | — |
+| 4 | null | -41.4 | — |
+| 4.5 | null | -40.1 | — |
+| 5 | null | -34.9 | — |
+| 5.5 | null | -45.0 | — |
 | 6 | +0.0 | -8.3 | -8.3 |
 
 Driven orders: rms **5.8 dB**, mean -4.1 dB, worst -8.3 dB on order 6 (tolerance 8 dB, pass). Orders the crank cannot drive are marked `null` and are held under -12 dB instead of compared: loudest -21.1 dB on order 0.5 (pass).
@@ -796,42 +796,42 @@ Driven orders: rms **5.8 dB**, mean -4.1 dB, worst -8.3 dB on order 6 (tolerance
 | tailpipe, quarter wave | `c(1-M^2)/4(L+d) = 866 x 0.774/(4 x (1.600 + 0.021))` | 103.3 | not found | — | — | — |  |
 | intake plenum, helmholtz | `(c/2pi)sqrt(A/VL) with V = 3.5 L` | 159.4 | 140.7 | -11.7 % | -30.1 | 26.5 |  |
 | intake runner, ram quarter wave | `c/4(L+d) = 347/(4 x (0.300 + 0.018))` | 272.9 | not found | — | — | — |  |
-| collector to mouth, third mode | `3/4T with T = sum(L/c) = 0.00253 s over 2.22 m` | 296.0 | not found | — | — | — |  |
+| collector to mouth, third mode | `3/4T with T = sum(L/c) = 0.00253 s over 2.22 m` | 296.0 | 350.5 | +18.4 % | -39.7 | 9.1 | downstream run 2.22 m → 1.876 m |
 | exhaust primary, quarter wave | `c(1-M^2)/4(L+d) = 1 x 956 x 0.941/(4 x 0.497)` | 452.1 | not found | — | — | — |  |
 | collector to mouth, fifth mode | `5/4T with T = sum(L/c) = 0.00253 s over 2.22 m` | 493.3 | not found | — | — | — |  |
-| absorptive silencer, first pass band | `c/2L = 907/(2 x 0.600)` | 756.2 | 704.3 | -6.9 % | -45.0 | 18.8 | silencer length 0.600 m → 0.644 m |
-| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 956 x 0.941/(4 x 0.497)` | 1356.3 | 1413.1 | +4.2 % | -58.0 | 19.0 | primary length 0.480 m → 0.461 m |
+| absorptive silencer, first pass band | `c/2L = 907/(2 x 0.600)` | 756.2 | 704.3 | -6.9 % | -45.0 | 19.1 | silencer length 0.600 m → 0.644 m |
+| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 956 x 0.941/(4 x 0.497)` | 1356.3 | 1413.0 | +4.2 % | -57.8 | 19.3 | primary length 0.480 m → 0.461 m |
 
 ### Peaks in the sweep average
 
 | Hz | dBFS | Prominence [dB] |
 |---:|---:|---:|
 | 140.7 | -30.1 | 26.5 |
-| 704.3 | -45.0 | 18.8 |
-| 1025.6 | -49.1 | 13.2 |
-| 1413.1 | -58.0 | 19.0 |
-| 1724.2 | -59.8 | 15.1 |
-| 3817.1 | -75.7 | 16.6 |
-| 4495.0 | -78.1 | 15.9 |
-| 4898.1 | -78.8 | 11.5 |
-| 5520.2 | -77.1 | 15.0 |
-| 6640.1 | -86.1 | 10.8 |
-| 6960.7 | -89.9 | 10.6 |
-| 7681.2 | -94.6 | 15.6 |
-| 9198.9 | -85.1 | 34.2 |
-| 10797.6 | -94.8 | 13.8 |
-| 11173.7 | -99.7 | 11.2 |
-| 12161.9 | -94.7 | 16.3 |
-| 14640.3 | -105.7 | 11.2 |
-| 16041.3 | -102.4 | 18.4 |
-| 17771.8 | -109.4 | 11.2 |
-| 20190.6 | -107.4 | 14.8 |
-| 20853.7 | -109.4 | 13.3 |
-| 21259.5 | -109.0 | 18.1 |
-| 21932.5 | -110.7 | 13.0 |
-| 22284.0 | -114.7 | 10.3 |
+| 350.5 | -39.7 | 9.1 |
+| 704.3 | -45.0 | 19.1 |
+| 1025.6 | -49.1 | 13.1 |
+| 1413.0 | -57.8 | 19.3 |
+| 1725.0 | -59.7 | 15.2 |
+| 2065.2 | -66.2 | 11.4 |
+| 2624.8 | -82.5 | 10.7 |
+| 3157.7 | -84.0 | 9.3 |
+| 3482.3 | -83.1 | 10.8 |
+| 3815.9 | -75.8 | 19.3 |
+| 4216.4 | -78.0 | 13.4 |
+| 4495.2 | -78.0 | 14.9 |
+| 4896.6 | -78.6 | 12.5 |
+| 5543.5 | -77.3 | 9.0 |
+| 7091.6 | -76.7 | 15.9 |
+| 8033.1 | -84.5 | 11.2 |
+| 10558.3 | -53.1 | 57.8 |
+| 11179.1 | -98.6 | 9.4 |
+| 12619.3 | -90.1 | 21.4 |
+| 16048.8 | -86.0 | 22.2 |
+| 19229.6 | -83.7 | 25.2 |
+| 21118.2 | -78.2 | 41.7 |
+| 22084.4 | -108.2 | 15.4 |
 
-Noise floor tilt over 200 Hz-12 kHz: **-11.1 dB/octave**.
+Noise floor tilt over 200 Hz-12 kHz: **-12.2 dB/octave**.
 
 
 ## Turbodiesel I4
@@ -851,7 +851,7 @@ Reference: the crank itself: 4 firings a cycle on 1 bank
 | 1.5 | null | — | — |
 | **2** | +0.0 | +0.0 | +0.0 |
 | 2.5 | null | -24.9 | — |
-| 3 | null | -18.8 | — |
+| 3 | null | -18.9 | — |
 | 3.5 | null | — | — |
 | 4 | +0.0 | -8.0 | -8.0 |
 
@@ -871,8 +871,8 @@ Driven orders: rms **5.6 dB**, mean -4.0 dB, worst -8.0 dB on order 4 (tolerance
 | exhaust primary, quarter wave | `c(1-M^2)/4(L+d) = 1 x 603 x 0.994/(4 x 0.315)` | 476.5 | not found | — | — | — |  |
 | absorptive silencer, first pass band | `c/2L = 579/(2 x 0.550)` | 526.2 | not found | — | — | — |  |
 | expansion chamber, first pass band | `nc/2L = 1 x 560/(2 x 0.500)` | 560.1 | not found | — | — | — |  |
-| expansion chamber, second pass band | `nc/2L = 2 x 560/(2 x 0.500)` | 1120.2 | 1201.5 | +7.3 % | -73.8 | 9.9 | chamber length 0.500 m, volume 22.4 L → 0.466 m |
-| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 603 x 0.994/(4 x 0.315)` | 1429.5 | 1680.2 | +17.5 % | -84.1 | 15.1 | primary length 0.300 m → 0.255 m |
+| expansion chamber, second pass band | `nc/2L = 2 x 560/(2 x 0.500)` | 1120.2 | 1201.5 | +7.3 % | -73.9 | 10.2 | chamber length 0.500 m, volume 22.4 L → 0.466 m |
+| exhaust primary, third mode | `3c(1-M^2)/4(L+d) = 3 x 603 x 0.994/(4 x 0.315)` | 1429.5 | 1680.2 | +17.5 % | -84.3 | 15.5 | primary length 0.300 m → 0.255 m |
 
 ### Peaks in the sweep average
 
@@ -881,29 +881,29 @@ Driven orders: rms **5.6 dB**, mean -4.0 dB, worst -8.0 dB on order 4 (tolerance
 | 124.0 | -49.4 | 9.9 |
 | 399.7 | -54.1 | 19.9 |
 | 847.7 | -65.5 | 11.8 |
-| 1201.5 | -73.8 | 9.9 |
-| 1680.2 | -84.1 | 15.1 |
-| 1799.8 | -83.1 | 9.7 |
-| 2032.0 | -81.3 | 10.6 |
-| 3043.1 | -73.9 | 11.5 |
-| 3592.6 | -70.0 | 28.5 |
-| 4187.5 | -69.2 | 14.2 |
-| 4748.4 | -72.9 | 16.7 |
-| 5494.1 | -86.5 | 8.8 |
-| 5824.6 | -90.6 | 10.9 |
-| 6086.4 | -91.2 | 8.7 |
-| 6352.6 | -87.2 | 9.2 |
-| 6487.4 | -86.7 | 9.3 |
-| 7328.9 | -82.7 | 20.6 |
-| 8374.4 | -94.0 | 11.2 |
-| 8846.9 | -88.8 | 9.0 |
-| 10006.5 | -82.4 | 26.9 |
-| 13142.3 | -106.4 | 21.1 |
-| 16761.1 | -112.0 | 25.0 |
-| 20548.5 | -117.3 | 14.1 |
-| 22780.8 | -131.2 | 9.2 |
+| 1201.5 | -73.9 | 10.2 |
+| 1680.2 | -84.3 | 15.5 |
+| 1799.8 | -83.2 | 10.0 |
+| 2032.0 | -81.7 | 16.7 |
+| 4212.1 | -81.7 | 18.9 |
+| 5039.7 | -96.8 | 11.0 |
+| 5280.0 | -97.4 | 10.8 |
+| 5519.8 | -103.4 | 8.3 |
+| 5866.4 | -99.2 | 11.0 |
+| 7364.5 | -86.5 | 22.3 |
+| 8868.5 | -85.8 | 30.0 |
+| 9151.6 | -87.7 | 12.4 |
+| 9218.2 | -88.2 | 9.2 |
+| 13698.3 | -106.6 | 20.9 |
+| 16175.9 | -107.0 | 8.9 |
+| 16402.9 | -106.0 | 9.5 |
+| 17735.4 | -98.6 | 39.7 |
+| 18303.1 | -103.0 | 10.0 |
+| 18426.3 | -108.6 | 9.0 |
+| 20326.7 | -120.3 | 11.6 |
+| 22780.1 | -132.7 | 8.4 |
 
-Noise floor tilt over 200 Hz-12 kHz: **-4.7 dB/octave**.
+Noise floor tilt over 200 Hz-12 kHz: **-9.2 dB/octave**.
 
 
 ## Big Single

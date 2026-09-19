@@ -152,17 +152,9 @@ temperature = 300.0
 
 [induction]
 type = "Turbocharged"
-max_shaft_rpm = 190000.0
-reference_engine_rpm = 6900.0
-spool_up = 0.42
-spool_down = 0.28
-order = 2.3
-reference_rpm = 160000.0
 level = 0.028
 
 [induction.blow_off]
-threshold = 0.3499999940395355
-decay_time = 0.15000000596046448
 center_hz = 2800.0
 level = 0.04500000178813934
 
