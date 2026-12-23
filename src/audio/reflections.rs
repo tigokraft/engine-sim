@@ -21,7 +21,9 @@ use crate::audio::filters::{flush, Biquad, BiquadCoeffs};
 use crate::audio::propagation::{
     directivity_cutoff, distance, dot, normalize, Aperture, Listener, SPEED_OF_SOUND_AIR,
 };
-use crate::audio::room::{Room, Spectrum, AIR_ATTENUATION_DB_PER_M, BANDS, OCTAVE_CENTRES_HZ};
+use crate::audio::room::{
+    Body, Room, Spectrum, AIR_ATTENUATION_DB_PER_M, BANDS, OCTAVE_CENTRES_HZ,
+};
 
 /// The mixing time, after which a room is taken as diffuse, is `sqrt(V)`
 /// milliseconds with `V` in cubic metres (Polack, 1988): this many seconds per
@@ -33,6 +35,14 @@ const MIXING_SECONDS_PER_ROOT_M3: f32 = 1.0e-3;
 /// It has no diffuse field to hand over to. After 150 m a path across a 20 m
 /// street has met the facades seven times and lost more than 40 dB.
 const OPEN_REACH: f32 = 150.0;
+
+/// How many mean free paths of images the car's cabin keeps instead. Below a
+/// few hundred hertz it is a handful of modes and not a diffuse field, and only
+/// images add up to those.
+const CABIN_FREE_PATHS: f32 = 4.0;
+
+/// How far inside its face a panel's radiation starts [m].
+const PANEL_DEPTH: f32 = 0.02;
 
 /// Lines of the feedback delay network.
 const LINES: usize = 8;
@@ -279,8 +289,8 @@ fn next_prime(n: usize) -> usize {
 /// Something that radiates into the room.
 struct Emitter {
     aperture: Aperture,
-    /// Its power relative to an omnidirectional source of the same on-axis
-    /// pressure, per band.
+    /// Its power relative to an omnidirectional source in free space with the
+    /// same pressure at 1 m, per band.
     power: Spectrum,
 }
 
@@ -313,12 +323,89 @@ fn beaming_power(aperture: &Aperture, frequency: f32, sample_rate: f32) -> f32 {
         .sum()
 }
 
+/// The paths from the emitters to the ears.
+struct Solved {
+    early: [Vec<Tap>; 2],
+    tail: Option<(Vec<Tap>, Tail)>,
+}
+
+/// Lists the images of order `first_order` and up, and feeds the rest of each
+/// emitter's sound to the tail.
+fn solve(
+    room: &Room,
+    emitters: &[Emitter],
+    listener: &Listener,
+    beyond_direct: f32,
+    first_order: u32,
+    sample_rate: f32,
+) -> Solved {
+    let samples = |path: f32| (path / SPEED_OF_SOUND_AIR * sample_rate).round() as usize;
+    let tail = room.is_enclosed().then(|| Tail::new(room, sample_rate));
+    let mut early = [Vec::new(), Vec::new()];
+    let mut feeds = Vec::new();
+    let (left, right) = listener.ears();
+    for (from, emitter) in emitters.iter().enumerate() {
+        let aperture = emitter.aperture;
+        let reach = distance(aperture.position, listener.position) + beyond_direct;
+        for (taps, ear) in early.iter_mut().zip([left, right]) {
+            for image in room.images(aperture.position, aperture.facing, ear, reach) {
+                if image.order() < first_order {
+                    continue;
+                }
+                let r = image.path.max(0.1);
+                let angle = off_axis(image.facing, image.position, ear);
+                let gain = std::array::from_fn(|band| {
+                    if band >= BANDS {
+                        return 0.0;
+                    }
+                    let walls: f32 = room
+                        .faces
+                        .iter()
+                        .zip(image.bounces)
+                        .filter_map(|(face, n)| face.map(|a| (1.0 - a[band]).sqrt().powi(n as i32)))
+                        .product();
+                    let air = 10f32.powf(-AIR_ATTENUATION_DB_PER_M[band] * r / 20.0);
+                    let beam = beaming(&aperture, angle, OCTAVE_CENTRES_HZ[band], sample_rate);
+                    walls * air * beam / r
+                });
+                taps.push(Tap {
+                    from,
+                    delay: samples(image.path),
+                    gain,
+                });
+            }
+        }
+        if let Some(tail) = &tail {
+            let gain = std::array::from_fn(|band| {
+                if band >= BANDS {
+                    return 0.0;
+                }
+                let area = room.absorption_area(band);
+                let still_to_come = (-area * reach / (4.0 * room.volume())).exp();
+                (emitter.power[band] * 16.0 * PI / area * still_to_come).sqrt()
+            });
+            // The network's shortest line is delay it adds by itself.
+            let delay = samples(reach).saturating_sub(tail.lengths[0]);
+            feeds.push(Tap { from, delay, gain });
+        }
+    }
+    Solved {
+        early,
+        tail: tail.map(|tail| (feeds, tail)),
+    }
+}
+
 /// Everything a room adds between the sources and the two ears.
 #[derive(Debug, Clone)]
 pub struct RoomAcoustics {
     splitters: Vec<Splitter>,
     /// One per source.
     lines: Vec<BandLine>,
+    /// The paths from the sources to each body panel, if there is a body.
+    panel_feeds: Vec<Vec<Tap>>,
+    /// What each panel radiates inside. Empty without a body, when the sources
+    /// themselves are in the room.
+    panels: Vec<BandLine>,
     early: [Vec<Tap>; 2],
     tail: Option<(Vec<Tap>, Tail)>,
 }
@@ -338,78 +425,103 @@ impl RoomAcoustics {
                 }),
             })
             .collect();
-        let samples = |path: f32| (path / SPEED_OF_SOUND_AIR * sample_rate).round() as usize;
+        let beyond_direct = if room.is_enclosed() {
+            MIXING_SECONDS_PER_ROOT_M3 * room.volume().sqrt() * SPEED_OF_SOUND_AIR
+        } else {
+            OPEN_REACH
+        };
+        // Order zero is the direct sound, which is somebody else's.
+        let solved = solve(room, &emitters, listener, beyond_direct, 1, sample_rate);
+        Self::assemble(solved, sources.len(), Vec::new(), sample_rate)
+    }
 
-        let tail = room.is_enclosed().then(|| Tail::new(room, sample_rate));
-        let mut early = [Vec::new(), Vec::new()];
-        let mut feeds = Vec::new();
-        let (left, right) = listener.ears();
-        for (from, emitter) in emitters.iter().enumerate() {
-            let aperture = emitter.aperture;
-            let direct = distance(aperture.position, listener.position);
-            let reach = direct
-                + if tail.is_some() {
-                    MIXING_SECONDS_PER_ROOT_M3 * room.volume().sqrt() * SPEED_OF_SOUND_AIR
-                } else {
-                    OPEN_REACH
-                };
-            for (taps, ear) in early.iter_mut().zip([left, right]) {
-                for image in room.images(aperture.position, aperture.facing, ear, reach) {
-                    if image.order() == 0 {
-                        continue;
-                    }
-                    let r = image.path.max(0.1);
-                    let angle = off_axis(image.facing, image.position, ear);
+    /// The inside of a closed car, with the sources outside its `body`.
+    ///
+    /// Each side of the cabin takes the sound falling on it, passes the share
+    /// the body allows and radiates it inward as one small source at its
+    /// centre. A panel of area `S` at distance `r` from a source of 1 Pa at 1 m
+    /// receives `S / r^2` of intensity; against the wall, where it and its
+    /// mirror image coincide, the source that radiates the transmitted share of
+    /// that has a pressure at 1 m of `sqrt(tau S / 8 pi) / r`. Which way a
+    /// panel faces and what stands between it and the source are not modelled.
+    pub fn cabin(
+        cabin: &Room,
+        body: &Body,
+        sources: &[Aperture],
+        listener: &Listener,
+        sample_rate: f32,
+    ) -> Self {
+        let samples = |path: f32| (path / SPEED_OF_SOUND_AIR * sample_rate).round() as usize;
+        let mut panel_feeds = Vec::new();
+        let mut emitters = Vec::new();
+        for face in 0..6 {
+            let (centre, area) = cabin.face(face);
+            let feeds = sources
+                .iter()
+                .enumerate()
+                .map(|(from, source)| {
+                    let r = distance(source.position, centre).max(0.3);
+                    let angle = off_axis(source.facing, source.position, centre);
                     let gain = std::array::from_fn(|band| {
                         if band >= BANDS {
                             return 0.0;
                         }
-                        let walls: f32 = room
-                            .faces
-                            .iter()
-                            .zip(image.bounces)
-                            .filter_map(|(face, n)| {
-                                face.map(|a| (1.0 - a[band]).sqrt().powi(n as i32))
-                            })
-                            .product();
-                        let air = 10f32.powf(-AIR_ATTENUATION_DB_PER_M[band] * r / 20.0);
-                        let beam = beaming(&aperture, angle, OCTAVE_CENTRES_HZ[band], sample_rate);
-                        walls * air * beam / r
+                        let hz = OCTAVE_CENTRES_HZ[band];
+                        let through = body.transmission(face, hz) * area / (8.0 * PI);
+                        through.sqrt() * beaming(source, angle, hz, sample_rate) / r
                     });
-                    taps.push(Tap {
+                    Tap {
                         from,
-                        delay: samples(image.path),
+                        delay: samples(r),
                         gain,
-                    });
-                }
-            }
-            if let Some(tail) = &tail {
-                let gain = std::array::from_fn(|band| {
-                    if band >= BANDS {
-                        return 0.0;
                     }
-                    let area = room.absorption_area(band);
-                    let still_to_come = (-area * reach / (4.0 * room.volume())).exp();
-                    (emitter.power[band] * 16.0 * PI / area * still_to_come).sqrt()
-                });
-                // The network's shortest line is delay it adds by itself.
-                let delay = samples(reach).saturating_sub(tail.lengths[0]);
-                feeds.push(Tap { from, delay, gain });
-            }
+                })
+                .collect();
+            panel_feeds.push(feeds);
+            let position = std::array::from_fn(|i| {
+                centre[i]
+                    + (0.5 * (cabin.lo[i] + cabin.hi[i]) - centre[i]).signum() * {
+                        if i == face / 2 {
+                            PANEL_DEPTH
+                        } else {
+                            0.0
+                        }
+                    }
+            });
+            emitters.push(Emitter {
+                aperture: Aperture::new(position, 1.0e-6, [0.0, 0.0, 1.0]),
+                // The coincident image doubles the radiated power.
+                power: [2.0; BANDS],
+            });
         }
+        let beyond_direct = CABIN_FREE_PATHS * cabin.mean_free_path();
+        let solved = solve(cabin, &emitters, listener, beyond_direct, 0, sample_rate);
+        Self::assemble(solved, sources.len(), panel_feeds, sample_rate)
+    }
 
-        let longest = early
-            .iter()
-            .flatten()
-            .chain(&feeds)
-            .map(|tap| tap.delay)
-            .max()
-            .unwrap_or(0);
+    fn assemble(
+        solved: Solved,
+        sources: usize,
+        panel_feeds: Vec<Vec<Tap>>,
+        sample_rate: f32,
+    ) -> Self {
+        let longest = |taps: &mut dyn Iterator<Item = &Tap>| taps.map(|t| t.delay).max();
+        let inside = longest(
+            &mut solved
+                .early
+                .iter()
+                .flatten()
+                .chain(solved.tail.iter().flat_map(|(feeds, _)| feeds)),
+        )
+        .unwrap_or(0);
+        let outside = longest(&mut panel_feeds.iter().flatten());
         Self {
-            splitters: vec![Splitter::new(sample_rate); sources.len()],
-            lines: vec![BandLine::new(longest); sources.len()],
-            early,
-            tail: tail.map(|tail| (feeds, tail)),
+            splitters: vec![Splitter::new(sample_rate); sources],
+            lines: vec![BandLine::new(outside.unwrap_or(inside)); sources],
+            panels: vec![BandLine::new(inside); panel_feeds.len()],
+            panel_feeds,
+            early: solved.early,
+            tail: solved.tail,
         }
     }
 
@@ -424,10 +536,18 @@ impl RoomAcoustics {
     /// The reflected pressure at the left and right ears.
     #[inline]
     pub fn mix(&mut self) -> (f32, f32) {
-        let mut left = gather(&self.early[0], &self.lines);
-        let mut right = gather(&self.early[1], &self.lines);
+        for (feeds, panel) in self.panel_feeds.iter().zip(&mut self.panels) {
+            panel.push(gather(feeds, &self.lines));
+        }
+        let emitted = if self.panels.is_empty() {
+            &self.lines
+        } else {
+            &self.panels
+        };
+        let mut left = gather(&self.early[0], emitted);
+        let mut right = gather(&self.early[1], emitted);
         if let Some((feeds, tail)) = &mut self.tail {
-            let (l, r) = tail.step(gather(feeds, &self.lines));
+            let (l, r) = tail.step(gather(feeds, emitted));
             for i in 0..LANES {
                 left[i] += tail.scale[0][i] * l[i];
                 right[i] += tail.scale[1][i] * r[i];
@@ -439,7 +559,10 @@ impl RoomAcoustics {
     /// Silences the room.
     pub fn reset(&mut self) {
         self.splitters.iter_mut().for_each(Splitter::reset);
-        self.lines.iter_mut().for_each(BandLine::reset);
+        self.lines
+            .iter_mut()
+            .chain(&mut self.panels)
+            .for_each(BandLine::reset);
         if let Some((_, tail)) = &mut self.tail {
             tail.reset();
         }

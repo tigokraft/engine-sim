@@ -280,3 +280,47 @@ fn a_room_never_gains_energy() {
         assert!(last < 1e-6 * driven[10], "{name} is still ringing");
     }
 }
+
+/// Interior energy of one band, from a tailpipe behind the car.
+fn inside(body: &Body, band: usize) -> f32 {
+    let listener = Listener::new([-0.37, -0.3, 1.15]);
+    let pipe = point([0.0, -2.2, 0.35]);
+    let mut acoustics = RoomAcoustics::cabin(&Room::cabin(), body, &[pipe], &listener, FS);
+    solo(&mut acoustics, band);
+    impulse_response(&mut acoustics, 24_000)
+        .iter()
+        .map(|x| x * x)
+        .sum()
+}
+
+#[test]
+fn doubling_the_bodys_mass_takes_six_decibels_off_the_cabin() {
+    let sealed = Body {
+        leak: 0.0,
+        ..Body::car()
+    };
+    let mut heavy = sealed.clone();
+    for panel in heavy.faces.iter_mut().flatten() {
+        panel.1 *= 2.0;
+    }
+    for (band, hz) in OCTAVE_CENTRES_HZ.iter().enumerate() {
+        let db = 10.0 * (inside(&sealed, band) / inside(&heavy, band)).log10();
+        println!("{hz} Hz: {db:.3} dB for twice the mass");
+        assert!((db - 6.0206).abs() < 0.05, "{hz} Hz: {db} dB");
+    }
+}
+
+#[test]
+fn a_leak_bounds_what_a_heavier_body_can_do() {
+    let leaky = Body {
+        leak: 1.0e-2,
+        ..Body::car()
+    };
+    let mut heavy = leaky.clone();
+    for panel in heavy.faces.iter_mut().flatten() {
+        panel.1 *= 2.0;
+    }
+    let top = BANDS - 1;
+    let db = 10.0 * (inside(&leaky, top) / inside(&heavy, top)).log10();
+    assert!(db < 0.5, "{db} dB through a hole");
+}

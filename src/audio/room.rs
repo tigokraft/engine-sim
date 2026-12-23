@@ -134,6 +134,20 @@ impl Room {
         self.faces.iter().all(Option::is_some)
     }
 
+    /// Centre of face `index` and its area. Meaningful only for an enclosed
+    /// room.
+    pub fn face(&self, index: usize) -> ([f32; 3], f32) {
+        let size = self.size();
+        let axis = index / 2;
+        let mut centre: [f32; 3] = std::array::from_fn(|i| self.lo[i] + 0.5 * size[i]);
+        centre[axis] = if index % 2 == 0 {
+            self.lo[axis]
+        } else {
+            self.hi[axis]
+        };
+        (centre, size[(axis + 1) % 3] * size[(axis + 2) % 3])
+    }
+
     fn size(&self) -> [f32; 3] {
         std::array::from_fn(|axis| self.hi[axis] - self.lo[axis])
     }
@@ -264,6 +278,66 @@ impl Room {
     }
 }
 
+/// A car's body as a sound barrier: what each side of the cabin is made of.
+///
+/// Every surface mass is an estimate from a usual gauge and density (steel
+/// 7850 kg/m^3, glass 2500 kg/m^3), and so are the shares and the leak. What is
+/// left out, coincidence dips, double-wall resonances and the sound that enters
+/// through the engine mounts and suspension, a measured car would have.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Body {
+    /// For each face, in [`Room::faces`] order, two panels as
+    /// `(share of the face, surface mass [kg/m^2])`.
+    pub faces: [[(f32, f32); 2]; 6],
+    /// Open area of seals, grommets and vents as a share of the whole [-].
+    pub leak: f32,
+}
+
+impl Body {
+    /// A compact saloon with its windows closed.
+    pub fn car() -> Self {
+        // 0.7 mm double-skinned door and 4 mm side window.
+        let side = [(0.6, 11.0), (0.4, 10.0)];
+        Self {
+            faces: [
+                side,
+                side,
+                // Rear bulkhead with seat back; 3.5 mm rear window.
+                [(0.5, 9.0), (0.5, 8.75)],
+                // 1 mm firewall with damping mat; 5 mm laminated windscreen.
+                [(0.5, 12.0), (0.5, 12.5)],
+                // 0.8 mm floor pan with carpet and mat.
+                [(0.5, 10.0), (0.5, 10.0)],
+                // 0.7 mm roof skin with headliner.
+                [(0.5, 9.0), (0.5, 9.0)],
+            ],
+            leak: 1.0e-4,
+        }
+    }
+
+    /// Share of the incident power one face lets through at `frequency`.
+    ///
+    /// Each panel follows the field-incidence mass law,
+    /// `TL = 20 log10(m f) - 47` dB (Bies and Hansen, Engineering Noise
+    /// Control), which cannot pass more than all of it; the leak passes its
+    /// share at every frequency and so bounds the loss at `-10 log10(leak)`.
+    pub fn transmission(&self, face: usize, frequency: f32) -> f32 {
+        let panels: f32 = self.faces[face]
+            .iter()
+            .map(|&(share, mass)| {
+                let loss_db = 20.0 * (mass * frequency).log10() - 47.0;
+                share * 10f32.powf(-loss_db / 10.0).min(1.0)
+            })
+            .sum();
+        (panels + self.leak).min(1.0)
+    }
+
+    /// Transmission loss of one face [dB].
+    pub fn transmission_loss_db(&self, face: usize, frequency: f32) -> f32 {
+        -10.0 * self.transmission(face, frequency).log10()
+    }
+}
+
 struct AxisImage {
     position: f32,
     /// `-1` where an odd number of reflections has mirrored this axis.
@@ -359,6 +433,29 @@ mod tests {
             (rt / sabine - 1.0).abs() < 0.02,
             "{rt} s, Sabine {sabine} s"
         );
+    }
+
+    #[test]
+    fn a_panel_loses_six_decibels_an_octave_between_its_limits() {
+        let body = Body::car();
+        let floor = 4;
+        // 10 kg/m^2 and no leak to speak of: the mass law by itself.
+        let sealed = Body {
+            leak: 0.0,
+            ..body.clone()
+        };
+        for hz in [125.0, 500.0, 2_000.0, 8_000.0] {
+            let step = sealed.transmission_loss_db(floor, 2.0 * hz)
+                - sealed.transmission_loss_db(floor, hz);
+            assert!((step - 6.0206).abs() < 0.01, "{hz} Hz: {step} dB");
+        }
+        let at_500 = sealed.transmission_loss_db(floor, 500.0);
+        assert!((at_500 - (20.0 * 5_000f32.log10() - 47.0)).abs() < 0.01);
+        // Below `m f = 224` the law would pass more than arrives, and above it
+        // the holes pass what the panel stops.
+        assert_eq!(sealed.transmission_loss_db(floor, 10.0), 0.0);
+        let ceiling = body.transmission_loss_db(floor, 1.0e6);
+        assert!((ceiling - 40.0).abs() < 0.01, "{ceiling} dB");
     }
 
     #[test]
