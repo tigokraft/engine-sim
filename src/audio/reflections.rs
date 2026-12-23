@@ -389,6 +389,10 @@ fn solve(
             feeds.push(Tap { from, delay, gain });
         }
     }
+    // Taps that read neighbouring memory are taken together.
+    for taps in &mut early {
+        taps.sort_by_key(|tap| (tap.from, tap.delay));
+    }
     Solved {
         early,
         tail: tail.map(|tail| (feeds, tail)),
