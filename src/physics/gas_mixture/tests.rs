@@ -13,7 +13,8 @@ const MOLAR: [(&str, &Species); 7] = [
 /// NIST-JANAF (Chase 1998) as served by the NIST `WebBook`:
 /// `(species, T [K], cp [J/(mol K)], h - h(298.15) [kJ/mol])`.
 ///
-/// NASA's water vapour is a later fit than JANAF's and sits up to 1 % above it.
+/// NASA's water vapour is a later fit than JANAF's (its own note reads `L 8/89`)
+/// and sits up to 2 % above it in `cp` and 1 % in `h` at 3000 K.
 const JANAF: [(&str, f64, f64, f64); 27] = [
     ("N2", 300.0, 29.12, 0.05),
     ("N2", 1000.0, 32.69, 21.46),
@@ -51,12 +52,17 @@ fn species_cp_and_enthalpy_match_the_janaf_tables() {
         let gas = Stream::from_moles(&[(species, 1.0)]);
         let got_cp = gas.cp(t) * species.molar_mass;
         let got_h = gas.enthalpy(t) * species.molar_mass / 1000.0;
+        let (cp_band, h_band) = if name == "H2O" {
+            (0.021, 0.01)
+        } else {
+            (0.006, 0.004)
+        };
         assert!(
-            (got_cp - cp).abs() < 0.01 * cp,
+            (got_cp - cp).abs() < cp_band * cp,
             "{name} cp at {t} K: {got_cp:.2} against {cp}"
         );
         assert!(
-            (got_h - h).abs() < 0.02 + 0.004 * h,
+            (got_h - h).abs() < 0.02 + h_band * h,
             "{name} h at {t} K: {got_h:.2} against {h}"
         );
     }
