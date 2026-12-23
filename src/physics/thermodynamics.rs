@@ -32,6 +32,7 @@
 //!
 //! Everything is SI: metres, kilograms, seconds, Kelvin, Pascals, radians.
 
+use std::borrow::Cow;
 use std::f64::consts::PI;
 
 use crate::environment::Environment;
@@ -1421,18 +1422,24 @@ struct CylinderGas {
 
 impl CylinderGas {
     /// Reads the gas state off a cylinder at its current burned fraction.
-    fn of(state: &CylinderState, geometry: &CylinderGeometry, gas: &GasProperties) -> Self {
+    fn of(state: &CylinderState, geometry: &CylinderGeometry, mixture: &GasMixture) -> Self {
         let x = state.burned_fraction;
         let temperature = state.temperature.max(1.0);
         Self {
-            pressure: state.pressure(geometry, gas),
+            pressure: pressure_of(state, geometry, mixture),
             temperature,
-            gas_constant: gas.mixture.r(x),
-            gamma: gas.mixture.gamma(temperature, x),
-            enthalpy: gas.mixture.enthalpy(temperature, x),
+            gas_constant: mixture.r(x),
+            gamma: mixture.gamma(temperature, x),
+            enthalpy: mixture.enthalpy(temperature, x),
             burned_fraction: x,
         }
     }
+}
+
+/// Cylinder pressure of a state under a given mixture [Pa].
+fn pressure_of(state: &CylinderState, geometry: &CylinderGeometry, mixture: &GasMixture) -> f64 {
+    state.mass.max(0.0) * mixture.r(state.burned_fraction) * state.temperature
+        / geometry.safe_volume(state.theta)
 }
 
 /// Solves one valve as a compressible orifice.
@@ -1481,6 +1488,56 @@ fn port_flux(
 // State vector, per-cycle latch, derivatives
 // ---------------------------------------------------------------------------
 
+/// What defines one cycle's combustion, fixed when the charge is trapped.
+///
+/// The ECU retimes and remeters the engine once a frame. A flame that has
+/// already started does not move, and gas whose properties changed under it
+/// would gain or lose energy from nowhere, so the cylinder reads these and
+/// whatever changes meanwhile applies from the next intake valve close.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CycleCombustion {
+    mixture: GasMixture,
+    /// Each Wiebe of the cycle, dilution applied, with its share of the charge.
+    stages: [Option<(f64, WiebeProfile)>; 2],
+    air_fuel_ratio: f64,
+    /// Heat released per unit of the trapped fuel's heating value burned.
+    efficiency: f64,
+}
+
+impl CycleCombustion {
+    /// Air/fuel mass ratio the trapped charge was metered to [-].
+    pub fn air_fuel_ratio(&self) -> f64 {
+        self.air_fuel_ratio
+    }
+
+    /// Gas properties of the trapped charge.
+    pub fn mixture(&self) -> &GasMixture {
+        &self.mixture
+    }
+
+    fn stages(&self) -> impl Iterator<Item = &(f64, WiebeProfile)> {
+        self.stages.iter().flatten()
+    }
+
+    /// Burn rate of all stages with respect to crank angle [1/rad].
+    fn dburned_dtheta(&self, theta: f64) -> f64 {
+        self.stages()
+            .map(|(share, stage)| share * stage.dburned_dtheta(theta))
+            .sum()
+    }
+
+    /// Fraction burned between `from` and `from + dtheta` [-].
+    fn increment(&self, from: f64, dtheta: f64) -> f64 {
+        self.stages()
+            .map(|(share, stage)| share * stage.increment(from, dtheta))
+            .sum()
+    }
+
+    fn is_burning(&self, theta: f64) -> bool {
+        self.stages().any(|(_, stage)| stage.is_burning(theta))
+    }
+}
+
 /// Quantities latched once per cycle at intake valve close.
 ///
 /// Woschni needs a motored-pressure reference and the knock model needs an
@@ -1514,6 +1571,11 @@ pub struct CycleLatch {
     /// and also on a compression engine whose charge was too cold to light,
     /// which is a misfire. See [`DieselCombustion::autoignition`].
     pub autoignition: Option<Autoignition>,
+    /// The combustion this cycle was latched with.
+    ///
+    /// `None` on a latch nothing has trapped, in which case the cylinder reads
+    /// the model's settings of the moment.
+    pub burn: Option<CycleCombustion>,
 }
 
 impl CycleLatch {
@@ -1527,6 +1589,7 @@ impl CycleLatch {
             volume: geometry.max_volume(),
             gamma: gas.gamma_unburned,
             autoignition: None,
+            burn: None,
         }
     }
 
@@ -1676,45 +1739,62 @@ impl CylinderModel {
         }
     }
 
-    /// Evaluates every flux at the current state, without integrating.
-    pub fn flows(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> ThermoFlows {
-        let cyl = &st.cylinder;
-        let theta = cyl.theta;
-        let volume = self.geometry.safe_volume(theta);
-        let gas = CylinderGas::of(cyl, &self.geometry, &self.gas);
-        let pressure = gas.pressure;
-
-        let intake = port_flux(
-            self.valves.intake.effective_area(theta),
-            &ports.intake,
-            &gas,
-            &self.gas.mixture,
-        );
-        let exhaust = port_flux(
-            self.valves.exhaust.effective_area(theta),
-            &ports.exhaust,
-            &gas,
-            &self.gas.mixture,
-        );
-
-        let dxb_dt = if st.latch.fuel_mass > 0.0 {
-            self.combustion.dburned_dtheta(theta, &st.latch) * omega
-        } else {
-            0.0
-        };
+    /// The combustion a charge trapped as `latch` describes would have if it
+    /// were latched now.
+    fn cycle_combustion(&self, latch: &CycleLatch) -> CycleCombustion {
         let phi = STOICH_AFR / self.air_fuel_ratio.max(1e-3);
         let richness_efficiency = if phi > 1.0 {
             (1.0 / phi) * (1.0 - 0.15 * (phi - 1.0)).max(0.7)
         } else {
             1.0
         };
-        let heat_release = st.latch.fuel_mass
-            * self.fuel_lhv
-            * (self.combustion.combustion_efficiency() * richness_efficiency)
-            * dxb_dt;
+        CycleCombustion {
+            mixture: self.gas.mixture,
+            stages: self.combustion.burn_stages(latch),
+            air_fuel_ratio: self.air_fuel_ratio,
+            efficiency: self.combustion.combustion_efficiency() * richness_efficiency,
+        }
+    }
+
+    /// The combustion the cylinder is running on under `latch`.
+    fn combustion_of<'a>(&self, latch: &'a CycleLatch) -> Cow<'a, CycleCombustion> {
+        match &latch.burn {
+            Some(burn) => Cow::Borrowed(burn),
+            None => Cow::Owned(self.cycle_combustion(latch)),
+        }
+    }
+
+    /// Evaluates every flux at the current state, without integrating.
+    pub fn flows(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> ThermoFlows {
+        let cyl = &st.cylinder;
+        let theta = cyl.theta;
+        let volume = self.geometry.safe_volume(theta);
+        let burn = self.combustion_of(&st.latch);
+        let gas = CylinderGas::of(cyl, &self.geometry, &burn.mixture);
+        let pressure = gas.pressure;
+
+        let intake = port_flux(
+            self.valves.intake.effective_area(theta),
+            &ports.intake,
+            &gas,
+            &burn.mixture,
+        );
+        let exhaust = port_flux(
+            self.valves.exhaust.effective_area(theta),
+            &ports.exhaust,
+            &gas,
+            &burn.mixture,
+        );
+
+        let dxb_dt = if st.latch.fuel_mass > 0.0 {
+            burn.dburned_dtheta(theta) * omega
+        } else {
+            0.0
+        };
+        let heat_release = st.latch.fuel_mass * self.fuel_lhv * burn.efficiency * dxb_dt;
 
         let motored = st.latch.motored_pressure(volume);
-        let gas_velocity = self.woschni_velocity(theta, pressure, motored, omega, st);
+        let gas_velocity = self.woschni_velocity(theta, pressure, motored, omega, st, &burn);
         let h_c = self
             .heat
             .coefficient(&self.geometry, pressure, cyl.temperature, gas_velocity);
@@ -1739,6 +1819,7 @@ impl CylinderModel {
         motored_pressure: f64,
         omega: f64,
         st: &ThermoState,
+        burn: &CycleCombustion,
     ) -> f64 {
         let rpm = omega * 60.0 / (2.0 * PI);
         let mean_piston_speed = self.geometry.mean_piston_speed(rpm.abs());
@@ -1750,7 +1831,7 @@ impl CylinderModel {
 
         let mut w = self.heat.c1_closed * mean_piston_speed;
         // The combustion term only exists once there are products to expand.
-        if st.cylinder.burned_fraction > 1e-6 || self.combustion.is_burning(theta, &st.latch) {
+        if st.cylinder.burned_fraction > 1e-6 || burn.is_burning(theta) {
             let reference = st.latch.pressure * st.latch.volume;
             if reference > 1e-12 {
                 w += self.heat.c2_combustion * self.geometry.displacement() * st.latch.temperature
@@ -1765,18 +1846,20 @@ impl CylinderModel {
     pub fn derivatives(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> Derivatives {
         // No fuel, no flame: a motored or fuel-cut cylinder must keep unburned
         // gas properties, not just skip the heat release.
+        let burn = self.combustion_of(&st.latch);
         let dxb_chem = if st.latch.fuel_mass > 0.0 {
-            self.combustion.dburned_dtheta(st.cylinder.theta, &st.latch) * omega
+            burn.dburned_dtheta(st.cylinder.theta) * omega
         } else {
             0.0
         };
-        self.derivatives_burning(st, omega, ports, dxb_chem)
+        self.derivatives_burning(st, &burn, omega, ports, dxb_chem)
     }
 
     /// [`Self::derivatives`] with the burn rate [1/s] chosen by the caller.
     fn derivatives_burning(
         &self,
         st: &ThermoState,
+        burn: &CycleCombustion,
         omega: f64,
         ports: &PortConditions,
         dxb_chem: f64,
@@ -1787,7 +1870,7 @@ impl CylinderModel {
         let temperature = cyl.temperature.max(1.0);
 
         let volume = self.geometry.safe_volume(theta);
-        let mixture = &self.gas.mixture;
+        let mixture = &burn.mixture;
         let x = cyl.burned_fraction;
         // Built from the floored mass and temperature rather than read straight
         // off the state, so an RK4 stage that has driven the cylinder to
@@ -1807,31 +1890,22 @@ impl CylinderModel {
             self.valves.intake.effective_area(theta),
             &ports.intake,
             &gas,
-            &self.gas.mixture,
+            mixture,
         );
         let exhaust = port_flux(
             self.valves.exhaust.effective_area(theta),
             &ports.exhaust,
             &gas,
-            &self.gas.mixture,
+            mixture,
         );
         let dmass = intake.mass_flow + exhaust.mass_flow;
 
         // --- heat release ---------------------------------------------------
-        let phi = STOICH_AFR / self.air_fuel_ratio.max(1e-3);
-        let richness_efficiency = if phi > 1.0 {
-            (1.0 / phi) * (1.0 - 0.15 * (phi - 1.0)).max(0.7)
-        } else {
-            1.0
-        };
-        let heat_release = st.latch.fuel_mass
-            * self.fuel_lhv
-            * (self.combustion.combustion_efficiency() * richness_efficiency)
-            * dxb_chem;
+        let heat_release = st.latch.fuel_mass * self.fuel_lhv * burn.efficiency * dxb_chem;
 
         // --- wall loss -------------------------------------------------------
         let motored = st.latch.motored_pressure(volume);
-        let w = self.woschni_velocity(theta, pressure, motored, omega, st);
+        let w = self.woschni_velocity(theta, pressure, motored, omega, st, burn);
         let h_c = self
             .heat
             .coefficient(&self.geometry, pressure, temperature, w);
@@ -1907,7 +1981,7 @@ impl CylinderModel {
             }
         }
         if latch.fuel_mass > 0.0 {
-            for (_, stage) in self.combustion.burn_stages(latch).into_iter().flatten() {
+            for (_, stage) in self.combustion_of(latch).stages() {
                 consider(stage.spark_angle);
                 consider(stage.spark_angle + stage.duration);
             }
@@ -1924,15 +1998,10 @@ impl CylinderModel {
         if latch.fuel_mass <= 0.0 {
             return [0.0; 3];
         }
-        let mut rates = angles.map(|theta| self.combustion.dburned_dtheta(theta, latch));
-        let increment: f64 = self
-            .combustion
-            .burn_stages(latch)
-            .into_iter()
-            .flatten()
-            .map(|(share, stage)| share * stage.increment(from, dtheta))
-            .sum();
-        let shift = increment / dtheta - (rates[0] + 4.0 * rates[1] + rates[2]) / 6.0;
+        let burn = self.combustion_of(latch);
+        let mut rates = angles.map(|theta| burn.dburned_dtheta(theta));
+        let shift =
+            burn.increment(from, dtheta) / dtheta - (rates[0] + 4.0 * rates[1] + rates[2]) / 6.0;
         for rate in &mut rates {
             *rate += shift;
         }
@@ -1965,12 +2034,15 @@ impl CylinderModel {
             volume: self.geometry.safe_volume(cylinder.theta),
             gamma: self.gas.gamma(cylinder.burned_fraction),
             autoignition: None,
+            burn: None,
         };
         if latch.fuel_mass > 0.0 {
             if let HeatRelease::Compression(diesel) = &self.combustion {
                 latch.autoignition = diesel.autoignition(&latch, &self.geometry, omega);
             }
         }
+        // Last, because the stages depend on what was just solved.
+        latch.burn = Some(self.cycle_combustion(&latch));
         latch
     }
 
@@ -2251,6 +2323,7 @@ impl Rk4Solver {
             wrap_cycle(from + 0.5 * dtheta),
             wrap_cycle(from + dtheta - nudge),
         ];
+        let combustion = model.combustion_of(&st.latch);
         let burn = model
             .burn_rates(&st.latch, angles, from, dtheta)
             .map(|rate| rate * omega);
@@ -2269,13 +2342,13 @@ impl Rk4Solver {
 
         let mut first = *st;
         first.cylinder.theta = angles[0];
-        let k1 = model.derivatives_burning(&first, omega, ports, burn[0]);
+        let k1 = model.derivatives_burning(&first, &combustion, omega, ports, burn[0]);
         let s2 = stage(st, &k1, 0.5, angles[1]);
-        let k2 = model.derivatives_burning(&s2, omega, ports, burn[1]);
+        let k2 = model.derivatives_burning(&s2, &combustion, omega, ports, burn[1]);
         let s3 = stage(st, &k2, 0.5, angles[1]);
-        let k3 = model.derivatives_burning(&s3, omega, ports, burn[1]);
+        let k3 = model.derivatives_burning(&s3, &combustion, omega, ports, burn[1]);
         let s4 = stage(st, &k3, 1.0, angles[2]);
-        let k4 = model.derivatives_burning(&s4, omega, ports, burn[2]);
+        let k4 = model.derivatives_burning(&s4, &combustion, omega, ports, burn[2]);
 
         let weight = |a: f64, b: f64, c: f64, d: f64| h / 6.0 * (a + 2.0 * b + 2.0 * c + d);
 
@@ -2319,7 +2392,11 @@ impl Rk4Solver {
     {
         let plan = self.budget.plan(frame_dt, omega);
         let mut knocked = false;
-        let mut peak_pressure = st.cylinder.pressure(&model.geometry, &model.gas);
+        let pressure_at = |st: &ThermoState| {
+            let burn = model.combustion_of(&st.latch);
+            pressure_of(&st.cylinder, &model.geometry, &burn.mixture)
+        };
+        let mut peak_pressure = pressure_at(st);
         let mut tripped = false;
 
         for _ in 0..plan.substeps {
@@ -2351,7 +2428,7 @@ impl Rk4Solver {
                 tripped = true;
             }
 
-            let pressure = st.cylinder.pressure(&model.geometry, &model.gas);
+            let pressure = pressure_at(st);
             if pressure > peak_pressure {
                 peak_pressure = pressure;
             }

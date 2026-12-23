@@ -274,6 +274,7 @@ fn knock_retard_reduces_the_knock_integral_below_one_within_bounded_cycles() {
             volume: model.geometry.max_volume(),
             gamma: model.gas.gamma_unburned,
             autoignition: None,
+            burn: None,
         };
 
         for _ in 0..300 {
