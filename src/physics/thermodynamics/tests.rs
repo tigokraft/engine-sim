@@ -1136,6 +1136,41 @@ fn burnt_fraction_reaches_the_fresh_charge_without_clamping() {
 }
 
 #[test]
+fn unburnt_remainder_does_not_depend_on_the_frame_rate() {
+    let rpm = 3_000.0;
+    for preset in [
+        EnginePreset::turbo_diesel_four(),
+        EnginePreset::inline_four(),
+        EnginePreset::two_rotor_wankel(),
+    ] {
+        for hz in [240.0, 480.0, 960.0, 3_840.0] {
+            let mut block = preset.block(Environment::default());
+            // Knock control moves the spark once a frame, mid-burn included,
+            // which is a change of profile and not of where substeps fall.
+            block.ecu.max_knock_retard = 0.0;
+            for _ in 0..(3.75 * hz) as usize {
+                block.update(1.0 / hz, rpm);
+            }
+            let latch = block.master.latch;
+            let left = |wiebe: WiebeProfile| (-wiebe.efficiency_parameter).exp();
+            let expected = match &block.model.combustion {
+                HeatRelease::Spark(wiebe) => left(wiebe.diluted(latch.dilution)),
+                HeatRelease::TwoPlug(two_plug) => {
+                    (1.0 - two_plug.trailing_share) * left(two_plug.leading.diluted(latch.dilution))
+                        + two_plug.trailing_share * left(two_plug.trailing.diluted(latch.dilution))
+                }
+                HeatRelease::Compression(diesel) => (-diesel.efficiency_parameter).exp(),
+            };
+            // Read just before the exhaust valve opens, after every burn.
+            let evo = block.model.valves.exhaust.open_angle;
+            let x = block.ring.sample(evo - deg(2.0)).burned_fraction;
+            let remaining = (1.0 - x) / (1.0 - latch.dilution);
+            approx(remaining, expected, 0.02 * expected);
+        }
+    }
+}
+
+#[test]
 fn a_substep_ends_exactly_on_every_corner_inside_it() {
     let mut model = adiabatic_model();
     // Intake closes 0.2 degrees past the wrap; exhaust opens 0.4 before it.

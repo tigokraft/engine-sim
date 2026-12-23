@@ -239,6 +239,22 @@ impl WiebeProfile {
         }
     }
 
+    /// Fraction burned between `from` and `from + dtheta` [-], from the
+    /// analytic profile. The step must not run across the end of the burn.
+    fn increment(&self, from: f64, dtheta: f64) -> f64 {
+        // Placed by its midpoint, so a step starting or ending on a corner
+        // does not depend on which side rounding puts that corner.
+        let middle = self.phase(from + 0.5 * dtheta);
+        if middle >= self.duration {
+            return 0.0;
+        }
+        let released = |phase: f64| {
+            let tau = (phase / self.duration).clamp(0.0, 1.0);
+            -(-self.efficiency_parameter * tau.powf(self.form_factor + 1.0)).exp()
+        };
+        released(middle + 0.5 * dtheta) - released(middle - 0.5 * dtheta)
+    }
+
     /// Burn rate with respect to crank angle [1/rad].
     ///
     /// ```text
@@ -1899,6 +1915,30 @@ impl CylinderModel {
         first
     }
 
+    /// Burn rate [1/rad] at the start, middle and end of a corner-free step.
+    ///
+    /// The instantaneous rates, shifted together so that RK4's weighting of
+    /// them (Simpson's rule) adds up to the analytic increment. Sampling alone
+    /// misses it where a Wiebe starts as `tau^n` with `n < 4`.
+    fn burn_rates(&self, latch: &CycleLatch, angles: [f64; 3], from: f64, dtheta: f64) -> [f64; 3] {
+        if latch.fuel_mass <= 0.0 {
+            return [0.0; 3];
+        }
+        let mut rates = angles.map(|theta| self.combustion.dburned_dtheta(theta, latch));
+        let increment: f64 = self
+            .combustion
+            .burn_stages(latch)
+            .into_iter()
+            .flatten()
+            .map(|(share, stage)| share * stage.increment(from, dtheta))
+            .sum();
+        let shift = increment / dtheta - (rates[0] + 4.0 * rates[1] + rates[2]) / 6.0;
+        for rate in &mut rates {
+            *rate += shift;
+        }
+        rates
+    }
+
     /// The per-cycle references implied by the charge trapped in `cylinder`.
     ///
     /// On a compression-ignition engine this is also where the cycle's ignition
@@ -2211,13 +2251,9 @@ impl Rk4Solver {
             wrap_cycle(from + 0.5 * dtheta),
             wrap_cycle(from + dtheta - nudge),
         ];
-        let burn = angles.map(|theta| {
-            if st.latch.fuel_mass > 0.0 {
-                model.combustion.dburned_dtheta(theta, &st.latch) * omega
-            } else {
-                0.0
-            }
-        });
+        let burn = model
+            .burn_rates(&st.latch, angles, from, dtheta)
+            .map(|rate| rate * omega);
 
         let stage = |base: &ThermoState, k: &Derivatives, frac: f64, theta: f64| -> ThermoState {
             let mut next = *base;
