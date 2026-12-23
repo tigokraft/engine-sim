@@ -1957,3 +1957,49 @@ fn knock_retard_counts_engine_cycles_and_not_calls() {
         );
     }
 }
+
+#[test]
+fn knock_control_settles_the_same_at_every_physics_frame_rate() {
+    // Means and not the history reading by reading. The loop advances the spark
+    // until the knock integral sits at one, so a difference of 0.4 % in the
+    // integral decides whether a cycle takes its step, and a single step can
+    // land a cycle apart between two frame rates. Seven speeds round the same
+    // point, so that no one of them happens to miss or to hit.
+    for rpm in [
+        3_800.0, 3_900.0, 3_950.0, 4_000.0, 4_050.0, 4_100.0, 4_200.0,
+    ] {
+        // Six seconds from a fresh block, read at the instants all four rates
+        // have a frame ending on.
+        let run = |hz: f64| {
+            let mut block = crate::bench::EnginePreset::big_single().block(Environment::default());
+            let per_reading = (hz / 240.0) as usize;
+            let (mut retard, mut imep) = (0.0, 0.0);
+            let readings = (6.0 * 240.0) as usize;
+            for k in 0..readings * per_reading {
+                let out = block.update(1.0 / hz, rpm);
+                if (k + 1) % per_reading == 0 {
+                    retard += block.ecu.knock_retard / readings as f64;
+                    imep += out.imep / readings as f64;
+                }
+            }
+            (retard, imep)
+        };
+        let reference = run(1_920.0);
+        assert!(
+            reference.0 > 1.0,
+            "the case has to knock for the loop to be under test"
+        );
+        for hz in [240.0, 480.0, 960.0] {
+            let got = run(hz);
+            for (name, a, b) in [
+                ("knock retard", got.0, reference.0),
+                ("IMEP", got.1, reference.1),
+            ] {
+                assert!(
+                    (a / b - 1.0).abs() < 0.01,
+                    "mean {name} at {rpm} rpm is {a:.6} at {hz} Hz and {b:.6} at 1920 Hz"
+                );
+            }
+        }
+    }
+}
