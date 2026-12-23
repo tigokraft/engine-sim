@@ -40,6 +40,29 @@ use super::gas_duct::{
     hllc, mirrored_through_face, open_end, physical_flux, DuctError, End, Flux, Gas, GasDuct,
     Primitive, Settle, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
+use super::gas_valve::{valve_end, ValveCylinder, ValveFlow};
+
+/// One valved duct end.
+#[derive(Debug, Clone)]
+struct Valve {
+    leg: Leg,
+    cylinder: ValveCylinder,
+    effective_area: f64,
+    /// Over the last step or advance.
+    mean: ValveFlow,
+    crossed: ValveFlow,
+}
+
+impl Valve {
+    /// What crossed in the substep just solved.
+    fn substep_flow(&self) -> ValveFlow {
+        ValveFlow {
+            mass: -self.leg.outward * self.leg.flux.mass,
+            energy: -self.leg.outward * self.leg.flux.energy,
+            burned: -self.leg.outward * self.leg.flux.burned,
+        }
+    }
+}
 
 /// One end of one duct, named by the duct's index in its network.
 pub type Port = (usize, End);
@@ -131,6 +154,7 @@ pub struct GasNetwork {
     ducts: Vec<GasDuct>,
     joints: Vec<Joint>,
     junctions: Vec<Junction>,
+    valves: Vec<Valve>,
     /// Flux integrated through each duct's ends over the running step.
     crossed: Vec<[Flux; 2]>,
     rejections: u64,
@@ -143,6 +167,7 @@ impl GasNetwork {
             ducts: Vec::new(),
             joints: Vec::new(),
             junctions: Vec::new(),
+            valves: Vec::new(),
             crossed: Vec::new(),
             rejections: 0,
         }
@@ -242,6 +267,44 @@ impl GasNetwork {
         self.junctions[id].volume
     }
 
+    /// Puts a valve on a duct end and returns its index. It starts shut, with
+    /// a cylinder at 101325 Pa and 300 K.
+    ///
+    /// # Panics
+    ///
+    /// If the end is already connected.
+    pub fn add_valve(&mut self, port: Port) -> usize {
+        let leg = self.claim(port);
+        self.valves.push(Valve {
+            leg,
+            cylinder: ValveCylinder {
+                pressure: 101_325.0,
+                temperature: 300.0,
+                burned_fraction: 0.0,
+            },
+            effective_area: 0.0,
+            mean: ValveFlow::default(),
+            crossed: ValveFlow::default(),
+        });
+        self.valves.len() - 1
+    }
+
+    /// The cylinder state the valve sees, until it is next set.
+    pub fn set_cylinder(&mut self, id: usize, cylinder: ValveCylinder) {
+        self.valves[id].cylinder = cylinder;
+    }
+
+    /// Effective flow area of a valve, discharge coefficient included [m^2].
+    pub fn set_valve_area(&mut self, id: usize, effective_area: f64) {
+        self.valves[id].effective_area = effective_area;
+    }
+
+    /// What crossed a valve, averaged over the last [`step`](Self::step) or
+    /// [`advance`](Self::advance).
+    pub fn valve_flow(&self, id: usize) -> ValveFlow {
+        self.valves[id].mean
+    }
+
     fn claim(&mut self, port: Port) -> Leg {
         let (id, end) = port;
         let duct = &mut self.ducts[id];
@@ -312,6 +375,14 @@ impl GasNetwork {
             }
             dt = dt.min(DEFAULT_CFL * junction.volume / sweep);
         }
+        for valve in self.valves.iter().filter(|v| v.effective_area > 0.0) {
+            let (id, end) = valve.leg.port;
+            let duct = &self.ducts[id];
+            let cylinder = self.gas.gamma * self.gas.gas_constant * valve.cylinder.temperature;
+            dt = dt
+                .min(duct.end_stable_dt(end))
+                .min(DEFAULT_CFL * duct.dx() / cylinder.sqrt());
+        }
         dt
     }
 
@@ -321,6 +392,9 @@ impl GasNetwork {
         let mut h = limit.min(self.stable_dt());
         for _ in 0..=MAX_REJECTIONS {
             if self.try_substep(h) {
+                for valve in &mut self.valves {
+                    valve.mean = valve.substep_flow();
+                }
                 for duct in &mut self.ducts {
                     for end in [End::Left, End::Right] {
                         duct.set_end_flux(end, duct.substep_flux(end));
@@ -338,6 +412,9 @@ impl GasNetwork {
     /// most 10000.
     pub fn step(&mut self, dt: f64) -> Result<usize, DuctError> {
         self.crossed.fill([Flux::default(); 2]);
+        for valve in &mut self.valves {
+            valve.crossed = ValveFlow::default();
+        }
         let mut remaining = dt;
         let mut used = 0;
         let mut result = Ok(());
@@ -360,6 +437,10 @@ impl GasNetwork {
                     accumulate(sum, duct.substep_flux(end), taken);
                 }
             }
+            for valve in &mut self.valves {
+                let flow = valve.substep_flow();
+                accumulate_flow(&mut valve.crossed, flow, taken);
+            }
             used += 1;
             remaining = if needed <= 1.0 && taken == h {
                 0.0
@@ -368,6 +449,10 @@ impl GasNetwork {
             };
         }
         if dt > 0.0 {
+            for valve in &mut self.valves {
+                valve.mean = ValveFlow::default();
+                accumulate_flow(&mut valve.mean, valve.crossed, 1.0 / dt);
+            }
             for (sum, duct) in self.crossed.iter().zip(&mut self.ducts) {
                 for (sum, end) in sum.iter().zip([End::Left, End::Right]) {
                     let mut mean = Flux::default();
@@ -477,6 +562,20 @@ impl GasNetwork {
                 self.ducts[id].set_ghost(end, ghost);
             }
         }
+        for valve in &self.valves {
+            let (id, end) = valve.leg.port;
+            let duct = &self.ducts[id];
+            let cell = duct.end_centre(end);
+            let ghost = if valve.effective_area > 0.0 {
+                mirrored_through_face(&duct.end_state(end), &cell)
+            } else {
+                Primitive {
+                    velocity: -cell.velocity,
+                    ..cell
+                }
+            };
+            self.ducts[id].set_ghost(end, ghost);
+        }
     }
 
     /// Solves everything that joins duct ends, from the half-step face states.
@@ -523,8 +622,31 @@ impl GasNetwork {
             }
             junction.candidate = charge;
         }
+        for valve in &mut self.valves {
+            let leg = &mut valve.leg;
+            let duct = &mut self.ducts[leg.port.0];
+            leg.inside = duct.end_inside(leg.port.1);
+            (leg.flux, leg.face) = valve_end(
+                &gas,
+                &leg.inside,
+                &valve.cylinder,
+                valve.effective_area,
+                leg.area,
+                leg.outward,
+            );
+            duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
+            if valve.effective_area > 0.0 && h > duct.end_wave_dt(leg.port.1) {
+                return false;
+            }
+        }
         true
     }
+}
+
+fn accumulate_flow(sum: &mut ValveFlow, flow: ValveFlow, weight: f64) {
+    sum.mass += flow.mass * weight;
+    sum.energy += flow.energy * weight;
+    sum.burned += flow.burned * weight;
 }
 
 fn accumulate(sum: &mut Flux, flux: Flux, weight: f64) {

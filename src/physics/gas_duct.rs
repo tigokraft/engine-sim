@@ -837,22 +837,7 @@ impl GasDuct {
             ),
         };
         match self.boundary[end as usize] {
-            Boundary::Closed => {
-                let pressure = self
-                    .gas
-                    .wall_pressure(&inside, end.outward() * inside.velocity);
-                let flux = Flux {
-                    momentum: pressure * area,
-                    ..Flux::default()
-                };
-                let face = Primitive {
-                    density: self.gas.density_behind_wave(&inside, pressure),
-                    velocity: 0.0,
-                    pressure,
-                    burned_fraction: inside.burned_fraction,
-                };
-                (flux, face)
-            }
+            Boundary::Closed => closed_end(&self.gas, &inside, end.outward(), area),
             Boundary::Open {
                 pressure,
                 temperature,
@@ -881,6 +866,27 @@ fn primitive(gas: &Gas, u: &[f64; 4], area: f64) -> Primitive {
         pressure: gas.pressure_from_energy(u[2] / area - 0.5 * density * velocity * velocity),
         burned_fraction: u[3] / u[0],
     }
+}
+
+/// Flux through a closed end of `area` and the gas state on it.
+pub(super) fn closed_end(
+    gas: &Gas,
+    inside: &Primitive,
+    outward: f64,
+    area: f64,
+) -> (Flux, Primitive) {
+    let pressure = gas.wall_pressure(inside, outward * inside.velocity);
+    let flux = Flux {
+        momentum: pressure * area,
+        ..Flux::default()
+    };
+    let face = Primitive {
+        density: gas.density_behind_wave(inside, pressure),
+        velocity: 0.0,
+        pressure,
+        burned_fraction: inside.burned_fraction,
+    };
+    (flux, face)
 }
 
 /// Gas state on an open end face, given the state just `inside` it, the still
