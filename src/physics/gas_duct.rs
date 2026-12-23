@@ -336,6 +336,12 @@ impl GasDuct {
         duct
     }
 
+    /// Runs this duct's cell loops as a processor without AVX2 would.
+    #[cfg(test)]
+    pub(super) fn use_portable(&mut self) {
+        self.isa = Isa::portable();
+    }
+
     /// Sets the fraction of the CFL limit a substep may use, in `(0, 1]`.
     pub fn set_cfl(&mut self, cfl: f64) {
         assert!(cfl > 0.0 && cfl <= 1.0, "CFL number must be in (0, 1]");

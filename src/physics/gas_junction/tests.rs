@@ -779,3 +779,87 @@ fn solver_matches_the_scalar_reference_on_blowdown_and_manifold() {
         }
     }
 }
+
+fn bits(w: Primitive) -> [u64; 4] {
+    [w.density, w.velocity, w.pressure, w.burned_fraction].map(f64::to_bits)
+}
+
+/// The wide loops and the portable ones do the same arithmetic in the same
+/// order, so they must agree to the bit. On a processor without AVX2 both runs
+/// are the portable one.
+#[test]
+fn wide_and_portable_loops_give_the_same_bits() {
+    for dx in [0.02, 0.01] {
+        let (mut wide, valves, _) = manifold(dx, petrol());
+        let (mut portable, _, _) = manifold(dx, petrol());
+        for d in 0..6 {
+            portable.duct_mut(d).use_portable();
+        }
+        let mut time = 0.0;
+        for step in 0..3000 {
+            set_valves(&mut wide, &valves, time);
+            set_valves(&mut portable, &valves, time);
+            let h = wide.advance(f64::INFINITY).unwrap();
+            let other = portable.advance(f64::INFINITY).unwrap();
+            assert_eq!(h.to_bits(), other.to_bits(), "substep {step}");
+            time += h;
+            if step % 100 == 99 {
+                for d in 0..6 {
+                    let (a, b) = (wide.duct(d), portable.duct(d));
+                    for i in 0..a.cells() {
+                        assert_eq!(
+                            bits(a.cell(i)),
+                            bits(b.cell(i)),
+                            "step {step} duct {d} cell {i}"
+                        );
+                    }
+                    assert_eq!(a.total_energy().to_bits(), b.total_energy().to_bits());
+                }
+            }
+        }
+    }
+}
+
+/// The same over every length of loop tail, on a taper, opening a near
+/// vacuum that sends cells to first order.
+#[test]
+fn wide_and_portable_loops_agree_through_tails_and_fallbacks() {
+    let mut fallbacks = 0;
+    for cells in [2, 3, 5, 6, 7, 9, 31] {
+        let areas: Vec<f64> = (0..=cells)
+            .map(|i| PIPE * (1.0 + i as f64 / cells as f64))
+            .collect();
+        let gas = petrol();
+        let mut wide = GasDuct::new(0.01 * cells as f64, &areas, gas);
+        for i in 0..cells {
+            // Halves flying apart, far faster than sound.
+            wide.set_cell(
+                i,
+                Primitive {
+                    density: gas.density(P0, 300.0, 0.5),
+                    velocity: if 2 * i < cells { -2500.0 } else { 2500.0 },
+                    pressure: P0,
+                    burned_fraction: (i % 2) as f64,
+                },
+            );
+        }
+        let mut portable = wide.clone();
+        portable.use_portable();
+        for step in 0..200 {
+            let a = wide.step(2e-6);
+            assert_eq!(a, portable.step(2e-6), "{cells} cells, step {step}");
+            for i in 0..cells {
+                assert_eq!(bits(wide.cell(i)), bits(portable.cell(i)), "{cells}/{i}");
+            }
+            if a.is_err() {
+                break;
+            }
+        }
+        assert_eq!(
+            wide.first_order_fallbacks(),
+            portable.first_order_fallbacks()
+        );
+        fallbacks += wide.first_order_fallbacks();
+    }
+    assert!(fallbacks > 0, "no cell went to first order");
+}
