@@ -1323,3 +1323,57 @@ fn a_change_made_mid_burn_waits_for_the_next_cycle() {
         }
     }
 }
+
+#[test]
+fn the_end_gas_is_the_bulk_gas_until_the_spark() {
+    // Sealed, no wall loss and nothing burning yet: bulk and end gas are one
+    // gas on one isentrope, so only integration error separates them. RK4 at
+    // a quarter of a degree is negligible, and the end gas's midpoint steps
+    // err only by what c_p moves across one, far under 1 K. An error of 1 K moves the delay's exp(3800/T) by 3800/T^2,
+    // about 1 % at 600 K and less above, which bounds the integral.
+    let mut model = adiabatic_model();
+    if let Some(wiebe) = model.combustion.spark_mut() {
+        wiebe.spark_angle = deg(350.0);
+    }
+    model.geometry = CylinderGeometry::new(0.086, 0.086, 0.1345, 12.0);
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(900.0);
+
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = PI;
+    st.cylinder.mass = env.pressure * model.geometry.max_volume() / (287.0 * 350.0);
+    st.cylinder.temperature = 350.0;
+    st.cylinder.burned_fraction = 0.05;
+    st.latch = model.latch(&st.cylinder, omega);
+    assert!(st.latch.fuel_mass > 0.0);
+
+    let dtheta = deg(0.25);
+    let rate = |st: &ThermoState| {
+        model.knock.dknock_dt(
+            st.cylinder.pressure(&model.geometry, &model.gas),
+            st.cylinder.temperature,
+        )
+    };
+    let mut bulk_integral = 0.0;
+    while st.cylinder.theta < deg(350.0) - 0.5 * dtheta {
+        let before = rate(&st);
+        st = solver.substep(&model, &st, omega, dtheta, &ports);
+        bulk_integral += 0.5 * (before + rate(&st)) * dtheta / omega;
+
+        let pressure = st.cylinder.pressure(&model.geometry, &model.gas);
+        let mixture = &model.gas.mixture;
+        let end_gas = st.latch.knock_end_gas_temperature(pressure, mixture);
+        assert!(
+            (end_gas - st.cylinder.temperature).abs() < 1.0,
+            "end gas {end_gas:.1} K, bulk {:.1} K",
+            st.cylinder.temperature
+        );
+    }
+    assert!(
+        (st.knock_integral / bulk_integral - 1.0).abs() < 0.01,
+        "integral {:.5}, on the bulk gas {bulk_integral:.5}",
+        st.knock_integral
+    );
+}

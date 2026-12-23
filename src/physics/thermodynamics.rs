@@ -1610,6 +1610,22 @@ impl CycleLatch {
         let exponent = (self.gamma - 1.0) / self.gamma;
         self.temperature * (pressure.max(1.0) / self.pressure.max(1.0)).powf(exponent)
     }
+
+    /// [`Self::end_gas_temperature`] with the specific heats the cylinder
+    /// compresses by, which fall as the gas heats:
+    /// `d(ln T) = (R/c_p) d(ln P)`, integrated from IVC in midpoint steps. In
+    /// logarithms the steps are exact for a constant `c_p`, so their error is
+    /// only what `c_p` changes by across one.
+    pub fn knock_end_gas_temperature(&self, pressure: f64, mixture: &GasMixture) -> f64 {
+        const STEPS: usize = 4;
+        let x = self.dilution;
+        let step = (pressure.max(1.0) / self.pressure.max(1.0)).ln() / STEPS as f64;
+        let exponent = |t: f64| mixture.r(x) / mixture.cp(t, x);
+        (0..STEPS).fold(self.temperature, |t, _| {
+            let middle = t * (0.5 * step * exponent(t)).exp();
+            t * (step * exponent(middle)).exp()
+        })
+    }
 }
 
 /// Full solver state: the cylinder vector plus the knock integral and the latch.
@@ -1952,8 +1968,10 @@ impl CylinderModel {
             && st.latch.fuel_mass > 0.0
             && !self.valves.in_gas_exchange(theta)
         {
-            self.knock
-                .dknock_dt(pressure, st.latch.end_gas_temperature(pressure))
+            self.knock.dknock_dt(
+                pressure,
+                st.latch.knock_end_gas_temperature(pressure, mixture),
+            )
         } else {
             0.0
         };
