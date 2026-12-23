@@ -187,6 +187,18 @@ impl End {
 pub enum Boundary {
     /// A rigid wall.
     Closed,
+    /// An ideal open end onto a still reservoir. The reservoir pressure is
+    /// imposed on the end face itself, so there is no end correction: a caller
+    /// wanting one lengthens the duct. Outflow keeps the duct's entropy and
+    /// chokes at Mach 1; inflow expands isentropically from the reservoir.
+    Open {
+        /// Reservoir pressure [Pa].
+        pressure: f64,
+        /// Reservoir temperature [K].
+        temperature: f64,
+        /// Reservoir burnt-gas mass fraction [-].
+        burned_fraction: f64,
+    },
 }
 
 /// Wall exchange, applied to every cell. Zero coefficients switch a term off.
@@ -241,6 +253,8 @@ pub struct GasDuct {
     first_order: Vec<bool>,
     boundary: [Boundary; 2],
     end_state: [Primitive; 2],
+    /// End face states of the substep being tried.
+    trial_end_state: [Primitive; 2],
     end_flux: [Flux; 2],
     wall: Wall,
     fallbacks: u64,
@@ -284,6 +298,7 @@ impl GasDuct {
             first_order: vec![false; n],
             boundary: [Boundary::Closed; 2],
             end_state: [Primitive::default(); 2],
+            trial_end_state: [Primitive::default(); 2],
             end_flux: [Flux::default(); 2],
             wall: Wall::default(),
             fallbacks: 0,
@@ -408,11 +423,18 @@ impl GasDuct {
             let w = self.cell(i);
             speed = speed.max(w.velocity.abs() + self.gas.sound_speed(w.pressure, w.density));
         }
+        for boundary in self.boundary {
+            if let Boundary::Open { temperature, .. } = boundary {
+                let reservoir = self.gas.gamma * self.gas.gas_constant * temperature;
+                speed = speed.max(reservoir.sqrt());
+            }
+        }
         self.cfl * self.dx / speed
     }
 
     /// Advances the duct by `dt` seconds, in as many equal substeps as the CFL
-    /// limit asks for, and returns how many were used.
+    /// limit asks for, and returns how many were used. One call may spend at
+    /// most 10000 substeps: advance long stretches of time in several calls.
     pub fn step(&mut self, dt: f64) -> Result<usize, DuctError> {
         let mut crossed = [[0.0; 4]; 2];
         let mut remaining = dt;
@@ -423,7 +445,12 @@ impl GasDuct {
         while remaining > 0.0 {
             let needed = (remaining / (self.stable_dt() * shrink)).ceil().max(1.0);
             if needed > (MAX_SUBSTEPS - used) as f64 {
-                result = Err(DuctError::TooManySubsteps);
+                // Halving a substep that keeps failing ends up here too.
+                result = Err(if rejected > 0 {
+                    DuctError::Positivity
+                } else {
+                    DuctError::TooManySubsteps
+                });
                 break;
             }
             let h = remaining / needed;
@@ -510,9 +537,7 @@ impl GasDuct {
                 }
             }
         }
-        for end in [End::Left, End::Right] {
-            self.end_state[end as usize] = self.boundary_face(end).1;
-        }
+        self.end_state = self.trial_end_state;
         self.state.copy_from_slice(&self.candidate);
         true
     }
@@ -548,6 +573,11 @@ impl GasDuct {
                 velocity: -w.velocity,
                 ..w
             },
+            // The last face state is half a cell out, so mirroring the cell
+            // through it gives a second-order slope right up to the end.
+            Boundary::Open { .. } => {
+                Primitive::zip(&self.end_state[end as usize], &w, |face, a| 2.0 * face - a)
+            }
         }
     }
 
@@ -598,11 +628,12 @@ impl GasDuct {
         }
     }
 
-    fn face_flux(&self, face: usize) -> Flux {
-        if face == 0 {
-            self.boundary_face(End::Left).0
-        } else if face == self.cells() {
-            self.boundary_face(End::Right).0
+    fn face_flux(&mut self, face: usize) -> Flux {
+        if face == 0 || face == self.cells() {
+            let end = if face == 0 { End::Left } else { End::Right };
+            let (flux, state) = self.boundary_face(end);
+            self.trial_end_state[end as usize] = state;
+            flux
         } else {
             hllc(
                 &self.gas,
@@ -613,7 +644,7 @@ impl GasDuct {
         }
     }
 
-    fn first_order_face_flux(&self, face: usize) -> Flux {
+    fn first_order_face_flux(&mut self, face: usize) -> Flux {
         if face == 0 || face == self.cells() {
             self.face_flux(face)
         } else {
@@ -652,6 +683,20 @@ impl GasDuct {
                 };
                 (flux, face)
             }
+            Boundary::Open {
+                pressure,
+                temperature,
+                burned_fraction,
+            } => {
+                let reservoir = Primitive {
+                    density: self.gas.density(pressure, temperature),
+                    velocity: 0.0,
+                    pressure,
+                    burned_fraction,
+                };
+                let face = open_end(&self.gas, &inside, &reservoir, end.outward());
+                (physical_flux(&self.gas, &face, area), face)
+            }
         }
     }
 }
@@ -665,6 +710,89 @@ fn primitive(gas: &Gas, u: &[f64; 4], area: f64) -> Primitive {
         pressure: gas.pressure_from_energy(u[2] / area - 0.5 * density * velocity * velocity),
         burned_fraction: u[3] / u[0],
     }
+}
+
+/// Gas state on an open end face, given the state just `inside` it, the still
+/// `reservoir` outside and the sign of the outward normal.
+///
+/// Pressure and velocity are joined to the inside state across one acoustic
+/// wave, so the entropy on the far side is free to be the reservoir's: hot gas
+/// inside does not stop cold gas being drawn in.
+fn open_end(gas: &Gas, inside: &Primitive, reservoir: &Primitive, outward: f64) -> Primitive {
+    let g = gas.gamma;
+    let c = gas.sound_speed(inside.pressure, inside.density);
+    // Velocity out of the duct.
+    let leaving = outward * inside.velocity;
+    let state = |density, speed: f64, pressure, burned_fraction| Primitive {
+        density,
+        velocity: outward * speed,
+        pressure,
+        burned_fraction,
+    };
+
+    if leaving >= c {
+        // Supersonic outflow hears nothing from outside, unless the reservoir
+        // is high enough to drive a shock back up the duct.
+        let strength =
+            (g + 1.0) / (2.0 * g) * reservoir.pressure / inside.pressure + (g - 1.0) / (2.0 * g);
+        if reservoir.pressure <= inside.pressure || leaving >= c * strength.sqrt() {
+            return *inside;
+        }
+    }
+
+    let out = leaving - gas.wave_velocity_jump(inside, reservoir.pressure);
+    if out > 0.0 {
+        let density = gas.density_behind_wave(inside, reservoir.pressure);
+        if out <= gas.sound_speed(reservoir.pressure, density) {
+            return state(density, out, reservoir.pressure, inside.burned_fraction);
+        }
+        if reservoir.pressure < inside.pressure {
+            // Choked: the exit sits at the sonic point of the fan.
+            let sonic = (2.0 * c + (g - 1.0) * leaving) / (g + 1.0);
+            let pressure = inside.pressure * (sonic / c).powf(2.0 * g / (g - 1.0));
+            let density = inside.density * (sonic / c).powf(2.0 / (g - 1.0));
+            return state(density, sonic, pressure, inside.burned_fraction);
+        }
+        return state(density, out, reservoir.pressure, inside.burned_fraction);
+    }
+
+    // Inflow at speed `w`, expanded isentropically from rest.
+    let c0 = gas.sound_speed(reservoir.pressure, reservoir.density);
+    let sound = |w: f64| (c0 * c0 - 0.5 * (g - 1.0) * w * w).sqrt();
+    let pressure = |w: f64| reservoir.pressure * (sound(w) / c0).powf(2.0 * g / (g - 1.0));
+    // Increasing in `w`, and zero where the two sides agree.
+    let mismatch = |w: f64| leaving - gas.wave_velocity_jump(inside, pressure(w)) + w;
+
+    let choked = c0 * (2.0 / (g + 1.0)).sqrt();
+    let (mut low, mut at_low) = (0.0, out);
+    let (mut high, mut at_high) = (choked, mismatch(choked));
+    let mut w = choked;
+    if at_high > 0.0 {
+        // Regula falsi with the Illinois correction.
+        let mut side = 0;
+        for _ in 0..60 {
+            w = (low * at_high - high * at_low) / (at_high - at_low);
+            let value = mismatch(w);
+            if value.abs() <= 1e-12 * c0 {
+                break;
+            }
+            if value > 0.0 {
+                (high, at_high) = (w, value);
+                if side > 0 {
+                    at_low *= 0.5;
+                }
+                side = 1;
+            } else {
+                (low, at_low) = (w, value);
+                if side < 0 {
+                    at_high *= 0.5;
+                }
+                side = -1;
+            }
+        }
+    }
+    let p = pressure(w);
+    state(g * p / sound(w).powi(2), -w, p, reservoir.burned_fraction)
 }
 
 /// Monotonised-central limiter: the central difference unless that would make a

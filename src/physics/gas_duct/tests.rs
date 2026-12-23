@@ -1,4 +1,5 @@
 use super::*;
+use crate::physics::thermodynamics::flow_function;
 
 const AIR: Gas = Gas {
     gamma: 1.4,
@@ -21,7 +22,10 @@ fn areas(n: usize, f: impl Fn(f64) -> f64) -> Vec<f64> {
 }
 
 fn advance(duct: &mut GasDuct, time: f64) {
-    duct.step(time).expect("step failed");
+    let calls = (time / 1e-3).ceil();
+    for _ in 0..calls as usize {
+        duct.step(time / calls).expect("step failed");
+    }
 }
 
 fn assert_close(actual: f64, expected: f64, relative: f64, what: &str) {
@@ -277,4 +281,186 @@ fn near_vacuum_falls_back_without_losing_mass_or_energy() {
     assert!(duct.first_order_fallbacks() > 0);
     assert_close(duct.total_mass(), mass, 1e-12, "mass");
     assert_close(duct.total_energy(), energy, 1e-12, "energy");
+}
+
+fn open(pressure: f64, temperature: f64) -> Boundary {
+    Boundary::Open {
+        pressure,
+        temperature,
+        burned_fraction: 0.0,
+    }
+}
+
+/// Fundamental of a closed-open pipe of still gas at `temperature`, measured at
+/// the closed end.
+fn quarter_wave_frequency(temperature: f64) -> f64 {
+    let (n, length) = (100, 1.0);
+    let mut duct = GasDuct::new(length, &areas(n, |_| 0.002), AIR);
+    for i in 0..n {
+        let x = (i as f64 + 0.5) / n as f64;
+        let p = P0 * (1.0 + 1e-4 * (std::f64::consts::FRAC_PI_2 * x).cos());
+        let mut w = still(AIR, P0, temperature);
+        w.density *= (p / P0).powf(1.0 / AIR.gamma);
+        w.pressure = p;
+        duct.set_cell(i, w);
+    }
+    duct.set_boundary(End::Right, open(P0, temperature));
+    let c = AIR.sound_speed(P0, still(AIR, P0, temperature).density);
+    let dt = 0.01 * length / c;
+    let mut before = duct.cell(0).pressure - P0;
+    let mut crossings = Vec::new();
+    for k in 1..=4200 {
+        duct.step(dt).unwrap();
+        let now = duct.cell(0).pressure - P0;
+        if now.signum() != before.signum() {
+            crossings.push((k as f64 - now / (now - before)) * dt);
+        }
+        before = now;
+    }
+    assert!(crossings.len() > 10, "{}", crossings.len());
+    // Two crossings to a period.
+    0.5 * (crossings.len() - 1) as f64 / (crossings[crossings.len() - 1] - crossings[0])
+}
+
+#[test]
+fn closed_open_pipe_resonates_at_a_quarter_wave_and_rises_with_temperature() {
+    let c = |t: f64| AIR.sound_speed(P0, still(AIR, P0, t).density);
+    let cold = quarter_wave_frequency(300.0);
+    let hot = quarter_wave_frequency(800.0);
+    println!(
+        "quarter wave: cold {cold:.3} Hz (c/4L {:.3}), hot {hot:.3} Hz (c/4L {:.3})",
+        c(300.0) / 4.0,
+        c(800.0) / 4.0
+    );
+    assert_close(cold, c(300.0) / 4.0, 0.005, "cold fundamental");
+    assert_close(hot, c(800.0) / 4.0, 0.005, "hot fundamental");
+    assert_close(hot / cold, (800.0f64 / 300.0).sqrt(), 0.002, "ratio");
+}
+
+#[test]
+fn tapered_duct_open_to_its_own_pressure_stays_at_rest() {
+    let mut duct = GasDuct::new(0.8, &areas(40, |x| 0.001 * (1.0 + 2.0 * x)), AIR);
+    duct.fill(still(AIR, P0, 700.0));
+    duct.set_boundary(End::Left, open(P0, 300.0));
+    duct.set_boundary(End::Right, open(P0, 300.0));
+    for _ in 0..2000 {
+        duct.step(2e-5).unwrap();
+    }
+    for i in 0..duct.cells() {
+        let w = duct.cell(i);
+        assert!(w.velocity.abs() < 1e-9, "cell {i} moves at {}", w.velocity);
+        assert_close(w.pressure, P0, 1e-11, "pressure");
+    }
+}
+
+/// Mass, energy and burnt gas must change by exactly what crossed the ends.
+fn assert_books_balance(duct: &mut GasDuct, steps: usize, dt: f64) {
+    let totals = |d: &GasDuct| [d.total_mass(), d.total_energy(), d.total_burned_mass()];
+    let start = totals(duct);
+    let mut crossed = [0.0; 3];
+    for _ in 0..steps {
+        duct.step(dt).unwrap();
+        let (l, r) = (duct.end_flux(End::Left), duct.end_flux(End::Right));
+        crossed[0] += (l.mass - r.mass) * dt;
+        crossed[1] += (l.energy - r.energy) * dt;
+        crossed[2] += (l.burned - r.burned) * dt;
+    }
+    let end = totals(duct);
+    for k in 0..3 {
+        let error = (end[k] - start[k] - crossed[k]).abs() / end[k].abs().max(start[k].abs());
+        assert!(error < 1e-12, "quantity {k} is out by {error:e}");
+    }
+}
+
+#[test]
+fn open_ends_account_for_every_kilogram() {
+    let mut duct = churning(100, |x| 0.002 * (1.0 + x));
+    duct.set_boundary(
+        End::Left,
+        Boundary::Open {
+            pressure: 3.0 * P0,
+            temperature: 600.0,
+            burned_fraction: 1.0,
+        },
+    );
+    duct.set_boundary(End::Right, open(P0, 300.0));
+    assert_books_balance(&mut duct, 1000, 2e-5);
+    assert!(duct.end_flux(End::Left).mass > 0.0);
+    assert!(duct.end_flux(End::Right).mass > 0.0);
+}
+
+#[test]
+fn cold_gas_is_drawn_into_a_hot_duct_by_a_small_pressure_deficit() {
+    let mut duct = GasDuct::new(1.0, &areas(50, |_| 0.001), AIR);
+    duct.fill(still(AIR, 0.98 * P0, 1100.0));
+    duct.set_boundary(End::Right, open(P0, 290.0));
+    duct.step(2e-5).unwrap();
+    assert!(duct.end_flux(End::Right).mass < 0.0);
+    let face = duct.end_state(End::Right);
+    assert_close(
+        AIR.temperature(face.pressure, face.density),
+        290.0,
+        0.01,
+        "temperature drawn in",
+    );
+}
+
+#[test]
+fn choked_outflow_reaches_mach_one_at_the_exit() {
+    let (stagnation, temperature, exit) = (3.0 * P0, 900.0, 0.001);
+    let n = 50;
+    let mut duct = GasDuct::new(0.5, &areas(n, |x| exit * (2.0 - x)), AIR);
+    duct.set_boundary(End::Left, open(stagnation, temperature));
+    duct.set_boundary(End::Right, open(P0, 300.0));
+    advance(&mut duct, 0.15);
+    let face = duct.end_state(End::Right);
+    let mach = face.velocity / AIR.sound_speed(face.pressure, face.density);
+    let flow = duct.end_flux(End::Right).mass;
+    let ideal =
+        exit * stagnation / (AIR.gas_constant * temperature).sqrt() * flow_function(0.0, AIR.gamma);
+    println!("choked: exit Mach {mach:.6}, mass flow {flow:.6} against {ideal:.6} kg/s");
+    assert_close(mach, 1.0, 1e-6, "exit Mach");
+    assert_close(flow, ideal, 0.01, "choked mass flow");
+}
+
+/// Area over sonic area at a Mach number.
+fn area_ratio(mach: f64) -> f64 {
+    let g = AIR.gamma;
+    let t = 2.0 / (g + 1.0) * (1.0 + 0.5 * (g - 1.0) * mach * mach);
+    t.powf((g + 1.0) / (2.0 * (g - 1.0))) / mach
+}
+
+#[test]
+fn subsonic_nozzle_follows_the_area_mach_relation() {
+    let g = AIR.gamma;
+    let n = 100;
+    let shape = areas(n, |x| {
+        0.002 * (1.0 - 0.4 * (std::f64::consts::PI * x).sin().powi(2))
+    });
+    let mut duct = GasDuct::new(0.5, &shape, AIR);
+    let (stagnation, back) = (1.1 * P0, P0);
+    duct.set_boundary(End::Left, open(stagnation, 300.0));
+    duct.set_boundary(End::Right, open(back, 300.0));
+    advance(&mut duct, 0.3);
+
+    let exit_mach = (2.0 / (g - 1.0) * ((stagnation / back).powf((g - 1.0) / g) - 1.0)).sqrt();
+    let sonic_area = shape[n] / area_ratio(exit_mach);
+    let mut worst: f64 = 0.0;
+    for i in 0..n {
+        let target = duct.cell_area(i) / sonic_area;
+        let (mut low, mut high) = (1e-6, 1.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            if area_ratio(mid) > target {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        let w = duct.cell(i);
+        let mach = w.velocity / AIR.sound_speed(w.pressure, w.density);
+        worst = worst.max((mach - low).abs() / low);
+    }
+    println!("nozzle: exit Mach {exit_mach:.4}, worst cell Mach error {worst:.5}");
+    assert!(worst < 0.01, "{worst}");
 }
