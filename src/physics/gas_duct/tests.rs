@@ -566,3 +566,109 @@ fn wall_heat_transfer_relaxes_still_gas_to_the_wall_temperature() {
     assert_close(temperature, expected, 1e-10, "temperature");
     assert_close(end.density, w.density, 1e-12, "density");
 }
+
+/// Exhaust gas for the grid measurements.
+const EXHAUST: Gas = Gas {
+    gamma: 1.35,
+    gas_constant: 287.0,
+};
+
+/// Fraction of a 10 Pa tone's amplitude left after it has run one metre at
+/// 800 K, stepped `dt` at a time.
+fn amplitude_after_a_metre(frequency: f64, dx: f64, dt: Option<f64>) -> f64 {
+    let ambient = still(EXHAUST, P0, 800.0);
+    let c = EXHAUST.sound_speed(P0, ambient.density);
+    let wavelength = c / frequency;
+    let k = std::f64::consts::TAU / wavelength;
+    // A burst eight wavelengths long, flat over its middle six.
+    let n = ((9.0 * wavelength + 2.0) / dx).round() as usize;
+    let centre = 0.5 + 4.0 * wavelength;
+    let mut duct = GasDuct::new(n as f64 * dx, &areas(n, |_| 0.002), EXHAUST);
+    for i in 0..n {
+        let x = (i as f64 + 0.5) * dx;
+        let from_edge = 4.0 - (x - centre).abs() / wavelength;
+        let envelope = (std::f64::consts::FRAC_PI_2 * from_edge.clamp(0.0, 1.0))
+            .sin()
+            .powi(2);
+        let p = 10.0 * envelope * (k * (x - centre)).sin();
+        duct.set_cell(
+            i,
+            Primitive {
+                density: ambient.density + p / (c * c),
+                velocity: p / (ambient.density * c),
+                pressure: P0 + p,
+                burned_fraction: 1.0,
+            },
+        );
+    }
+    // Least-squares tone over the two wavelengths around the burst's centre.
+    let amplitude = |duct: &GasDuct, centre: f64| {
+        let [mut ss, mut cc, mut sc, mut ps, mut pc] = [0.0; 5];
+        for i in 0..n {
+            let x = (i as f64 + 0.5) * dx - centre;
+            if x.abs() <= wavelength {
+                let (s, co) = (k * x).sin_cos();
+                let p = duct.cell(i).pressure - P0;
+                ss += s * s;
+                cc += co * co;
+                sc += s * co;
+                ps += p * s;
+                pc += p * co;
+            }
+        }
+        let det = ss * cc - sc * sc;
+        ((ps * cc - pc * sc) / det).hypot((pc * ss - ps * sc) / det)
+    };
+    let before = amplitude(&duct, centre);
+    let time = 1.0 / c;
+    let calls = dt.map_or(1.0, |dt| (time / dt).ceil());
+    for _ in 0..calls as usize {
+        duct.step(time / calls).unwrap();
+    }
+    amplitude(&duct, centre + 1.0) / before
+}
+
+/// Nanoseconds per cell per substep.
+fn cost(mut duct: GasDuct) -> f64 {
+    let cells = duct.cells();
+    let dt = 0.99 * duct.stable_dt();
+    let mut substeps = 0;
+    let start = std::time::Instant::now();
+    for _ in 0..5000 {
+        substeps += duct.step(dt).unwrap();
+    }
+    start.elapsed().as_nanos() as f64 / (substeps * cells) as f64
+}
+
+#[test]
+#[ignore = "a measurement, not a check: run with --ignored --nocapture"]
+fn report_dissipation_and_cost() {
+    for (label, dt) in [("CFL 0.8", None), ("48 kHz steps", Some(1.0 / 48_000.0))] {
+        for frequency in [1000.0, 4000.0] {
+            for dx in [0.02, 0.01, 0.005] {
+                let left = amplitude_after_a_metre(frequency, dx, dt);
+                println!(
+                    "{label}, {frequency} Hz, {} mm: {:.2}% lost per metre ({:.3} dB/m)",
+                    dx * 1e3,
+                    100.0 * (1.0 - left),
+                    -20.0 * left.log10()
+                );
+            }
+        }
+    }
+    for cells in [50, 200] {
+        let mut duct = churning(cells, |x| 0.002 * (1.0 + x));
+        let closed = cost(duct.clone());
+        duct.set_boundary(End::Left, open(P0, 900.0));
+        duct.set_boundary(End::Right, open(P0, 300.0));
+        duct.set_wall(Wall {
+            friction_factor: 0.02,
+            heat_transfer_coefficient: 50.0,
+            temperature: 600.0,
+        });
+        println!(
+            "{cells} cells: {closed:.1} ns per cell-step closed and bare, {:.1} with open ends and wall terms",
+            cost(duct)
+        );
+    }
+}
