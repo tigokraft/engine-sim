@@ -199,6 +199,10 @@ pub enum Boundary {
         /// Reservoir burnt-gas mass fraction [-].
         burned_fraction: f64,
     },
+    /// Whatever a valve or a junction says crosses the face, positive along
+    /// `x` like every other flux here. The caller keeps it consistent: a burnt
+    /// flow between zero and the mass flow, and no more than the gas can give.
+    Flux(Flux),
 }
 
 /// Wall exchange, applied to every cell. Zero coefficients switch a term off.
@@ -578,6 +582,8 @@ impl GasDuct {
             Boundary::Open { .. } => {
                 Primitive::zip(&self.end_state[end as usize], &w, |face, a| 2.0 * face - a)
             }
+            // Nothing is known beyond an imposed flux: no slope.
+            Boundary::Flux(_) => w,
         }
     }
 
@@ -697,6 +703,7 @@ impl GasDuct {
                 let face = open_end(&self.gas, &inside, &reservoir, end.outward());
                 (physical_flux(&self.gas, &face, area), face)
             }
+            Boundary::Flux(flux) => (flux, inside),
         }
     }
 }

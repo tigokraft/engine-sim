@@ -390,6 +390,47 @@ fn open_ends_account_for_every_kilogram() {
 }
 
 #[test]
+fn imposed_flux_is_what_crosses_the_end() {
+    let mut duct = GasDuct::new(1.0, &areas(50, |_| 0.001), AIR);
+    let imposed = Flux {
+        mass: 0.05,
+        momentum: 110.0,
+        energy: 40_000.0,
+        burned: 0.05,
+    };
+    duct.set_boundary(End::Left, Boundary::Flux(imposed));
+    duct.step(1e-4).unwrap();
+    let seen = duct.end_flux(End::Left);
+    assert_close(seen.mass, imposed.mass, 1e-14, "mass");
+    assert_close(seen.momentum, imposed.momentum, 1e-14, "momentum");
+    assert_close(seen.energy, imposed.energy, 1e-14, "energy");
+    assert_close(seen.burned, imposed.burned, 1e-14, "burnt gas");
+    assert_books_balance(&mut duct, 200, 2e-5);
+}
+
+#[test]
+fn an_impossible_imposed_flux_is_reported_and_not_patched() {
+    let mut duct = GasDuct::new(1.0, &areas(50, |_| 0.001), AIR);
+    duct.set_boundary(
+        End::Right,
+        Boundary::Flux(Flux {
+            mass: 50.0,
+            momentum: 101.0,
+            energy: 1e7,
+            burned: 0.0,
+        }),
+    );
+    let mut mass = duct.total_mass();
+    let result = (0..100).find_map(|_| {
+        let result = duct.step(1e-4);
+        mass -= duct.end_flux(End::Right).mass * 1e-4;
+        result.err()
+    });
+    assert_eq!(result, Some(DuctError::Positivity));
+    assert!((duct.total_mass() - mass).abs() < 1e-12);
+}
+
+#[test]
 fn cold_gas_is_drawn_into_a_hot_duct_by_a_small_pressure_deficit() {
     let mut duct = GasDuct::new(1.0, &areas(50, |_| 0.001), AIR);
     duct.fill(still(AIR, 0.98 * P0, 1100.0));
