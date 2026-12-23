@@ -21,9 +21,24 @@ use crate::analysis::validity::{band, clipped_share, quietest_dbfs, Band, Clippi
 /// Highest engine order reported.
 pub const TOP_ORDER: f64 = 12.0;
 
-/// Shortest window the order lines are read through [s]; rounded up to a power
-/// of two samples.
-const ORDER_WINDOW_SECONDS: f64 = 1.2;
+/// Cycles in the window the order lines are read through, which puts half
+/// orders four bins apart; rounded up to a power of two samples.
+const ORDER_WINDOW_CYCLES: f64 = 8.0;
+
+/// Shortest order window [samples].
+const SHORTEST_ORDER_WINDOW: usize = 8192;
+
+/// Harmonics of the firing order reported under a name that does not depend on
+/// the number of cylinders.
+pub const FIRING_HARMONICS: [u32; 3] = [2, 3, 4];
+
+/// Window the octave shares and floor slope are read through [s]; rounded up
+/// to a power of two samples.
+const SPECTRUM_WINDOW_SECONDS: f64 = 1.2;
+
+/// Band the floor slope is read over [Hz], cut short where the audio cannot
+/// be trusted that far.
+const SLOPE_BAND_HZ: (f64, f64) = (200.0, 12_000.0);
 
 /// How far an order's band has to stand above its background to hold a line
 /// [dB].
@@ -37,6 +52,9 @@ const CURVE_STEP_SECONDS: f64 = 0.05;
 
 /// Level difference worth reporting, for octaves, orders and crest [dB].
 pub const LEVEL_TOLERANCE_DB: f64 = 3.0;
+
+/// Difference in floor slope worth reporting [dB/octave].
+pub const SLOPE_TOLERANCE: f64 = 1.0;
 
 /// Difference in repeating share worth reporting [percentage points].
 pub const SHARE_TOLERANCE: f64 = 10.0;
@@ -59,6 +77,7 @@ pub struct Engine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Level,
+    Slope,
     Share,
     Variation,
 }
@@ -67,6 +86,7 @@ impl Kind {
     pub fn tolerance(self) -> f64 {
         match self {
             Self::Level => LEVEL_TOLERANCE_DB,
+            Self::Slope => SLOPE_TOLERANCE,
             Self::Share => SHARE_TOLERANCE,
             Self::Variation => VARIATION_TOLERANCE_DB,
         }
@@ -75,7 +95,7 @@ impl Kind {
     /// `render` less `recording` on this measure's own scale.
     pub fn difference(self, recording: f64, render: f64) -> f64 {
         match self {
-            Self::Level | Self::Share => render - recording,
+            Self::Level | Self::Slope | Self::Share => render - recording,
             Self::Variation => 20.0 * (render.max(1e-6) / recording.max(1e-6)).log10(),
         }
     }
@@ -111,7 +131,9 @@ pub struct Measurement {
     pub cycles: Cycles,
     /// Share of the total energy in each of [`OCTAVE_CENTERS_HZ`] [dB].
     octaves: [f64; 10],
-    /// Every row but the octaves.
+    /// Slope of the floor between the lines up to the top of each of those octaves [dB/octave].
+    slopes: [Option<f64>; 10],
+    /// Every row but the octaves and the slope.
     others: Vec<Row>,
 }
 
@@ -122,7 +144,8 @@ impl Measurement {
         self.cycles.count() >= 3 && self.cycles.correlation >= CYCLES_FOUND
     }
 
-    /// The table, with the octave shares taken over the octaves in `common`.
+    /// The table, with the octave shares taken over the octaves in `common` and
+    /// the slope read no higher than the top of them.
     pub fn rows(&self, common: &[f64]) -> Vec<Row> {
         let linear = |db: f64| 10f64.powf(db / 10.0);
         let held = || {
@@ -143,6 +166,17 @@ impl Measurement {
                 suspect,
                 bare: false,
             })
+            .chain(std::iter::once(Row {
+                name: "floor slope [dB/octave]".into(),
+                kind: Kind::Slope,
+                value: OCTAVE_CENTERS_HZ
+                    .iter()
+                    .rposition(|c| common.contains(c))
+                    .and_then(|i| self.slopes[i])
+                    .filter(|_| !refused),
+                suspect,
+                bare: false,
+            }))
             .chain(self.others.iter().cloned())
             .collect()
     }
@@ -195,11 +229,14 @@ pub fn measure(
     } else {
         RpmCurve::constant(speed)
     };
-    let orders: Vec<f64> = (1..=(2.0 * TOP_ORDER) as u32)
+    let firing = 0.5 * f64::from(engine.cylinders);
+    let highest = TOP_ORDER.max(f64::from(FIRING_HARMONICS[2]) * firing);
+    let orders: Vec<f64> = (1..=(2.0 * highest) as u32)
         .map(|k| 0.5 * f64::from(k))
         .collect();
-    let window = ((ORDER_WINDOW_SECONDS * rate) as usize).next_power_of_two();
-    let firing = 0.5 * f64::from(engine.cylinders);
+    let window = ((ORDER_WINDOW_CYCLES * 120.0 / speed * rate) as usize)
+        .next_power_of_two()
+        .max(SHORTEST_ORDER_WINDOW);
     // The level in each order's band, which is defined whether or not a line
     // stands in it; a line's own level is not, and most orders of a real
     // engine would drop out of the table.
@@ -208,21 +245,25 @@ pub fn measure(
         .as_ref()
         .map(|t| t.balance(firing))
         .filter(|b| b.reference_db > SILENCE_DB);
-    for &order in orders.iter().filter(|&&o| o != firing) {
+    let order_row = |name: String, order: f64| {
         let value = balance.as_ref().and_then(|b| b.at(order));
         let bare = table
             .as_ref()
             .and_then(|t| t.level(order))
             .is_some_and(|l| l.mean_db < l.background_db + LINE_PROMINENCE_DB);
-        others.push(Row {
+        Row {
             bare,
-            ..row(
-                format!("order {order} re {firing} [dB]"),
-                Kind::Level,
-                value,
-                true,
-            )
-        });
+            ..row(name, Kind::Level, value, true)
+        }
+    };
+    for &order in orders.iter().filter(|&&o| o != firing && o <= TOP_ORDER) {
+        others.push(order_row(format!("order {order} re {firing} [dB]"), order));
+    }
+    for h in FIRING_HARMONICS {
+        others.push(order_row(
+            format!("firing harmonic {h} [dB]"),
+            f64::from(h) * firing,
+        ));
     }
 
     for share in periodic_shares(mono, rate, &cycles, &SHARE_BANDS_HZ) {
@@ -252,6 +293,12 @@ pub fn measure(
         true,
     ));
 
+    let spectrum = long_spectrum(mono, rate);
+    let slopes = OCTAVE_CENTERS_HZ.map(|centre| {
+        let top = (centre * std::f64::consts::SQRT_2).min(SLOPE_BAND_HZ.1);
+        spectrum.tilt_db_per_octave(SLOPE_BAND_HZ.0, top)
+    });
+
     Ok(Measurement {
         rpm: speed,
         estimate,
@@ -262,22 +309,26 @@ pub fn measure(
         quietest_dbfs: quietest_dbfs(&whole, rate),
         band: band(mono, rate),
         cycles,
-        octaves: octaves(mono, rate),
+        octaves: octaves(&spectrum),
+        slopes,
         others,
     })
 }
 
-/// Power in each octave over the whole spectrum's [dB].
-///
-/// As [`crate::analysis::orders::octave_bands`], but through a window about as
-/// long at every sample rate, with a bin that straddles a band edge divided
-/// between the two. An idle's lines are 6 Hz apart, and whole bins of the
-/// short window move 1 dB of the bottom octave with the sample rate alone.
-fn octaves(mono: &[f32], sample_rate: f64) -> [f64; 10] {
-    let longest = ((ORDER_WINDOW_SECONDS * sample_rate) as usize).next_power_of_two();
+/// The averaged spectrum through a window about as long at every sample rate.
+fn long_spectrum(mono: &[f32], sample_rate: f64) -> AverageSpectrum {
+    let longest = ((SPECTRUM_WINDOW_SECONDS * sample_rate) as usize).next_power_of_two();
     // The longest power of two the audio fills.
     let window = longest.min(1 << mono.len().max(4).ilog2());
-    let spectrum = AverageSpectrum::windowed(mono, sample_rate, window);
+    AverageSpectrum::windowed(mono, sample_rate, window)
+}
+
+/// Power in each octave over the whole spectrum's [dB].
+///
+/// As [`crate::analysis::orders::octave_bands`], but through the long window,
+/// with a bin that straddles a band edge divided between the two. An idle's lines are 6 Hz apart, and whole bins of the
+/// short window move 1 dB of the bottom octave with the sample rate alone.
+fn octaves(spectrum: &AverageSpectrum) -> [f64; 10] {
     let bin = spectrum.bin_hz();
     let power = spectrum.power();
     let total: f64 = power.iter().sum();
@@ -378,6 +429,9 @@ pub fn compare(recording: &Measurement, renders: &[Measurement]) -> Vec<Differen
     recording
         .rows(&common)
         .into_iter()
+        // An order row is named after its firing order, so engines with
+        // different cylinder counts have none in common.
+        .filter(|row| tables.iter().any(|t| t.iter().any(|r| r.name == row.name)))
         .map(|row| {
             let theirs: Vec<&Row> = tables
                 .iter()

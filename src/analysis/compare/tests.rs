@@ -38,6 +38,11 @@ fn a_resampled_copy_of_itself_reads_no_different() {
         if row.name.ends_with("[dB]") && mine < -50.0 {
             continue;
         }
+        // Between the lines of a train with no noise in it there is only the
+        // window's leakage, whose slope is not a property of the sound.
+        if row.name.starts_with("floor slope") {
+            continue;
+        }
         compared += 1;
         assert!(low.abs() < 0.5, "{}: {low}", row.name);
         assert_eq!(row.verdict, Verdict::Agrees, "{}", row.name);
@@ -114,4 +119,56 @@ fn noise_is_not_read_as_order_lines() {
         assert!(bare(&format!("order {order} re 4 [dB]")), "{order}");
     }
     assert!(!bare("order 8 re 4 [dB]"));
+}
+
+#[test]
+fn integrated_noise_slopes_six_decibels_an_octave_below_white() {
+    let mut noise = crate::audio::filters::Noise::new(5);
+    let white: Vec<f32> = (0..480_000).map(|_| 0.1 * noise.next_bipolar()).collect();
+    // A leaky integrator with its corner at 8 Hz, far below the band read.
+    let mut held = 0.0f32;
+    let red: Vec<f32> = white
+        .iter()
+        .map(|&x| {
+            held = 0.999 * held + 0.05 * x;
+            held
+        })
+        .collect();
+    let slope = |samples: Vec<f32>| {
+        let recording = Recording {
+            samples,
+            channels: 1,
+            sample_rate: 48_000.0,
+        };
+        let m = measure(&recording, 0.0, 10.0, EIGHT, Some(780.0), RANGE).expect("measurable");
+        // Read over 200 to 2800 Hz, where the integrator falls as 1/f.
+        m.rows(&[2_000.0])
+            .into_iter()
+            .find(|r| r.name == "floor slope [dB/octave]")
+            .and_then(|r| r.value)
+            .expect("a slope")
+    };
+    let difference = slope(red) - slope(white);
+    assert!((difference + 6.0).abs() < 0.5, "{difference}");
+}
+
+#[test]
+fn engines_with_other_cylinder_counts_share_the_firing_harmonics_alone() {
+    let four = Engine {
+        cylinders: 4,
+        pulses: 4,
+    };
+    let eight = read(&engine(48_000.0, &GAINS, 0.0));
+    let other = measure(
+        &engine(48_000.0, &GAINS, 0.0),
+        0.0,
+        10.0,
+        four,
+        Some(780.0),
+        RANGE,
+    )
+    .expect("measurable");
+    let table = compare(&eight, &[other]);
+    assert!(table.iter().any(|r| r.name == "firing harmonic 2 [dB]"));
+    assert!(table.iter().all(|r| !r.name.starts_with("order ")));
 }
