@@ -64,6 +64,7 @@ pub mod filters;
 pub mod intake_voice;
 pub mod propagation;
 pub mod radiation;
+pub mod room;
 pub mod stream;
 pub mod structure;
 pub mod waveguide;
