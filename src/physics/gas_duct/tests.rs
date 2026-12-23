@@ -1,13 +1,14 @@
 use super::*;
+use crate::physics::gas_duct::Ideal;
 use crate::physics::thermodynamics::flow_function;
 
-const AIR: Gas = Gas {
+const AIR: Ideal = Ideal {
     gamma: 1.4,
     gas_constant: 287.0,
 };
 const P0: f64 = 101_325.0;
 
-fn still(gas: Gas, pressure: f64, temperature: f64) -> Primitive {
+fn still(gas: Ideal, pressure: f64, temperature: f64) -> Primitive {
     Primitive {
         density: gas.density(pressure, temperature),
         velocity: 0.0,
@@ -568,7 +569,7 @@ fn wall_heat_transfer_relaxes_still_gas_to_the_wall_temperature() {
 }
 
 /// Exhaust gas for the grid measurements.
-const EXHAUST: Gas = Gas {
+const EXHAUST: Ideal = Ideal {
     gamma: 1.35,
     gas_constant: 287.0,
 };

@@ -13,6 +13,12 @@
 
 use super::{Gas, Primitive, FRACTION_SLACK};
 
+/// A temperature correction this small ends the solve: the error left is of the
+/// order of its square times `cv' / 2 cv`, under a microkelvin [K].
+const SETTLED: f64 = 0.05;
+/// Newton passes at most; more means the state is not a gas.
+const MAX_PASSES: usize = 30;
+
 /// Four values per cell or face: conserved quantities, fluxes, or a primitive
 /// state in the order density, velocity, pressure, burnt fraction.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +129,23 @@ fn view_mut(q: &mut Quad, first: usize, n: usize) -> [&mut [f64]; 4] {
     ]
 }
 
+/// What a flux needs to know of the gas behind each of a set of states:
+/// `rho e / p`, and the ratio of specific heats.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Factors {
+    pub energy: Vec<f64>,
+    pub gamma: Vec<f64>,
+}
+
+impl Factors {
+    pub fn new(len: usize) -> Self {
+        Self {
+            energy: vec![0.0; len],
+            gamma: vec![0.0; len],
+        }
+    }
+}
+
 /// Limited slope of one variable in every cell. `w` carries a ghost at each
 /// end.
 #[inline(never)]
@@ -137,38 +160,55 @@ fn slopes(w: &[f64], slope: &mut [f64]) {
 /// Limited slopes and the half-step evolution of every cell's face values, with
 /// `ratio = h / dx` and `flare` the area change over the mean area. Returns the
 /// cells that had to fall back to a flat profile.
+///
+/// `rho e / p` is reconstructed like the primitive variables. Along a particle
+/// path it changes only as the pressure does work on the gas, at
+/// `(1 - (gamma - 1) rho e / p)` times the divergence, which is nothing when
+/// the specific heats are constant.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn predict(
-    gas: &Gas,
     ratio: f64,
     flare: &[f64],
     centre: &Quad,
+    factors: &Factors,
     slope: &mut Quad,
+    energy_slope: &mut [f64],
     left: &mut Quad,
     right: &mut Quad,
+    left_energy: &mut [f64],
+    right_energy: &mut [f64],
 ) -> u64 {
     let n = flare.len();
     for (w, slope) in centre.0.iter().zip(&mut slope.0) {
         slopes(w, &mut slope[..n]);
     }
+    slopes(&factors.energy, &mut energy_slope[..n]);
     let here = view(centre, 1, n);
+    let (energy, gamma) = (&factors.energy[1..n + 1], &factors.gamma[1..n + 1]);
+    let energy_slope = &energy_slope[..n];
+    let (left_energy, right_energy) = (&mut left_energy[..n], &mut right_energy[..n]);
     let slope = view(slope, 0, n);
     let low = view_mut(left, 0, n);
     let high = view_mut(right, 0, n);
-    let (gamma, k) = (gas.gamma, -0.5 * ratio);
+    let k = -0.5 * ratio;
     let mut failed = 0;
     for i in 0..n {
         let w @ [rho, u, p, _] = [here[0][i], here[1][i], here[2][i], here[3][i]];
         let s = [slope[0][i], slope[1][i], slope[2][i], slope[3][i]];
         let flare = flare[i];
+        let g = gamma[i];
         // Primitive form of the equations, with the area's share of the
         // divergence.
+        let spread = k * (s[1] + u * flare);
         let change = [
-            k * (u * s[0] + rho * s[1] + rho * u * flare),
+            k * (u * s[0]) + rho * spread,
             k * (u * s[1] + s[2] / rho),
-            k * (u * s[2] + gamma * p * s[1] + gamma * p * u * flare),
+            k * (u * s[2]) + g * p * spread,
             k * u * s[3],
         ];
+        let e = energy[i];
+        let middle = e + k * u * energy_slope[i] + (1.0 - (g - 1.0) * e) * spread;
         let l = [
             w[0] + change[0] - 0.5 * s[0],
             w[1] + change[1] - 0.5 * s[1],
@@ -190,53 +230,50 @@ pub(super) fn predict(
         high[1][i] = if good { r[1] } else { w[1] };
         high[2][i] = if good { r[2] } else { w[2] };
         high[3][i] = if good { r[3] } else { w[3] };
+        left_energy[i] = if good {
+            middle - 0.5 * energy_slope[i]
+        } else {
+            e
+        };
+        right_energy[i] = if good {
+            middle + 0.5 * energy_slope[i]
+        } else {
+            e
+        };
         failed += u64::from(!good);
     }
     failed
 }
 
-/// Constants of the equation of state, as the flux wants them.
+/// One side of a face: its primitive state, `rho e / p` and `gamma`.
 #[derive(Clone, Copy)]
-pub(super) struct Fluid {
-    gamma: f64,
-    /// `gamma - 1`.
-    excess: f64,
-    /// `1 / (gamma - 1)`.
-    heat: f64,
-    /// `gamma / (gamma - 1)`.
-    enthalpy: f64,
-}
-
-impl Fluid {
-    pub fn of(gas: &Gas) -> Self {
-        let excess = gas.gamma - 1.0;
-        Self {
-            gamma: gas.gamma,
-            excess,
-            heat: 1.0 / excess,
-            enthalpy: gas.gamma / excess,
-        }
-    }
+pub(super) struct Side {
+    pub w: [f64; 4],
+    pub energy: f64,
+    pub gamma: f64,
 }
 
 /// Einfeldt's bounds on the slowest and fastest wave between the states `l` and
 /// `r`: the outer of each side's own and Roe's average.
 #[inline(always)]
-fn wave_speeds(f: Fluid, l: [f64; 4], r: [f64; 4]) -> (f64, f64) {
-    let [rl, ul, pl, _] = l;
-    let [rr, ur, pr, _] = r;
+fn wave_speeds(l: Side, r: Side) -> (f64, f64) {
+    let [rl, ul, pl, _] = l.w;
+    let [rr, ur, pr, _] = r.w;
     let both = 1.0 / (rl * rr);
     let (il, ir) = (both * rr, both * rl);
-    let cl = (f.gamma * pl * il).sqrt();
-    let cr = (f.gamma * pr * ir).sqrt();
+    let squared_l = l.gamma * pl * il;
+    let squared_r = r.gamma * pr * ir;
+    let cl = squared_l.sqrt();
+    let cr = squared_r.sqrt();
     // Roe's averages, weighted by the square roots of the densities.
     let weight = (rr * il).sqrt();
     let share = 1.0 / (1.0 + weight);
-    let hl = f.enthalpy * pl * il + 0.5 * ul * ul;
-    let hr = f.enthalpy * pr * ir + 0.5 * ur * ur;
     let roe_u = (ul + weight * ur) * share;
-    let roe_h = (hl + weight * hr) * share;
-    let roe_c = greater(f.excess * (roe_h - 0.5 * roe_u * roe_u), 0.0).sqrt();
+    let gamma = (l.gamma + weight * r.gamma) * share;
+    let jump = ur - ul;
+    let roe_c = ((squared_l + weight * squared_r) * share
+        + 0.5 * (gamma - 1.0) * weight * share * share * jump * jump)
+        .sqrt();
     (
         lesser(ul - cl, roe_u - roe_c),
         greater(ur + cr, roe_u + roe_c),
@@ -245,9 +282,9 @@ fn wave_speeds(f: Fluid, l: [f64; 4], r: [f64; 4]) -> (f64, f64) {
 
 /// The HLLC flux through a face of `area`, given the wave speed bounds.
 #[inline(always)]
-fn resolve(f: Fluid, l: [f64; 4], r: [f64; 4], (sl, sr): (f64, f64), area: f64) -> [f64; 4] {
-    let [rl, ul, pl, yl] = l;
-    let [rr, ur, pr, yr] = r;
+fn resolve(l: Side, r: Side, (sl, sr): (f64, f64), area: f64) -> [f64; 4] {
+    let [rl, ul, pl, yl] = l.w;
+    let [rr, ur, pr, yr] = r.w;
     let ml = rl * (sl - ul);
     let mr = rr * (sr - ur);
     let contact = (pr - pl + ml * ul - mr * ur) / (ml - mr);
@@ -258,6 +295,7 @@ fn resolve(f: Fluid, l: [f64; 4], r: [f64; 4], (sl, sr): (f64, f64), area: f64) 
     let u = if from_left { ul } else { ur };
     let p = if from_left { pl } else { pr };
     let y = if from_left { yl } else { yr };
+    let e = if from_left { l.energy } else { r.energy };
     let s = if from_left { sl } else { sr };
     let m = if from_left { ml } else { mr };
     // One division serves all three of 1/rho, p/m and m/(s - contact).
@@ -269,14 +307,14 @@ fn resolve(f: Fluid, l: [f64; 4], r: [f64; 4], (sl, sr): (f64, f64), area: f64) 
 
     let mass = rho * u * area;
     let momentum = (rho * u * u + p) * area;
-    let energy = u * (f.enthalpy * p + 0.5 * rho * u * u) * area;
+    let energy = u * ((e + 1.0) * p + 0.5 * rho * u * u) * area;
 
-    let specific = f.heat * p * inverse + 0.5 * u * u;
+    let specific = e * p * inverse + 0.5 * u * u;
     let star = specific + (contact - u) * (contact + p_over_m);
     let jump = s * area;
     let star_mass = mass + jump * (density - rho);
     let star_momentum = momentum + jump * (density * contact - rho * u);
-    let star_energy = energy + jump * (density * star - f.heat * p - 0.5 * rho * u * u);
+    let star_energy = energy + jump * (density * star - e * p - 0.5 * rho * u * u);
 
     // Where one side has it all, the star values may not even be finite.
     let supersonic = (sl >= 0.0) | (sr <= 0.0);
@@ -292,42 +330,47 @@ fn resolve(f: Fluid, l: [f64; 4], r: [f64; 4], (sl, sr): (f64, f64), area: f64) 
 
 /// HLLC approximate Riemann solver with Einfeldt's wave speed bounds, between
 /// the states `l` and `r` through a face of `area`.
-pub(super) fn hllc(f: Fluid, l: [f64; 4], r: [f64; 4], area: f64) -> [f64; 4] {
-    resolve(f, l, r, wave_speeds(f, l, r), area)
+pub(super) fn hllc(l: Side, r: Side, area: f64) -> [f64; 4] {
+    resolve(l, r, wave_speeds(l, r), area)
 }
 
 /// Fluxes through every face between two cells. `slow` and `fast` are scratch,
 /// one entry per such face.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn interior_fluxes(
-    gas: &Gas,
     face_area: &[f64],
     left: &Quad,
     right: &Quad,
+    left_energy: &[f64],
+    right_energy: &[f64],
+    factors: &Factors,
     slow: &mut [f64],
     fast: &mut [f64],
     flux: &mut Quad,
 ) {
-    let f = Fluid::of(gas);
     let n = left.len() - 1;
     // Face `i + 1` lies between cell `i` and cell `i + 1`.
     let l = view(right, 0, n);
     let r = view(left, 1, n);
+    let (le, re) = (&right_energy[..n], &left_energy[1..n + 1]);
+    // The ratio of specific heats only bounds the waves: the cell's will do.
+    let (lg, rg) = (&factors.gamma[1..n + 1], &factors.gamma[2..n + 2]);
+    let side = |w: &[&[f64]; 4], e: &[f64], g: &[f64], i: usize| Side {
+        w: [w[0][i], w[1][i], w[2][i], w[3][i]],
+        energy: e[i],
+        gamma: g[i],
+    };
     let (slow, fast) = (&mut slow[..n], &mut fast[..n]);
     for i in 0..n {
-        let states = (
-            [l[0][i], l[1][i], l[2][i], l[3][i]],
-            [r[0][i], r[1][i], r[2][i], r[3][i]],
-        );
-        (slow[i], fast[i]) = wave_speeds(f, states.0, states.1);
+        (slow[i], fast[i]) = wave_speeds(side(&l, le, lg, i), side(&r, re, rg, i));
     }
     let area = &face_area[1..n + 1];
     let out = view_mut(flux, 1, n);
     for i in 0..n {
         let through = resolve(
-            f,
-            [l[0][i], l[1][i], l[2][i], l[3][i]],
-            [r[0][i], r[1][i], r[2][i], r[3][i]],
+            side(&l, le, lg, i),
+            side(&r, re, rg, i),
             (slow[i], fast[i]),
             area[i],
         );
@@ -338,15 +381,6 @@ pub(super) fn interior_fluxes(
     }
 }
 
-/// The conserved state `u` as a primitive one.
-#[inline(always)]
-pub(super) fn primitive(f: Fluid, u: [f64; 4], inverse_area: f64) -> [f64; 4] {
-    let density = u[0] * inverse_area;
-    let velocity = u[1] / u[0];
-    let pressure = f.excess * (u[2] * inverse_area - 0.5 * density * velocity * velocity);
-    [density, velocity, pressure, u[3] / u[0]]
-}
-
 /// Whether an updated cell may be kept. Every test is made: no branches.
 #[allow(clippy::manual_range_contains)]
 #[inline(always)]
@@ -354,8 +388,69 @@ pub(super) fn acceptable([rho, u, p, y]: [f64; 4]) -> bool {
     physical(rho, u, p) & (y >= -FRACTION_SLACK) & (y <= 1.0 + FRACTION_SLACK)
 }
 
+/// A first guess at each cell's temperature from the last one and the change in
+/// its energy, at the last heat capacity: no polynomial, and in smooth flow
+/// close enough that one Newton pass settles it.
+#[inline(never)]
+fn guess(gas: &Gas, e: &[f64], y: &[f64], last: &Factors, t: &mut [f64]) {
+    let n = t.len();
+    let (e, y) = (&e[..n], &y[..n]);
+    let (energy, gamma) = (&last.energy[1..n + 1], &last.gamma[1..n + 1]);
+    for i in 0..n {
+        let r = gas.r(y[i]);
+        t[i] += (e[i] - energy[i] * r * t[i]) * (gamma[i] - 1.0) / r;
+    }
+}
+
+/// One Newton step of every cell's temperature towards the internal energy
+/// `e`. Leaves `cv` at the temperature it started from and returns how many
+/// cells moved more than [`SETTLED`].
+#[inline(never)]
+fn newton(gas: &Gas, e: &[f64], y: &[f64], t: &mut [f64], cv: &mut [f64]) -> u64 {
+    let n = t.len();
+    let (e, y, cv) = (&e[..n], &y[..n], &mut cv[..n]);
+    let mut moving = 0;
+    for i in 0..n {
+        let (r, cp, h) = gas.properties(t[i], y[i]);
+        cv[i] = cp - r;
+        let step = (h - r * t[i] - e[i]) / (cp - r);
+        t[i] -= step;
+        moving += u64::from(step.abs() > SETTLED);
+    }
+    moving
+}
+
+/// Pressure, `rho e / p` and `gamma` from each cell's solved temperature.
+/// Returns how many cells came out unphysical.
+#[inline(never)]
+fn close(
+    gas: &Gas,
+    e: &[f64],
+    t: &[f64],
+    cv: &[f64],
+    w: &mut Quad,
+    energy: &mut [f64],
+    gamma: &mut [f64],
+) -> u64 {
+    let n = t.len();
+    let (e, cv) = (&e[..n], &cv[..n]);
+    let (energy, gamma) = (&mut energy[..n], &mut gamma[..n]);
+    let [rho, u, p, y] = view_mut(w, 0, n);
+    let mut bad = 0;
+    for i in 0..n {
+        let r = gas.r(y[i]);
+        let rt = r * t[i];
+        p[i] = rho[i] * rt;
+        energy[i] = e[i] / rt;
+        gamma[i] = 1.0 + r / cv[i];
+        bad += u64::from(!acceptable([rho[i], u[i], p[i], y[i]]));
+    }
+    bad
+}
+
 /// The finite volume update of every cell, into `candidate` and, converted,
 /// into `next`. `area_change` is from each cell's left face to its right.
+/// `temperature` comes in as the guess of each cell's and leaves solved.
 /// Returns how many cells came out unphysical.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
@@ -370,8 +465,12 @@ pub(super) fn update(
     right: &Quad,
     candidate: &mut Quad,
     next: &mut Quad,
+    internal: &mut [f64],
+    temperature: &mut [f64],
+    cv: &mut [f64],
+    last: &Factors,
+    factors: &mut Factors,
 ) -> u64 {
-    let f = Fluid::of(gas);
     let n = state.len();
     let old = view(state, 0, n);
     let into = view(flux, 0, n);
@@ -380,7 +479,7 @@ pub(super) fn update(
     let (left_pressure, right_pressure) = (&left.0[2][..n], &right.0[2][..n]);
     let new = view_mut(candidate, 0, n);
     let w = view_mut(next, 0, n);
-    let mut bad = 0;
+    let internal = &mut internal[..n];
     for i in 0..n {
         let mut u = [
             old[0][i] + ratio * (into[0][i] - out[0][i]),
@@ -392,27 +491,42 @@ pub(super) fn update(
         // as the faces do at rest is what makes the scheme balance.
         let p = 0.5 * (left_pressure[i] + right_pressure[i]);
         u[1] += ratio * p * area_change[i];
-        let state = primitive(f, u, inverse_area[i]);
+        let velocity = u[1] / u[0];
         new[0][i] = u[0];
         new[1][i] = u[1];
         new[2][i] = u[2];
         new[3][i] = u[3];
-        w[0][i] = state[0];
-        w[1][i] = state[1];
-        w[2][i] = state[2];
-        w[3][i] = state[3];
-        bad += u64::from(!acceptable(state));
+        w[0][i] = u[0] * inverse_area[i];
+        w[1][i] = velocity;
+        w[3][i] = u[3] / u[0];
+        internal[i] = u[2] / u[0] - 0.5 * velocity * velocity;
     }
-    bad
+    let temperature = &mut temperature[..n];
+    guess(gas, internal, &next.0[3], last, temperature);
+    for _ in 0..MAX_PASSES {
+        if newton(gas, internal, &next.0[3], temperature, cv) == 0 {
+            break;
+        }
+    }
+    close(
+        gas,
+        internal,
+        temperature,
+        cv,
+        next,
+        &mut factors.energy,
+        &mut factors.gamma,
+    )
 }
 
 /// Largest `|u| + c` among the `count` states in `w` from `first` on.
-pub(super) fn fastest_wave(gas: &Gas, w: &Quad, first: usize, count: usize) -> f64 {
+pub(super) fn fastest_wave(w: &Quad, gamma: &[f64], first: usize, count: usize) -> f64 {
     // A float maximum is not reordered by the compiler; spelling it out over a
     // few lanes lets it take them together.
     const LANES: usize = 4;
     let [rho, u, p, _] = view(w, first, count);
-    let speed = |i: usize| u[i].abs() + (gas.gamma * p[i] / rho[i]).sqrt();
+    let gamma = &gamma[first..first + count];
+    let speed = |i: usize| u[i].abs() + (gamma[i] * p[i] / rho[i]).sqrt();
     let mut fastest = [0.0; LANES];
     let whole = count - count % LANES;
     for at in (0..whole).step_by(LANES) {
@@ -431,7 +545,7 @@ pub(super) struct WallTerms<'a> {
     pub gas: Gas,
     /// `f h / 2`, zero for none.
     pub friction: f64,
-    /// `4 h_w h / cv`, zero for none.
+    /// `4 h_w h`, zero for none.
     pub heat: f64,
     pub wall_temperature: f64,
     pub inverse_area: &'a [f64],
@@ -453,42 +567,66 @@ fn one_minus_exp<const EXACT: bool>(x: f64) -> f64 {
 
 /// Friction and heat transfer on the conserved states `u` and their primitive
 /// forms `w`, each solved exactly with the other terms frozen, so that no
-/// coefficient is too stiff for the step.
+/// coefficient is too stiff for the step. The specific heat is that at the
+/// start of the exchange.
 #[inline(never)]
-pub(super) fn exchange_with_wall(c: &WallTerms, u: &mut Quad, w: &mut Quad) {
+pub(super) fn exchange_with_wall(
+    c: &WallTerms,
+    u: &mut Quad,
+    w: &mut Quad,
+    temperature: &mut [f64],
+    cv: &[f64],
+    factors: &mut Factors,
+) {
     let thinnest = w.0[0].iter().copied().fold(f64::INFINITY, lesser);
     let narrowest = c.inverse_diameter.iter().copied().fold(0.0, greater);
-    if c.heat * narrowest / thinnest < SERIES_LIMIT {
-        wall_loop::<false>(c, u, w);
+    // No mixture's `cv` is below this [J/(kg K)].
+    const LEAST_CV: f64 = 600.0;
+    if c.heat * narrowest / (thinnest * LEAST_CV) < SERIES_LIMIT {
+        wall_loop::<false>(c, u, w, temperature, cv, factors);
     } else {
-        wall_loop::<true>(c, u, w);
+        wall_loop::<true>(c, u, w, temperature, cv, factors);
     }
 }
 
 #[inline(never)]
-fn wall_loop<const EXACT: bool>(c: &WallTerms, u: &mut Quad, w: &mut Quad) {
+fn wall_loop<const EXACT: bool>(
+    c: &WallTerms,
+    u: &mut Quad,
+    w: &mut Quad,
+    temperature: &mut [f64],
+    cv: &[f64],
+    factors: &mut Factors,
+) {
     let n = u.len();
     let [mass, momentum, energy, _] = view_mut(u, 0, n);
-    let [density, velocity, pressure, _] = view_mut(w, 0, n);
+    let [density, velocity, pressure, fraction] = view_mut(w, 0, n);
     let (inverse_area, inverse_diameter) = (&c.inverse_area[..n], &c.inverse_diameter[..n]);
-    let excess = c.gas.gamma - 1.0;
-    let cv = c.gas.gas_constant / excess;
-    let inverse_r = 1.0 / c.gas.gas_constant;
+    let temperature = &mut temperature[..n];
+    let cv = &cv[..n];
+    let ratio = &mut factors.energy[..n];
     for i in 0..n {
         let rho = density[i];
+        let r = c.gas.r(fraction[i]);
+        let cv = cv[i];
+        let inverse_cv = 1.0 / cv;
         // du/dt = -f u |u| / (2 D)
         let drag = 1.0 / (1.0 + c.friction * velocity[i].abs() * inverse_diameter[i]);
         momentum[i] *= drag;
         let speed = velocity[i] * drag;
-        let kinetic = 0.5 * rho * speed * speed;
-        let now = excess * (energy[i] * inverse_area[i] - kinetic);
+        // What the flow lost, the gas holds as heat.
+        let warmed =
+            temperature[i] + 0.5 * (velocity[i] * velocity[i] - speed * speed) * inverse_cv;
         // rho cv dT/dt = 4 h_w (T_wall - T) / D
         let inverse_rho = 1.0 / rho;
-        let rate = c.heat * inverse_diameter[i] * inverse_rho;
-        let temperature = now * inverse_rho * inverse_r;
-        energy[i] +=
-            mass[i] * cv * (c.wall_temperature - temperature) * one_minus_exp::<EXACT>(rate);
+        let rate = c.heat * inverse_diameter[i] * inverse_rho * inverse_cv;
+        let gained = (c.wall_temperature - warmed) * one_minus_exp::<EXACT>(rate);
+        energy[i] += mass[i] * cv * gained;
+        let held = warmed + gained;
+        let rt = r * held;
+        temperature[i] = held;
         velocity[i] = speed;
-        pressure[i] = excess * (energy[i] * inverse_area[i] - kinetic);
+        pressure[i] = rho * rt;
+        ratio[i] = (energy[i] * inverse_area[i] * inverse_rho - 0.5 * speed * speed) / rt;
     }
 }

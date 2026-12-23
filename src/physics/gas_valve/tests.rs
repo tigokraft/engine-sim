@@ -1,8 +1,8 @@
 use super::*;
-use crate::physics::gas_duct::{Boundary, End, GasDuct};
+use crate::physics::gas_duct::{Boundary, End, GasDuct, Ideal};
 use crate::physics::gas_junction::GasNetwork;
 
-const GAS: Gas = Gas {
+const GAS: Ideal = Ideal {
     gamma: 1.35,
     gas_constant: 287.0,
 };

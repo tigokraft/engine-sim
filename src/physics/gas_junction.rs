@@ -37,8 +37,8 @@
 //! `V / sum(A c)`: a very small volume makes the whole network slow.
 
 use super::gas_duct::{
-    hllc, leaves, mirrored_through_face, open_end, physical_flux, DuctError, End, Flux, Gas,
-    GasDuct, Primitive, Settle, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
+    hllc, leaves, mirrored_state, open_end, physical_flux, DuctError, End, Flux, Gas, GasDuct,
+    Primitive, Settle, State, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
 use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
 
@@ -76,7 +76,7 @@ struct Leg {
     port: Port,
     area: f64,
     outward: f64,
-    inside: Primitive,
+    inside: State,
     face: Primitive,
     /// Positive along the leg's own duct.
     flux: Flux,
@@ -125,21 +125,25 @@ struct Junction {
 impl Junction {
     /// The chamber as the still reservoir its legs see.
     fn reservoir(&self, gas: &Gas) -> Primitive {
-        let pressure = (gas.gamma - 1.0) * self.charge.energy / self.volume;
+        let burned_fraction = self.charge.burned / self.charge.mass;
+        let temperature =
+            gas.temperature_from_u(self.charge.energy / self.charge.mass, burned_fraction);
+        let density = self.charge.mass / self.volume;
         Primitive {
-            density: self.charge.mass / self.volume,
+            density,
             velocity: 0.0,
-            pressure,
-            burned_fraction: self.charge.burned / self.charge.mass,
+            pressure: density * gas.r(burned_fraction) * temperature,
+            burned_fraction,
         }
     }
 
     fn set(&mut self, gas: &Gas, state: JunctionState) {
-        let mass = gas.density(state.pressure, state.temperature) * self.volume;
+        let y = state.burned_fraction;
+        let mass = gas.density(state.pressure, state.temperature, y) * self.volume;
         self.charge = Charge {
             mass,
-            energy: state.pressure * self.volume / (gas.gamma - 1.0),
-            burned: mass * state.burned_fraction,
+            energy: mass * gas.internal_energy(state.temperature, y),
+            burned: mass * y,
         };
     }
 }
@@ -169,9 +173,12 @@ pub struct GasNetwork {
 }
 
 impl GasNetwork {
-    pub fn new(gas: Gas) -> Self {
+    /// An empty network of `gas`, usually a
+    /// [`GasMixture`](super::gas_mixture::GasMixture): every duct, chamber and
+    /// cylinder in it has that fuel and equivalence ratio.
+    pub fn new(gas: impl Into<Gas>) -> Self {
         Self {
-            gas,
+            gas: gas.into(),
             ducts: Vec::new(),
             joints: Vec::new(),
             junctions: Vec::new(),
@@ -240,7 +247,9 @@ impl GasNetwork {
                 End::Right => duct.cells() - 1,
             });
             mean[0] += w.pressure;
-            mean[1] += self.gas.temperature(w.pressure, w.density);
+            mean[1] += self
+                .gas
+                .temperature(w.pressure, w.density, w.burned_fraction);
             mean[2] += w.burned_fraction;
         }
         let [pressure, temperature, burned_fraction] = mean.map(|v| v / ports.len() as f64);
@@ -270,7 +279,9 @@ impl GasNetwork {
         let w = self.junctions[id].reservoir(&self.gas);
         JunctionState {
             pressure: w.pressure,
-            temperature: self.gas.temperature(w.pressure, w.density),
+            temperature: self
+                .gas
+                .temperature(w.pressure, w.density, w.burned_fraction),
             burned_fraction: w.burned_fraction,
         }
     }
@@ -329,7 +340,7 @@ impl GasNetwork {
             port,
             area: duct.face_area(end),
             outward: end.outward(),
-            inside: Primitive::default(),
+            inside: State::default(),
             face: Primitive::default(),
             flux: Flux::default(),
         }
@@ -347,7 +358,8 @@ impl GasNetwork {
         self.ducts.iter().map(GasDuct::total_mass).sum::<f64>() + held
     }
 
-    /// Internal plus kinetic energy in the network [J].
+    /// Sensible internal plus kinetic energy in the network [J]; see
+    /// [`GasDuct::total_energy`].
     pub fn total_energy(&self) -> f64 {
         let held: f64 = self.junctions.iter().map(|j| j.charge.energy).sum();
         self.ducts.iter().map(GasDuct::total_energy).sum::<f64>() + held
@@ -381,7 +393,7 @@ impl GasNetwork {
         }
         for junction in &self.junctions {
             let w = junction.reservoir(&self.gas);
-            let sound = self.gas.sound_speed(w.pressure, w.density);
+            let sound = self.gas.sound_speed(&w);
             let mut sweep = 0.0;
             for leg in &junction.legs {
                 let duct = &self.ducts[leg.port.0];
@@ -393,7 +405,8 @@ impl GasNetwork {
         for valve in self.valves.iter().filter(|v| v.effective_area > 0.0) {
             let (id, end) = valve.leg.port;
             let duct = &self.ducts[id];
-            let cylinder = self.gas.gamma * self.gas.gas_constant * valve.cylinder.temperature;
+            let (t, y) = (valve.cylinder.temperature, valve.cylinder.burned_fraction);
+            let cylinder = self.gas.gamma(t, y) * self.gas.r(y) * t;
             dt = dt
                 .min(duct.end_stable_dt(end))
                 .min(DEFAULT_CFL * duct.dx() / cylinder.sqrt());
@@ -541,6 +554,10 @@ impl GasNetwork {
 
     /// Tells every coupled end what its limiter is to see beyond it.
     fn set_ghosts(&mut self) {
+        let gas = self.gas;
+        let mirrored = |duct: &GasDuct, end: End| {
+            mirrored_state(&gas, &duct.end_state(end), &duct.end_centre(end))
+        };
         for joint in &self.joints {
             for (leg, other) in [(0, 1), (1, 0)] {
                 let (id, end) = joint.legs[leg].port;
@@ -549,7 +566,7 @@ impl GasNetwork {
                     let here = self.ducts[id].end_centre(end);
                     let mut there = self.ducts[other_id].end_centre(other_end);
                     if end == other_end {
-                        there.velocity = -there.velocity;
+                        there.w.velocity = -there.w.velocity;
                     }
                     let (dx, other_dx) = (self.ducts[id].dx(), self.ducts[other_id].dx());
                     if (dx - other_dx).abs() <= 1e-9 * dx {
@@ -557,14 +574,18 @@ impl GasNetwork {
                     } else {
                         // The neighbour's centre is not one cell away.
                         let reach = 2.0 * dx / (dx + other_dx);
-                        Primitive {
-                            burned_fraction: there.burned_fraction,
-                            ..Primitive::zip(&here, &there, |a, b| a + reach * (b - a))
+                        let toward = |a: f64, b: f64| a + reach * (b - a);
+                        State {
+                            w: Primitive {
+                                burned_fraction: there.w.burned_fraction,
+                                ..Primitive::zip(&here.w, &there.w, toward)
+                            },
+                            energy: toward(here.energy, there.energy),
+                            gamma: there.gamma,
                         }
                     }
                 } else {
-                    let duct = &self.ducts[id];
-                    mirrored_through_face(&duct.end_state(end), &duct.end_centre(end))
+                    mirrored(&self.ducts[id], end)
                 };
                 self.ducts[id].set_ghost(end, ghost);
             }
@@ -572,22 +593,18 @@ impl GasNetwork {
         for junction in &self.junctions {
             for leg in &junction.legs {
                 let (id, end) = leg.port;
-                let duct = &self.ducts[id];
-                let ghost = mirrored_through_face(&duct.end_state(end), &duct.end_centre(end));
+                let ghost = mirrored(&self.ducts[id], end);
                 self.ducts[id].set_ghost(end, ghost);
             }
         }
         for valve in &self.valves {
             let (id, end) = valve.leg.port;
-            let duct = &self.ducts[id];
-            let cell = duct.end_centre(end);
             let ghost = if valve.effective_area > 0.0 {
-                mirrored_through_face(&duct.end_state(end), &cell)
+                mirrored(&self.ducts[id], end)
             } else {
-                Primitive {
-                    velocity: -cell.velocity,
-                    ..cell
-                }
+                let mut cell = self.ducts[id].end_centre(end);
+                cell.w.velocity = -cell.w.velocity;
+                cell
             };
             self.ducts[id].set_ghost(end, ghost);
         }
@@ -602,7 +619,7 @@ impl GasNetwork {
                 leg.inside = self.ducts[leg.port.0].end_inside(leg.port.1);
             }
             if joint.equal_areas {
-                shared_face(&gas, &mut joint.legs);
+                shared_face(&mut joint.legs);
             } else {
                 solve_node(&gas, &mut joint.legs, &mut joint.pressure, &mut joint.slope);
             }
@@ -629,9 +646,11 @@ impl GasNetwork {
                 charge.energy += h * leg.outward * leg.flux.energy;
                 charge.burned += h * leg.outward * leg.flux.burned;
             }
+            // Gas still, if its energy is that of some positive temperature.
             let physical = charge.mass > 0.0
-                && charge.energy > 0.0
-                && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned);
+                && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned)
+                && charge.energy
+                    > charge.mass * gas.internal_energy(1.0, charge.burned / charge.mass);
             if !physical {
                 return false;
             }
@@ -673,16 +692,16 @@ fn accumulate(sum: &mut Flux, flux: Flux, weight: f64) {
 }
 
 /// One HLLC face between two ends of equal area.
-fn shared_face(gas: &Gas, legs: &mut [Leg; 2]) {
+fn shared_face(legs: &mut [Leg; 2]) {
     let [a, b] = legs;
     let same_side = a.port.1 == b.port.1;
     let mut far = b.inside;
     if same_side {
-        far.velocity = -far.velocity;
+        far.w.velocity = -far.w.velocity;
     }
     let flux = match a.port.1 {
-        End::Right => hllc(gas, &a.inside, &far, a.area),
-        End::Left => hllc(gas, &far, &a.inside, a.area),
+        End::Right => hllc(&a.inside, &far, a.area),
+        End::Left => hllc(&far, &a.inside, a.area),
     };
     a.flux = flux;
     b.flux = flux;
@@ -691,30 +710,28 @@ fn shared_face(gas: &Gas, legs: &mut [Leg; 2]) {
         b.flux.energy = -flux.energy;
         b.flux.burned = -flux.burned;
     }
-    a.face = a.inside;
-    b.face = b.inside;
+    a.face = a.inside.w;
+    b.face = b.inside.w;
 }
 
 /// Finds the stagnation state of a node without volume, leaving each leg's face
 /// and flux solved against it. `last` and `slope` carry the answer from one
 /// substep to the next.
 fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
-    let cp = gas.gamma * gas.gas_constant / (gas.gamma - 1.0);
     let mut temperature = 0.0;
     let mut scale = 0.0;
     for leg in legs.iter() {
-        temperature += gas.temperature(leg.inside.pressure, leg.inside.density);
-        scale += leg.area
-            * leg.inside.density
-            * gas.sound_speed(leg.inside.pressure, leg.inside.density);
+        let w = &leg.inside.w;
+        temperature += gas.temperature(w.pressure, w.density, w.burned_fraction);
+        scale += leg.area * w.density * (leg.inside.gamma * w.pressure / w.density).sqrt();
     }
     temperature /= legs.len() as f64;
 
-    // The stagnation temperature and burnt fraction of what arrives.
-    let mut mix = (temperature, 0.0);
+    // The stagnation enthalpy, burnt fraction and temperature of what arrives.
+    let mut mix = (gas.enthalpy(temperature, 0.0), 0.0, temperature);
     let mut balance = |legs: &mut [Leg], pressure: f64| {
         let mut reservoir = Primitive {
-            density: gas.density(pressure, temperature),
+            density: gas.density(pressure, temperature, 0.0),
             velocity: 0.0,
             pressure,
             burned_fraction: 0.0,
@@ -729,9 +746,14 @@ fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
             }
         }
         if mass > 0.0 {
-            mix = (energy / mass / cp, burned / mass);
+            let (total, fraction) = (energy / mass, burned / mass);
+            mix = (
+                total,
+                fraction,
+                gas.temperature_from_h(total, fraction, mix.2),
+            );
         }
-        reservoir.density = gas.density(pressure, mix.0);
+        reservoir.density = gas.density(pressure, mix.2, mix.1);
         reservoir.burned_fraction = mix.1;
         let mut net = 0.0;
         for leg in legs.iter_mut() {
@@ -751,7 +773,8 @@ fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
             // range, from every leg arriving to every leg leaving.
             let (mut low, mut high) = (f64::INFINITY, 0.0f64);
             for leg in legs.iter() {
-                let p = gas.wall_pressure(&leg.inside, leg.outward * leg.inside.velocity);
+                let State { w, gamma, .. } = &leg.inside;
+                let p = gas.wall_pressure(w, *gamma, leg.outward * w.velocity);
                 low = low.min(p);
                 high = high.max(p);
             }
@@ -772,7 +795,7 @@ fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
     for leg in legs.iter_mut() {
         if leg.arriving() <= 0.0 {
             leg.flux.mass *= factor;
-            leg.flux.energy = leg.flux.mass * cp * mix.0;
+            leg.flux.energy = leg.flux.mass * mix.0;
             leg.flux.burned = leg.flux.mass * mix.1;
         }
     }

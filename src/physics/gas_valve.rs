@@ -15,11 +15,12 @@
 //! - **Zero area** is exactly a closed wall.
 //!
 //! An effective area larger than the duct's end is cut to it. The cylinder gas
-//! is taken to have the duct's gas properties.
+//! is the duct's mixture, the orifice is isentropic with its variable specific
+//! heats, and the energy that crosses is the total enthalpy of the upstream
+//! side. Only the acoustic wave in the duct holds `gamma` constant.
 
-use super::gas_duct::{closed_end, physical_flux, Flux, Gas, Primitive};
+use super::gas_duct::{closed_end, physical_flux, Flux, Gas, Primitive, State};
 use super::gas_junction::{bracketed_root, secant};
-use super::thermodynamics::flow_function;
 
 /// The cylinder side of a valve, as the caller last set it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,16 +47,22 @@ pub struct ValveFlow {
 /// [`valve_end_near`] with nothing to start from.
 #[cfg(test)]
 pub(super) fn valve_end(
-    gas: &Gas,
+    ideal: &super::gas_duct::Ideal,
     inside: &Primitive,
     cylinder: &ValveCylinder,
     effective_area: f64,
     face_area: f64,
     outward: f64,
 ) -> (Flux, Primitive) {
+    let gas = Gas::from(*ideal);
+    let (energy, gamma) = gas.factors(inside);
     valve_end_near(
-        gas,
-        inside,
+        &gas,
+        &State {
+            w: *inside,
+            energy,
+            gamma,
+        },
         cylinder,
         effective_area,
         face_area,
@@ -70,7 +77,7 @@ pub(super) fn valve_end(
 /// whole range.
 pub(super) fn valve_end_near(
     gas: &Gas,
-    inside: &Primitive,
+    end: &State,
     cylinder: &ValveCylinder,
     effective_area: f64,
     face_area: f64,
@@ -79,45 +86,58 @@ pub(super) fn valve_end_near(
 ) -> (Flux, Primitive) {
     let (last, slope) = near;
     let orifice = effective_area.min(face_area);
+    let (inside, g) = (&end.w, end.gamma);
     let leaving = outward * inside.velocity;
-    let wall = gas.wall_pressure(inside, leaving);
+    let wall = gas.wall_pressure(inside, g, leaving);
     if orifice <= 0.0 || cylinder.pressure == wall {
-        return closed_end(gas, inside, outward, face_area);
+        return closed_end(gas, end, outward, face_area);
     }
-    let g = gas.gamma;
-    let r = gas.gas_constant;
-    let cp = g * r / (g - 1.0);
-    // Mass flow from a stagnation state down to `back`.
-    let through = |pressure: f64, temperature: f64, back: f64| {
-        orifice * pressure / (r * temperature).sqrt() * flow_function(back / pressure, g)
-    };
 
     let face = if cylinder.pressure > wall {
-        let sonic = (2.0 * g * r * cylinder.temperature / (g + 1.0)).sqrt();
+        let y = cylinder.burned_fraction;
+        let r = gas.r(y);
+        let (_, cp, total) = gas.properties(cylinder.temperature, y);
+        // As at an open end, the sonic speed is solved for only when the gas
+        // comes near the constant `gamma` figure.
+        let held = cp / (cp - r);
+        let near = 0.9 * (held * r * cylinder.temperature * 2.0 / (held + 1.0)).sqrt();
+        let sonic = std::cell::OnceCell::new();
         let entering = |pressure: f64| {
-            let speed = (gas.wave_velocity_jump(inside, pressure) - leaving).min(sonic);
-            let temperature = cylinder.temperature - 0.5 * speed * speed / cp;
+            let mut speed = gas.wave_velocity_jump(inside, g, pressure) - leaving;
+            if speed > near {
+                speed = speed.min(*sonic.get_or_init(|| {
+                    let throat = gas.sonic_temperature(cylinder.temperature, y);
+                    (gas.gamma(throat, y) * r * throat).sqrt()
+                }));
+            }
+            let temperature = gas.temperature_from_h(
+                total - 0.5 * speed * speed,
+                y,
+                cylinder.temperature - 0.5 * speed * speed / cp,
+            );
             Primitive {
-                density: gas.density(pressure, temperature),
+                density: gas.density(pressure, temperature, y),
                 velocity: -outward * speed,
                 pressure,
-                burned_fraction: cylinder.burned_fraction,
+                burned_fraction: y,
             }
         };
-        let tolerance = 1e-14 * through(cylinder.pressure, cylinder.temperature, 0.0);
+        let through =
+            |back: f64| orifice * nozzle(gas, cylinder.pressure, cylinder.temperature, y, back);
+        let tolerance = 1e-14 * through(0.0);
         let pressure = find(wall, cylinder.pressure, tolerance, last, slope, |p| {
             let w = entering(p);
-            through(cylinder.pressure, cylinder.temperature, p)
-                - w.density * w.velocity.abs() * face_area
+            through(p) - w.density * w.velocity.abs() * face_area
         });
         entering(pressure)
     } else {
-        let c = gas.sound_speed(inside.pressure, inside.density);
+        let y = inside.burned_fraction;
+        let c = (g * inside.pressure / inside.density).sqrt();
         let drawn = |pressure: f64| Primitive {
-            density: gas.density_behind_wave(inside, pressure),
-            velocity: outward * (leaving - gas.wave_velocity_jump(inside, pressure)),
+            density: gas.density_behind_wave(inside, g, pressure),
+            velocity: outward * (leaving - gas.wave_velocity_jump(inside, g, pressure)),
             pressure,
-            burned_fraction: inside.burned_fraction,
+            burned_fraction: y,
         };
         // The lowest face pressure the duct can offer: its sonic point, or its
         // own state if it is already supersonic.
@@ -127,21 +147,39 @@ pub(super) fn valve_end_near(
             let sonic = (2.0 * c + (g - 1.0) * leaving) / (g + 1.0);
             inside.pressure * (sonic / c).powf(2.0 * g / (g - 1.0))
         };
-        let tolerance =
-            1e-14 * through(wall, gas.temperature(inside.pressure, inside.density), 0.0);
+        let scale = gas.temperature(inside.pressure, inside.density, y);
+        let tolerance = 1e-14 * orifice * nozzle(gas, wall, scale, y, 0.0);
         // Where the orifice would pass more than the duct can bring even then,
         // the root finder stays at `least`: the duct chokes, not the valve.
         let pressure = find(least, wall, tolerance, last, slope, |p| {
             let w = drawn(p);
-            let static_temperature = gas.temperature(w.pressure, w.density);
-            let temperature = static_temperature + 0.5 * w.velocity * w.velocity / cp;
-            let stagnation = p * (temperature / static_temperature).powf(g / (g - 1.0));
+            let still = gas.temperature(w.pressure, w.density, y);
+            let temperature = gas.temperature_from_h(gas.total_enthalpy(&w), y, still);
+            let stagnation = p * gas.isentropic_pressure_ratio(still, temperature, y);
             w.density * w.velocity.abs() * face_area
-                - through(stagnation, temperature, cylinder.pressure)
+                - orifice * nozzle(gas, stagnation, temperature, y, cylinder.pressure)
         });
         drawn(pressure)
     };
     (physical_flux(gas, &face, face_area), face)
+}
+
+/// Mass flux of an isentropic nozzle from a stagnation state down to `back`
+/// pascals, choked below the sonic pressure [kg/(m^2 s)].
+pub(super) fn nozzle(gas: &Gas, pressure: f64, temperature: f64, y: f64, back: f64) -> f64 {
+    let r = gas.r(y);
+    let total = gas.enthalpy(temperature, y);
+    let ratio = (back / pressure).min(1.0);
+    if ratio > 0.0 {
+        let t = gas.isentropic_temperature(temperature, ratio, y);
+        let squared = (2.0 * (total - gas.enthalpy(t, y))).max(0.0);
+        if squared <= gas.gamma(t, y) * r * t {
+            return ratio * pressure / (r * t) * squared.sqrt();
+        }
+    }
+    let t = gas.sonic_temperature(temperature, y);
+    let throat = pressure * gas.isentropic_pressure_ratio(temperature, t, y);
+    throat / (r * t) * (gas.gamma(t, y) * r * t).sqrt()
 }
 
 /// The root between `low` and `high`: from the last one if it is still close,

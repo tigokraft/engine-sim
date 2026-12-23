@@ -1,8 +1,8 @@
 use super::*;
-use crate::physics::gas_duct::{Boundary, Wall};
+use crate::physics::gas_duct::{Boundary, Ideal, Wall};
 use crate::physics::gas_outlet::OutletResampler;
 
-const AIR: Gas = Gas {
+const AIR: Ideal = Ideal {
     gamma: 1.4,
     gas_constant: 287.0,
 };
@@ -365,7 +365,7 @@ fn junction_at_rest_stays_at_rest() {
 /// A four-into-one exhaust: four 0.45 m primaries, a 0.3 m collector and a 2 m
 /// tailpipe on a grid of `dx`. Returns it with its valves and cell count.
 fn manifold(dx: f64) -> (GasNetwork, Vec<usize>, usize) {
-    let gas = Gas {
+    let gas = Ideal {
         gamma: 1.35,
         gas_constant: 287.0,
     };
@@ -601,7 +601,7 @@ fn manifold_trace() -> Vec<f64> {
 /// A 0.5 L cylinder at 6 bar blowing down into a 0.45 m pipe on 90 cells: the
 /// cylinder, two pressures and the gas left in the pipe, every millisecond.
 fn blowdown_trace() -> Vec<f64> {
-    let gas = Gas {
+    let gas = Ideal {
         gamma: 1.35,
         gas_constant: 287.0,
     };

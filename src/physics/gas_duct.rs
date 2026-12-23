@@ -13,16 +13,20 @@
 //!
 //! solved by finite volumes on a uniform grid with the area given at the faces:
 //! MUSCL-Hancock with a monotonised-central limiter on the primitive variables
-//! and HLLC fluxes. `x` points from the left end to the right end, and every
+//! and HLLC fluxes. The gas is the cylinder's mixture (see [`Gas`]). `x` points from the left end to the right end, and every
 //! flux and velocity in this module is positive along `x`.
 
+mod gas;
 mod kernel;
 
 use std::fmt;
 
+pub use gas::Gas;
+#[cfg(test)]
+pub(super) use gas::Ideal;
 #[cfg(test)]
 use kernel::monotonised_central;
-use kernel::{Fluid, Quad, WallTerms};
+use kernel::{Factors, Quad, Side, WallTerms};
 
 /// Default fraction of the CFL limit a substep may use.
 pub(super) const DEFAULT_CFL: f64 = 0.8;
@@ -32,111 +36,6 @@ pub(super) const MAX_SUBSTEPS: usize = 10_000;
 pub(super) const MAX_REJECTIONS: usize = 40;
 /// Round-off allowed outside `0..=1` before a burnt fraction counts as broken.
 const FRACTION_SLACK: f64 = 1e-12;
-
-/// The equation of state: a perfect gas with constant properties.
-///
-/// Every thermodynamic relation the solver uses is a method here, so that
-/// variable properties have one place to arrive.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Gas {
-    /// Ratio of specific heats [-].
-    pub gamma: f64,
-    /// Specific gas constant [J/(kg K)].
-    pub gas_constant: f64,
-}
-
-impl Gas {
-    /// Internal energy per unit volume [J/m^3].
-    pub(super) fn internal_energy_density(&self, pressure: f64) -> f64 {
-        pressure / (self.gamma - 1.0)
-    }
-
-    /// Speed of sound [m/s].
-    pub fn sound_speed(&self, pressure: f64, density: f64) -> f64 {
-        (self.gamma * pressure / density).sqrt()
-    }
-
-    /// Temperature [K].
-    pub fn temperature(&self, pressure: f64, density: f64) -> f64 {
-        pressure / (density * self.gas_constant)
-    }
-
-    /// Density [kg/m^3].
-    pub fn density(&self, pressure: f64, temperature: f64) -> f64 {
-        pressure / (self.gas_constant * temperature)
-    }
-
-    /// Specific enthalpy plus kinetic energy, per unit volume [J/m^3].
-    pub(super) fn total_enthalpy_density(&self, w: &Primitive) -> f64 {
-        self.internal_energy_density(w.pressure)
-            + w.pressure
-            + 0.5 * w.density * w.velocity * w.velocity
-    }
-
-    /// Velocity change across one acoustic wave that takes `state` to
-    /// `pressure`: Toro's pressure function, a shock if the pressure rises and
-    /// an isentropic fan if it falls.
-    pub(super) fn wave_velocity_jump(&self, state: &Primitive, pressure: f64) -> f64 {
-        let g = self.gamma;
-        if pressure > state.pressure {
-            let a = 2.0 / ((g + 1.0) * state.density);
-            let b = (g - 1.0) / (g + 1.0) * state.pressure;
-            (pressure - state.pressure) * (a / (pressure + b)).sqrt()
-        } else {
-            let c = self.sound_speed(state.pressure, state.density);
-            2.0 * c / (g - 1.0) * ((pressure / state.pressure).powf((g - 1.0) / (2.0 * g)) - 1.0)
-        }
-    }
-
-    /// [`wave_velocity_jump`](Self::wave_velocity_jump) and its derivative in
-    /// `pressure`, with the state's sound speed `c` already known.
-    pub(super) fn wave_jump_and_slope(
-        &self,
-        state: &Primitive,
-        c: f64,
-        pressure: f64,
-    ) -> (f64, f64) {
-        let g = self.gamma;
-        if pressure > state.pressure {
-            let a = 2.0 / ((g + 1.0) * state.density);
-            let b = (g - 1.0) / (g + 1.0) * state.pressure;
-            let root = (a / (pressure + b)).sqrt();
-            let rise = pressure - state.pressure;
-            (rise * root, root * (1.0 - 0.5 * rise / (pressure + b)))
-        } else {
-            let z = (pressure / state.pressure).powf((g - 1.0) / (2.0 * g));
-            (2.0 * c / (g - 1.0) * (z - 1.0), c * z / (g * pressure))
-        }
-    }
-
-    /// Density behind the acoustic wave that takes `state` to `pressure`.
-    pub(super) fn density_behind_wave(&self, state: &Primitive, pressure: f64) -> f64 {
-        let ratio = pressure / state.pressure;
-        if ratio > 1.0 {
-            let m = (self.gamma - 1.0) / (self.gamma + 1.0);
-            state.density * (ratio + m) / (m * ratio + 1.0)
-        } else {
-            state.density * ratio.powf(1.0 / self.gamma)
-        }
-    }
-
-    /// Pressure on a wall that `state` approaches at `speed` (negative when
-    /// receding): the exact solution of the mirrored Riemann problem.
-    pub(super) fn wall_pressure(&self, state: &Primitive, speed: f64) -> f64 {
-        let g = self.gamma;
-        if speed > 0.0 {
-            let a = 2.0 / ((g + 1.0) * state.density);
-            let b = (g - 1.0) / (g + 1.0) * state.pressure;
-            let s2 = speed * speed;
-            let rise = (s2 + (s2 * s2 + 4.0 * a * s2 * (state.pressure + b)).sqrt()) / (2.0 * a);
-            state.pressure + rise
-        } else {
-            let c = self.sound_speed(state.pressure, state.density);
-            let base = (1.0 + 0.5 * (g - 1.0) * speed / c).max(0.0);
-            state.pressure * base.powf(2.0 * g / (g - 1.0))
-        }
-    }
-}
 
 /// Primitive state of the gas at a cell or an end.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -186,6 +85,25 @@ impl Flux {
             momentum,
             energy,
             burned,
+        }
+    }
+}
+
+/// A state and what a flux needs to know of its gas: `rho e / p` and `gamma`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct State {
+    pub w: Primitive,
+    pub energy: f64,
+    pub gamma: f64,
+}
+
+impl State {
+    fn side(&self) -> Side {
+        let w = &self.w;
+        Side {
+            w: [w.density, w.velocity, w.pressure, w.burned_fraction],
+            energy: self.energy,
+            gamma: self.gamma,
         }
     }
 }
@@ -304,8 +222,21 @@ pub struct GasDuct {
     left_face: Quad,
     right_face: Quad,
     flux: Quad,
+    /// Temperature of every cell, where the next solve for it starts, and the
+    /// same for the substep being tried.
+    temperature: Vec<f64>,
+    next_temperature: Vec<f64>,
+    /// Gas factors of `centre`, of `next`, and of the face states' energy.
+    centre_factors: Factors,
+    next_factors: Factors,
+    left_energy: Vec<f64>,
+    right_energy: Vec<f64>,
+    /// Scratch: specific internal energy and `cv` of the update.
+    internal: Vec<f64>,
+    cv: Vec<f64>,
     /// Scratch: limited slopes, and wave speed bounds at the inside faces.
     slope: Quad,
+    energy_slope: Vec<f64>,
     slow: Vec<f64>,
     fast: Vec<f64>,
     first_order: Vec<bool>,
@@ -326,22 +257,20 @@ pub struct GasDuct {
 impl GasDuct {
     /// Builds a duct of `length` metres whose `face_areas.len() - 1` equal
     /// cells have the given areas at their faces [m^2]. The gas starts at rest
-    /// at 101325 Pa and 300 K, and both ends start closed.
+    /// at 101325 Pa and 300 K, and both ends start closed. `gas` is usually a
+    /// [`GasMixture`](super::gas_mixture::GasMixture).
     ///
     /// # Panics
     ///
     /// If there are fewer than two cells or a length, area or gas property is
     /// not physical.
-    pub fn new(length: f64, face_areas: &[f64], gas: Gas) -> Self {
+    pub fn new(length: f64, face_areas: &[f64], gas: impl Into<Gas>) -> Self {
+        let gas = gas.into();
         assert!(face_areas.len() >= 3, "a duct needs at least two cells");
         assert!(length > 0.0, "duct length must be positive");
         assert!(
             face_areas.iter().all(|a| *a > 0.0),
             "duct areas must be positive"
-        );
-        assert!(
-            gas.gamma > 1.0 && gas.gas_constant > 0.0,
-            "gas properties must be physical"
         );
         let n = face_areas.len() - 1;
         let cell_area: Vec<f64> = face_areas.windows(2).map(|a| 0.5 * (a[0] + a[1])).collect();
@@ -371,7 +300,16 @@ impl GasDuct {
             left_face: Quad::new(n),
             right_face: Quad::new(n),
             flux: Quad::new(n + 1),
+            temperature: vec![0.0; n],
+            next_temperature: vec![0.0; n],
+            centre_factors: Factors::new(n + 2),
+            next_factors: Factors::new(n),
+            left_energy: vec![0.0; n],
+            right_energy: vec![0.0; n],
+            internal: vec![0.0; n],
+            cv: vec![0.0; n],
             slope: Quad::new(n),
+            energy_slope: vec![0.0; n],
             slow: vec![0.0; n - 1],
             fast: vec![0.0; n - 1],
             first_order: vec![false; n],
@@ -386,7 +324,7 @@ impl GasDuct {
             rejections: 0,
         };
         duct.fill(Primitive {
-            density: gas.density(101_325.0, 300.0),
+            density: gas.density(101_325.0, 300.0, 0.0),
             velocity: 0.0,
             pressure: 101_325.0,
             burned_fraction: 0.0,
@@ -419,23 +357,31 @@ impl GasDuct {
     pub fn set_cell(&mut self, i: usize, w: Primitive) {
         let area = self.cell_area[i];
         let mass = w.density * area;
+        let y = w.burned_fraction;
+        let temperature = self.gas.temperature(w.pressure, w.density, y);
         self.state.set(
             i,
             [
                 mass,
                 mass * w.velocity,
-                (self.gas.internal_energy_density(w.pressure)
-                    + 0.5 * w.density * w.velocity * w.velocity)
-                    * area,
-                mass * w.burned_fraction,
+                mass * (self.gas.internal_energy(temperature, y) + 0.5 * w.velocity * w.velocity),
+                mass * y,
             ],
         );
-        let held = kernel::primitive(
-            Fluid::of(&self.gas),
-            self.state.get(i),
-            self.inverse_area[i],
-        );
-        self.centre.set(i + 1, held);
+        // What the conserved state gives back, round-off and all.
+        let [mass, momentum, _, burned] = self.state.get(i);
+        let density = mass * self.inverse_area[i];
+        let held = Primitive {
+            density,
+            velocity: momentum / mass,
+            pressure: density * self.gas.r(burned / mass) * temperature,
+            burned_fraction: burned / mass,
+        };
+        self.centre.set_state(i + 1, held);
+        let (energy, gamma) = self.gas.factors(&held);
+        self.centre_factors.energy[i + 1] = energy;
+        self.centre_factors.gamma[i + 1] = gamma;
+        self.temperature[i] = temperature;
         self.fastest = None;
         if i == 0 {
             self.end_state[0] = w;
@@ -473,7 +419,8 @@ impl GasDuct {
         self.total(0)
     }
 
-    /// Internal plus kinetic energy in the duct [J].
+    /// Sensible internal plus kinetic energy in the duct [J]: zero enthalpy at
+    /// 298.15 K, so gas colder than that can make it negative.
     pub fn total_energy(&self) -> f64 {
         self.total(2)
     }
@@ -510,12 +457,17 @@ impl GasDuct {
 
     /// Longest substep the CFL limit allows in the present state [s].
     pub fn stable_dt(&self) -> f64 {
-        let mut speed = self
-            .fastest
-            .unwrap_or_else(|| kernel::fastest_wave(&self.gas, &self.centre, 1, self.cells()));
+        let mut speed = self.fastest.unwrap_or_else(|| {
+            kernel::fastest_wave(&self.centre, &self.centre_factors.gamma, 1, self.cells())
+        });
         for boundary in self.boundary {
-            if let Boundary::Open { temperature, .. } = boundary {
-                let reservoir = self.gas.gamma * self.gas.gas_constant * temperature;
+            if let Boundary::Open {
+                temperature,
+                burned_fraction: y,
+                ..
+            } = boundary
+            {
+                let reservoir = self.gas.gamma(temperature, y) * self.gas.r(y) * temperature;
                 speed = speed.max(reservoir.sqrt());
             }
         }
@@ -620,19 +572,24 @@ impl GasDuct {
             }
         }
         self.fallbacks += kernel::predict(
-            &self.gas,
             h / self.dx,
             &self.flare,
             &self.centre,
+            &self.centre_factors,
             &mut self.slope,
+            &mut self.energy_slope,
             &mut self.left_face,
             &mut self.right_face,
+            &mut self.left_energy,
+            &mut self.right_energy,
         );
         kernel::interior_fluxes(
-            &self.gas,
             &self.face_area,
             &self.left_face,
             &self.right_face,
+            &self.left_energy,
+            &self.right_energy,
+            &self.centre_factors,
             &mut self.slow,
             &mut self.fast,
             &mut self.flux,
@@ -659,6 +616,7 @@ impl GasDuct {
                 }
             }
         }
+        self.next_temperature.copy_from_slice(&self.temperature);
         let bad = kernel::update(
             &self.gas,
             h / self.dx,
@@ -670,6 +628,11 @@ impl GasDuct {
             &self.right_face,
             &mut self.candidate,
             &mut self.next,
+            &mut self.internal,
+            &mut self.next_temperature,
+            &mut self.cv,
+            &self.centre_factors,
+            &mut self.next_factors,
         );
         if bad == 0 {
             return Settle::Clean;
@@ -691,6 +654,9 @@ impl GasDuct {
         let centre = self.centre.get(i + 1);
         self.left_face.set(i, centre);
         self.right_face.set(i, centre);
+        let energy = self.centre_factors.energy[i + 1];
+        self.left_energy[i] = energy;
+        self.right_energy[i] = energy;
         self.fallbacks += 1;
     }
 
@@ -716,23 +682,37 @@ impl GasDuct {
             temperature,
         } = self.wall;
         if friction_factor > 0.0 || heat_transfer_coefficient > 0.0 {
-            let cv = self.gas.gas_constant / (self.gas.gamma - 1.0);
             let terms = WallTerms {
                 gas: self.gas,
                 friction: 0.5 * friction_factor.max(0.0) * h,
-                heat: 4.0 * heat_transfer_coefficient.max(0.0) * h / cv,
+                heat: 4.0 * heat_transfer_coefficient.max(0.0) * h,
                 wall_temperature: temperature,
                 inverse_area: &self.inverse_area,
                 inverse_diameter: &self.inverse_diameter,
             };
-            kernel::exchange_with_wall(&terms, &mut self.candidate, &mut self.next);
+            kernel::exchange_with_wall(
+                &terms,
+                &mut self.candidate,
+                &mut self.next,
+                &mut self.next_temperature,
+                &self.cv,
+                &mut self.next_factors,
+            );
         }
         std::mem::swap(&mut self.state, &mut self.candidate);
         let n = self.cells();
         for (centre, next) in self.centre.0.iter_mut().zip(&self.next.0) {
             centre[1..=n].copy_from_slice(next);
         }
-        self.fastest = Some(kernel::fastest_wave(&self.gas, &self.next, 0, n));
+        std::mem::swap(&mut self.temperature, &mut self.next_temperature);
+        self.centre_factors.energy[1..=n].copy_from_slice(&self.next_factors.energy);
+        self.centre_factors.gamma[1..=n].copy_from_slice(&self.next_factors.gamma);
+        self.fastest = Some(kernel::fastest_wave(
+            &self.next,
+            &self.next_factors.gamma,
+            0,
+            n,
+        ));
     }
 
     /// Hands an end over to whatever it is connected to.
@@ -745,25 +725,38 @@ impl GasDuct {
     }
 
     /// State of the cell at an end, as loaded for this substep.
-    pub(super) fn end_centre(&self, end: End) -> Primitive {
-        self.centre.state(self.end_cell(end) + 1)
+    pub(super) fn end_centre(&self, end: End) -> State {
+        let at = self.end_cell(end) + 1;
+        State {
+            w: self.centre.state(at),
+            energy: self.centre_factors.energy[at],
+            gamma: self.centre_factors.gamma[at],
+        }
     }
 
     /// Half-step state on an end face, seen from inside.
-    pub(super) fn end_inside(&self, end: End) -> Primitive {
-        match end {
-            End::Left => self.left_face.state(0),
-            End::Right => self.right_face.state(self.cells() - 1),
+    pub(super) fn end_inside(&self, end: End) -> State {
+        let i = self.end_cell(end);
+        let (w, energy) = match end {
+            End::Left => (self.left_face.state(i), self.left_energy[i]),
+            End::Right => (self.right_face.state(i), self.right_energy[i]),
+        };
+        State {
+            w,
+            energy,
+            gamma: self.centre_factors.gamma[i + 1],
         }
     }
 
     /// The state the limiter is to see beyond a coupled end.
-    pub(super) fn set_ghost(&mut self, end: End, ghost: Primitive) {
+    pub(super) fn set_ghost(&mut self, end: End, ghost: State) {
         let at = match end {
             End::Left => 0,
             End::Right => self.cells() + 1,
         };
-        self.centre.set_state(at, ghost);
+        self.centre.set_state(at, ghost.w);
+        self.centre_factors.energy[at] = ghost.energy;
+        self.centre_factors.gamma[at] = ghost.gamma;
     }
 
     /// Imposes the flux through a coupled end for the substep being tried.
@@ -786,13 +779,13 @@ impl GasDuct {
     /// limit itself [s].
     pub(super) fn end_wave_dt(&self, end: End) -> f64 {
         let w = self.trial_end_state[end as usize];
-        self.dx / (w.velocity.abs() + self.gas.sound_speed(w.pressure, w.density))
+        self.dx / (w.velocity.abs() + self.gas.sound_speed(&w))
     }
 
     /// The same for the last accepted face state, with the CFL margin.
     pub(super) fn end_stable_dt(&self, end: End) -> f64 {
         let w = self.end_state[end as usize];
-        self.cfl * self.dx / (w.velocity.abs() + self.gas.sound_speed(w.pressure, w.density))
+        self.cfl * self.dx / (w.velocity.abs() + self.gas.sound_speed(&w))
     }
 
     pub(super) fn face_area(&self, end: End) -> f64 {
@@ -807,17 +800,30 @@ impl GasDuct {
     }
 
     /// The cell beyond a free end, as far as the limiter is concerned.
-    fn ghost(&self, end: End) -> Primitive {
-        let w = self.end_centre(end);
+    fn ghost(&self, end: End) -> State {
+        let cell = self.end_centre(end);
         match self.boundary[end as usize] {
-            Boundary::Closed => Primitive {
-                velocity: -w.velocity,
-                ..w
-            },
-            Boundary::Open { .. } => mirrored_through_face(&self.end_state[end as usize], &w),
+            Boundary::Closed => {
+                let mut ghost = cell;
+                ghost.w.velocity = -ghost.w.velocity;
+                ghost
+            }
+            Boundary::Open { .. } => {
+                mirrored_state(&self.gas, &self.end_state[end as usize], &cell)
+            }
             // Nothing is known beyond an imposed flux: no slope.
-            Boundary::Flux(_) => w,
+            Boundary::Flux(_) => cell,
         }
+    }
+
+    /// The cell with index `i` and its gas factors.
+    fn cell_side(&self, i: usize) -> Side {
+        State {
+            w: self.centre.state(i + 1),
+            energy: self.centre_factors.energy[i + 1],
+            gamma: self.centre_factors.gamma[i + 1],
+        }
+        .side()
     }
 
     /// An inside face at first order; an end face that is not coupled is solved
@@ -830,9 +836,8 @@ impl GasDuct {
             }
         } else {
             let through = kernel::hllc(
-                Fluid::of(&self.gas),
-                self.centre.get(face),
-                self.centre.get(face + 1),
+                self.cell_side(face - 1),
+                self.cell_side(face),
                 self.face_area[face],
             );
             self.flux.set(face, through);
@@ -851,7 +856,7 @@ impl GasDuct {
                 burned_fraction,
             } => {
                 let reservoir = Primitive {
-                    density: self.gas.density(pressure, temperature),
+                    density: self.gas.density(pressure, temperature, burned_fraction),
                     velocity: 0.0,
                     pressure,
                     burned_fraction,
@@ -860,7 +865,7 @@ impl GasDuct {
                 let face = open_end(&self.gas, &inside, &reservoir, end.outward(), last);
                 (physical_flux(&self.gas, &face, area), face)
             }
-            Boundary::Flux(flux) => (flux, inside),
+            Boundary::Flux(flux) => (flux, inside.w),
         };
         let face = self.end_face_index(end);
         self.flux.set(face, flux.as_array());
@@ -869,19 +874,19 @@ impl GasDuct {
 }
 
 /// Flux through a closed end of `area` and the gas state on it.
-pub(super) fn closed_end(
-    gas: &Gas,
-    inside: &Primitive,
-    outward: f64,
-    area: f64,
-) -> (Flux, Primitive) {
-    let pressure = gas.wall_pressure(inside, outward * inside.velocity);
+pub(super) fn closed_end(gas: &Gas, inside: &State, outward: f64, area: f64) -> (Flux, Primitive) {
+    let &State {
+        w: ref inside,
+        gamma,
+        ..
+    } = inside;
+    let pressure = gas.wall_pressure(inside, gamma, outward * inside.velocity);
     let flux = Flux {
         momentum: pressure * area,
         ..Flux::default()
     };
     let face = Primitive {
-        density: gas.density_behind_wave(inside, pressure),
+        density: gas.density_behind_wave(inside, gamma, pressure),
         velocity: 0.0,
         pressure,
         burned_fraction: inside.burned_fraction,
@@ -899,13 +904,13 @@ pub(super) fn closed_end(
 /// inside does not stop cold gas being drawn in.
 pub(super) fn open_end(
     gas: &Gas,
-    inside: &Primitive,
+    inside: &State,
     reservoir: &Primitive,
     outward: f64,
     guess: f64,
 ) -> Primitive {
-    let g = gas.gamma;
-    let c = gas.sound_speed(inside.pressure, inside.density);
+    let (inside, g) = (&inside.w, inside.gamma);
+    let c = (g * inside.pressure / inside.density).sqrt();
     // Velocity out of the duct.
     let leaving = outward * inside.velocity;
     let state = |density, speed: f64, pressure, burned_fraction| Primitive {
@@ -915,14 +920,14 @@ pub(super) fn open_end(
         burned_fraction,
     };
 
-    if deaf(gas, inside, reservoir.pressure, leaving) {
+    if deaf(inside, g, reservoir.pressure, leaving) {
         return *inside;
     }
 
-    let out = leaving - gas.wave_velocity_jump(inside, reservoir.pressure);
+    let out = leaving - gas.wave_velocity_jump(inside, g, reservoir.pressure);
     if out > 0.0 {
-        let density = gas.density_behind_wave(inside, reservoir.pressure);
-        if out <= gas.sound_speed(reservoir.pressure, density) {
+        let density = gas.density_behind_wave(inside, g, reservoir.pressure);
+        if out <= (g * reservoir.pressure / density).sqrt() {
             return state(density, out, reservoir.pressure, inside.burned_fraction);
         }
         if reservoir.pressure < inside.pressure {
@@ -938,17 +943,30 @@ pub(super) fn open_end(
     // Inflow at speed `w`, expanded isentropically from rest: Newton's method
     // on the velocity the two sides must share, held inside a bracket. The
     // mismatch increases with `w` and is negative at rest.
-    let c0 = gas.sound_speed(reservoir.pressure, reservoir.density);
-    let choked = c0 * (2.0 / (g + 1.0)).sqrt();
+    let y = reservoir.burned_fraction;
+    let r = gas.r(y);
+    let rest = gas.temperature(reservoir.pressure, reservoir.density, y);
+    let (_, cp, total) = gas.properties(rest, y);
+    // The speed of sound the gas would reach at the throat. Finding it takes a
+    // solve, so it is found only if the inflow gets near the constant
+    // `gamma` figure.
+    let held = cp / (cp - r);
+    let mut choked = (held * r * rest * 2.0 / (held + 1.0)).sqrt();
+    let mut exact = false;
     let (mut low, mut high, mut bounded) = (0.0, choked, false);
     let mut w = guess.clamp(0.0, choked);
-    let (mut p, mut square) = (reservoir.pressure, c0 * c0);
+    let (mut p, mut t) = (reservoir.pressure, rest);
     for _ in 0..60 {
-        square = c0 * c0 - 0.5 * (g - 1.0) * w * w;
-        p = reservoir.pressure * (square / (c0 * c0)).powf(g / (g - 1.0));
-        let (jump, slope) = gas.wave_jump_and_slope(inside, c, p);
+        if !exact && w > 0.9 * choked {
+            let throat = gas.sonic_temperature(rest, y);
+            choked = (gas.gamma(throat, y) * r * throat).sqrt();
+            (exact, w) = (true, w.min(choked));
+        }
+        t = gas.temperature_from_h(total - 0.5 * w * w, y, t);
+        p = reservoir.pressure * gas.isentropic_pressure_ratio(rest, t, y);
+        let (jump, slope) = gas.wave_jump_and_slope(inside, g, c, p);
         let mismatch = leaving - jump + w;
-        if mismatch.abs() <= 1e-12 * c0 || (w >= choked && mismatch <= 0.0) {
+        if mismatch.abs() <= 1e-12 * c || (w >= choked && mismatch <= 0.0) {
             break;
         }
         if mismatch > 0.0 {
@@ -956,31 +974,32 @@ pub(super) fn open_end(
         } else {
             low = w;
         }
-        // The pressure falls as `dp/dw = -gamma p w / c^2`.
-        let next = w - mismatch / (1.0 + slope * g * p * w / square);
+        // Along the isentrope the pressure falls as `dp/dw = -rho w`.
+        let next = w - mismatch / (1.0 + slope * p * w / (r * t));
         w = if next > low && next < high {
             next
         } else if next >= high && !bounded {
+            // Short of the exact figure, the next pass will correct it.
             choked
         } else {
             0.5 * (low + high)
         };
     }
-    state(g * p / square, -w, p, reservoir.burned_fraction)
+    state(p / (r * t), -w, p, y)
 }
 
 /// Whether gas at `inside` would leave through an end facing a still reservoir
 /// at `pressure`, without solving for how fast.
-pub(super) fn leaves(gas: &Gas, inside: &Primitive, pressure: f64, outward: f64) -> bool {
+pub(super) fn leaves(gas: &Gas, inside: &State, pressure: f64, outward: f64) -> bool {
+    let (inside, g) = (&inside.w, inside.gamma);
     let leaving = outward * inside.velocity;
-    deaf(gas, inside, pressure, leaving) || leaving > gas.wave_velocity_jump(inside, pressure)
+    deaf(inside, g, pressure, leaving) || leaving > gas.wave_velocity_jump(inside, g, pressure)
 }
 
 /// Supersonic outflow hears nothing from outside, unless the reservoir is high
 /// enough to drive a shock back up the duct.
-fn deaf(gas: &Gas, inside: &Primitive, pressure: f64, leaving: f64) -> bool {
-    let g = gas.gamma;
-    let c = gas.sound_speed(inside.pressure, inside.density);
+fn deaf(inside: &Primitive, g: f64, pressure: f64, leaving: f64) -> bool {
+    let c = (g * inside.pressure / inside.density).sqrt();
     let strength = || (g + 1.0) / (2.0 * g) * pressure / inside.pressure + (g - 1.0) / (2.0 * g);
     leaving >= c && (pressure <= inside.pressure || leaving >= c * strength().sqrt())
 }
@@ -996,21 +1015,30 @@ pub(super) fn mirrored_through_face(face: &Primitive, cell: &Primitive) -> Primi
     }
 }
 
+/// [`mirrored_through_face`] with the gas factors the limiter also wants.
+pub(super) fn mirrored_state(gas: &Gas, face: &Primitive, cell: &State) -> State {
+    let (energy, gamma) = gas.factors(face);
+    State {
+        w: mirrored_through_face(face, &cell.w),
+        energy: 2.0 * energy - cell.energy,
+        gamma,
+    }
+}
+
 /// Flux of one state through a face of `area`.
 pub(super) fn physical_flux(gas: &Gas, w: &Primitive, area: f64) -> Flux {
     let mass = w.density * w.velocity * area;
     Flux {
         mass,
         momentum: (w.density * w.velocity * w.velocity + w.pressure) * area,
-        energy: w.velocity * gas.total_enthalpy_density(w) * area,
+        energy: mass * gas.total_enthalpy(w),
         burned: mass * w.burned_fraction,
     }
 }
 
 /// The kernel's Riemann solver, for the one face between two ducts.
-pub(super) fn hllc(gas: &Gas, l: &Primitive, r: &Primitive, area: f64) -> Flux {
-    let states = |w: &Primitive| [w.density, w.velocity, w.pressure, w.burned_fraction];
-    Flux::from_array(kernel::hllc(Fluid::of(gas), states(l), states(r), area))
+pub(super) fn hllc(l: &State, r: &State, area: f64) -> Flux {
+    Flux::from_array(kernel::hllc(l.side(), r.side(), area))
 }
 
 #[cfg(test)]
