@@ -377,12 +377,25 @@ fn spark_cut_puts_fuel_into_the_exhaust() {
     let mut source = SnapshotSource::new(&block);
     let dt = 1.0 / 240.0;
 
-    // Ignition live: the charge burns, so nothing reaches the pipe.
+    let config = SynthConfig::from_block(&block, 48_000.0);
+    let latch = block.master.latch;
+    let wiebe = block
+        .model
+        .combustion
+        .spark()
+        .expect("the V8 has spark plugs")
+        .diluted(latch.dilution);
+
+    // Ignition live: only what the Wiebe never burns reaches the pipe,
+    // `exp(-a)` of the latched fuel, with `a` = 5 lowered by residual gas.
+    // The 2 % covers the ring's sampling of the charge at EVO.
+    let remainder = (-wiebe.efficiency_parameter).exp() * latch.fuel_mass;
     let burning = source.sample(&block, 4_000.0, dt, EngineControls::wide_open());
+    let left = burning.unburnt_fuel_mass as f64;
     assert!(
-        burning.unburnt_fuel_mass < 1e-9,
-        "a burnt charge should carry no fuel: {} kg",
-        burning.unburnt_fuel_mass
+        left <= 1.02 * remainder && left < 0.1 * config.backfire_fuel_threshold,
+        "a burnt charge should carry only the Wiebe remainder: {left:e} kg \
+         against {remainder:e}"
     );
 
     // Ignition cut: the whole metered charge goes out unburnt, but compressed
@@ -402,13 +415,14 @@ fn spark_cut_puts_fuel_into_the_exhaust() {
         "an unfired cylinder must carry positive blowdown delta"
     );
     assert!(
-        cut.unburnt_fuel_mass > 0.0,
-        "a spark cut must leave fuel in the exhaust"
+        cut.unburnt_fuel_mass as f64 >= 0.98 * latch.fuel_mass,
+        "a spark cut must send the full charge into the exhaust: {:e} kg of {:e}",
+        cut.unburnt_fuel_mass,
+        latch.fuel_mass
     );
 
     // And it must clear the threshold that arms a backfire, or the whole
     // layer is unreachable in practice.
-    let config = SynthConfig::from_block(&block, 48_000.0);
     assert!(
         (cut.unburnt_fuel_mass as f64) > config.backfire_fuel_threshold,
         "cut charge ({:.1} mg) does not arm backfires (threshold {:.1} mg)",
