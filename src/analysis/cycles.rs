@@ -25,6 +25,9 @@ const AGREEMENT: f64 = 0.03;
 /// How far one cycle's length may differ from the last [-].
 const CYCLE_SEARCH: f64 = 0.07;
 
+/// Cycles the template being matched averages over.
+const TEMPLATE_MEMORY: usize = 8;
+
 /// Mean correlation between successive cycles below which they have not really
 /// been found.
 pub const CYCLES_FOUND: f64 = 0.5;
@@ -133,7 +136,7 @@ pub fn estimate_rpm(
 pub struct Cycles {
     /// Where each cycle starts [s]; one more than there are cycles.
     pub starts: Vec<f64>,
-    /// Mean correlation of each cycle with the one before, `-1..=1`.
+    /// Mean correlation of each cycle with the ones just before it, `-1..=1`.
     pub correlation: f64,
 }
 
@@ -197,8 +200,9 @@ fn variation(values: &[f64]) -> f64 {
 /// Follows the engine from cycle to cycle, starting from a speed of `rpm`.
 ///
 /// Each cycle's length is the lag, within [`CYCLE_SEARCH`] of the nominal one,
-/// at which the signal best matches the cycle just found, to a fraction of a
-/// sample.
+/// at which the signal best matches the mean of the last [`TEMPLATE_MEMORY`]
+/// cycles, to a fraction of a sample. Matching the last cycle alone would let
+/// each error in alignment carry into all that follow.
 pub fn track_cycles(mono: &[f32], sample_rate: f64, rpm: f64) -> Cycles {
     let (x, rate) = reduce(mono, sample_rate);
     let nominal = rate * 120.0 / rpm.max(1.0);
@@ -214,14 +218,16 @@ pub fn track_cycles(mono: &[f32], sample_rate: f64, rpm: f64) -> Cycles {
     let mut start = 0.0f64;
     let mut starts = vec![0.0];
     let mut correlations = Vec::new();
+    let mut template = vec![0.0f64; length];
     while length > 8 && (start as usize) + longest + length + 3 < x.len() {
-        let template: Vec<f64> = (0..length).map(|n| at(start + n as f64)).collect();
+        let weight = 1.0 / starts.len().min(TEMPLATE_MEMORY) as f64;
+        for (n, t) in template.iter_mut().enumerate() {
+            *t += weight * (at(start + n as f64) - *t);
+        }
         let energy: f64 = template.iter().map(|v| v * v).sum();
         let first = start as usize;
         let correlate = |lag: usize| {
             let other = &x[first + lag..first + lag + length];
-            // The template starts between samples; the fraction is added back
-            // to the lag below.
             let dot: f64 = template.iter().zip(other).map(|(a, b)| a * b).sum();
             let norm: f64 = other.iter().map(|v| v * v).sum();
             dot / (energy * norm).sqrt().max(1e-30)
@@ -233,6 +239,8 @@ pub fn track_cycles(mono: &[f32], sample_rate: f64, rpm: f64) -> Cycles {
         let lag =
             (shortest - 1 + best) as f64 + vertex(scores[best - 1], scores[best], scores[best + 1]);
         correlations.push(scores[best]);
+        // The template starts at `start`, between samples, and `lag` is
+        // counted from the sample below it.
         start = first as f64 + lag;
         starts.push(start / rate);
     }
@@ -488,5 +496,24 @@ mod tests {
         // Noise alone repeats not at all, whatever cycle it is cut into.
         let alone: Vec<f32> = (0..576_000).map(|_| noise.next_bipolar()).collect();
         assert!(share(&alone) < 0.02, "{}", share(&alone));
+    }
+
+    #[test]
+    fn a_long_noisy_stretch_stays_in_step() {
+        // Noise of three times the pulses' energy: a quarter of it repeats. An
+        // alignment that wandered over 260 cycles would read far less.
+        let clean = pulses(&times(300, 0.15, 0.0), &[0.5], 40.0, FS);
+        let power: f64 = clean.iter().map(|&s| f64::from(s).powi(2)).sum();
+        let half_width = (9.0 * power / clean.len() as f64).sqrt() as f32;
+        let mut noise = Noise::new(41);
+        let noisy: Vec<f32> = clean
+            .iter()
+            .map(|&s| s + half_width * noise.next_bipolar())
+            .collect();
+        let cycles = track_cycles(&noisy, FS, 800.0);
+        let share = periodic_shares(&noisy, FS, &cycles, &[(0.0, FS / 2.0)])[0]
+            .share
+            .expect("a share");
+        assert!((share - 0.25).abs() < 0.04, "{share}");
     }
 }
