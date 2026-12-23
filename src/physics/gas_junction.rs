@@ -1,0 +1,495 @@
+//! Ducts connected to each other and stepped together.
+//!
+//! Like [`gas_duct`](super::gas_duct), **not yet wired into the engine**.
+//!
+//! A [`GasNetwork`] owns its ducts and advances them in lockstep: every duct
+//! takes the same substep, and whatever joins two ends is solved afresh inside
+//! it from the half-step face states of both sides. All gas in a network has
+//! the same properties.
+//!
+//! # Two-duct joints
+//!
+//! Ducts of equal end area share one HLLC face, and each limits its slope
+//! against the other's end cell, so the joint is the same arithmetic as the
+//! inside of one long duct.
+//!
+//! An area step is a node with no volume. Its stagnation state is whatever
+//! makes the mass arriving equal the mass leaving, with each duct seeing it as
+//! an open end sees its reservoir: gas arriving at the node takes on the node's
+//! static pressure and loses its velocity head, gas leaving expands from rest
+//! without loss. So a contraction is nearly lossless and an expansion dumps the
+//! jet, and mass, total enthalpy and burnt gas cross exactly. Momentum is not
+//! balanced: the step's wall takes the difference.
+
+use super::gas_duct::{
+    hllc, mirrored_through_face, open_end, physical_flux, DuctError, End, Flux, Gas, GasDuct,
+    Primitive, Settle, MAX_REJECTIONS, MAX_SUBSTEPS,
+};
+
+/// One end of one duct, named by the duct's index in its network.
+pub type Port = (usize, End);
+
+/// One duct end at a node, and what the node last solved for it.
+#[derive(Debug, Clone, Copy)]
+struct Leg {
+    port: Port,
+    area: f64,
+    outward: f64,
+    inside: Primitive,
+    face: Primitive,
+    /// Positive along the leg's own duct.
+    flux: Flux,
+}
+
+impl Leg {
+    fn solve(&mut self, gas: &Gas, reservoir: &Primitive) {
+        self.face = open_end(gas, &self.inside, reservoir, self.outward);
+        self.flux = physical_flux(gas, &self.face, self.area);
+    }
+
+    /// Mass flow from the duct into the node [kg/s].
+    fn arriving(&self) -> f64 {
+        self.outward * self.flux.mass
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Joint {
+    legs: [Leg; 2],
+    equal_areas: bool,
+}
+
+/// Ducts, what connects them, and the lockstep that advances them all.
+#[derive(Debug, Clone)]
+pub struct GasNetwork {
+    gas: Gas,
+    ducts: Vec<GasDuct>,
+    joints: Vec<Joint>,
+    /// Flux integrated through each duct's ends over the running step.
+    crossed: Vec<[Flux; 2]>,
+    rejections: u64,
+}
+
+impl GasNetwork {
+    pub fn new(gas: Gas) -> Self {
+        Self {
+            gas,
+            ducts: Vec::new(),
+            joints: Vec::new(),
+            crossed: Vec::new(),
+            rejections: 0,
+        }
+    }
+
+    /// Takes a duct into the network and returns its index.
+    ///
+    /// # Panics
+    ///
+    /// If the duct holds a different gas.
+    pub fn add_duct(&mut self, duct: GasDuct) -> usize {
+        assert_eq!(duct.gas(), self.gas, "one gas per network");
+        self.ducts.push(duct);
+        self.crossed.push([Flux::default(); 2]);
+        self.ducts.len() - 1
+    }
+
+    /// A duct, for its state.
+    pub fn duct(&self, id: usize) -> &GasDuct {
+        &self.ducts[id]
+    }
+
+    /// A duct, to set its cells, wall and unconnected ends. Stepping it on its
+    /// own panics once it is connected.
+    pub fn duct_mut(&mut self, id: usize) -> &mut GasDuct {
+        &mut self.ducts[id]
+    }
+
+    /// Connects two duct ends.
+    ///
+    /// # Panics
+    ///
+    /// If either end is already connected, or both are the same end.
+    pub fn join(&mut self, a: Port, b: Port) {
+        let legs = [self.claim(a), self.claim(b)];
+        let equal_areas = (legs[0].area - legs[1].area).abs() <= 1e-12 * legs[0].area;
+        self.joints.push(Joint { legs, equal_areas });
+    }
+
+    fn claim(&mut self, port: Port) -> Leg {
+        let (id, end) = port;
+        let duct = &mut self.ducts[id];
+        assert!(!duct.is_coupled(end), "duct end is already connected");
+        duct.couple(end);
+        Leg {
+            port,
+            area: duct.face_area(end),
+            outward: end.outward(),
+            inside: Primitive::default(),
+            face: Primitive::default(),
+            flux: Flux::default(),
+        }
+    }
+
+    /// Flux through a duct's end, averaged over the last [`step`](Self::step)
+    /// or [`advance`](Self::advance), positive along that duct.
+    pub fn end_flux(&self, port: Port) -> Flux {
+        self.ducts[port.0].end_flux(port.1)
+    }
+
+    /// Gas mass in the network [kg].
+    pub fn total_mass(&self) -> f64 {
+        self.ducts.iter().map(GasDuct::total_mass).sum()
+    }
+
+    /// Internal plus kinetic energy in the network [J].
+    pub fn total_energy(&self) -> f64 {
+        self.ducts.iter().map(GasDuct::total_energy).sum()
+    }
+
+    /// Burnt-gas mass in the network [kg].
+    pub fn total_burned_mass(&self) -> f64 {
+        self.ducts.iter().map(GasDuct::total_burned_mass).sum()
+    }
+
+    /// Substeps thrown away and retried at half length, since construction.
+    pub fn rejected_substeps(&self) -> u64 {
+        self.rejections
+    }
+
+    /// Longest substep every member allows in the present state [s].
+    pub fn stable_dt(&self) -> f64 {
+        let mut dt = f64::INFINITY;
+        for duct in &self.ducts {
+            dt = dt.min(duct.stable_dt());
+        }
+        for joint in self.joints.iter().filter(|j| !j.equal_areas) {
+            for leg in &joint.legs {
+                dt = dt.min(self.ducts[leg.port.0].end_stable_dt(leg.port.1));
+            }
+        }
+        dt
+    }
+
+    /// Takes one lockstep substep of at most `limit` seconds and returns its
+    /// length, for a caller that changes a boundary between substeps.
+    pub fn advance(&mut self, limit: f64) -> Result<f64, DuctError> {
+        let mut h = limit.min(self.stable_dt());
+        for _ in 0..=MAX_REJECTIONS {
+            if self.try_substep(h) {
+                for duct in &mut self.ducts {
+                    for end in [End::Left, End::Right] {
+                        duct.set_end_flux(end, duct.substep_flux(end));
+                    }
+                }
+                return Ok(h);
+            }
+            self.rejections += 1;
+            h *= 0.5;
+        }
+        Err(DuctError::Positivity)
+    }
+
+    /// Advances the network by `dt` seconds and returns the substeps used, at
+    /// most 10000.
+    pub fn step(&mut self, dt: f64) -> Result<usize, DuctError> {
+        self.crossed.fill([Flux::default(); 2]);
+        let mut remaining = dt;
+        let mut used = 0;
+        let mut result = Ok(());
+        while remaining > 0.0 {
+            let needed = (remaining / self.stable_dt()).ceil().max(1.0);
+            if needed > (MAX_SUBSTEPS - used) as f64 {
+                result = Err(DuctError::TooManySubsteps);
+                break;
+            }
+            let h = remaining / needed;
+            let taken = match self.advance(h) {
+                Ok(taken) => taken,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            };
+            for (sum, duct) in self.crossed.iter_mut().zip(&self.ducts) {
+                for (sum, end) in sum.iter_mut().zip([End::Left, End::Right]) {
+                    accumulate(sum, duct.substep_flux(end), taken);
+                }
+            }
+            used += 1;
+            remaining = if needed <= 1.0 && taken == h {
+                0.0
+            } else {
+                remaining - taken
+            };
+        }
+        if dt > 0.0 {
+            for (sum, duct) in self.crossed.iter().zip(&mut self.ducts) {
+                for (sum, end) in sum.iter().zip([End::Left, End::Right]) {
+                    let mut mean = Flux::default();
+                    accumulate(&mut mean, *sum, 1.0 / dt);
+                    duct.set_end_flux(end, mean);
+                }
+            }
+        }
+        result.map(|()| used)
+    }
+
+    fn try_substep(&mut self, h: f64) -> bool {
+        for duct in &mut self.ducts {
+            duct.load_centres();
+        }
+        self.set_ghosts();
+        for duct in &mut self.ducts {
+            duct.reconstruct(h);
+        }
+        loop {
+            if !self.couple_ends(h) {
+                return false;
+            }
+            let mut dropped = false;
+            for duct in &mut self.ducts {
+                match duct.settle(h) {
+                    Settle::Clean => {}
+                    Settle::Dropped => dropped = true,
+                    Settle::Stuck => return false,
+                }
+            }
+            if !dropped {
+                break;
+            }
+            self.spread_fallbacks();
+        }
+        for duct in &mut self.ducts {
+            duct.commit(h);
+        }
+        true
+    }
+
+    /// First order on one side of a coupling means first order on all of it,
+    /// since the fault may lie in what the other side sent.
+    fn spread_fallbacks(&mut self) {
+        for joint in &self.joints {
+            let ducts = &mut self.ducts;
+            if joint
+                .legs
+                .iter()
+                .any(|l| ducts[l.port.0].end_dropped(l.port.1))
+            {
+                for leg in &joint.legs {
+                    ducts[leg.port.0].drop_end(leg.port.1);
+                }
+            }
+        }
+    }
+
+    /// Tells every coupled end what its limiter is to see beyond it.
+    fn set_ghosts(&mut self) {
+        for joint in &self.joints {
+            for (leg, other) in [(0, 1), (1, 0)] {
+                let (id, end) = joint.legs[leg].port;
+                let (other_id, other_end) = joint.legs[other].port;
+                let ghost = if joint.equal_areas {
+                    let here = self.ducts[id].end_centre(end);
+                    let mut there = self.ducts[other_id].end_centre(other_end);
+                    if end == other_end {
+                        there.velocity = -there.velocity;
+                    }
+                    let (dx, other_dx) = (self.ducts[id].dx(), self.ducts[other_id].dx());
+                    if (dx - other_dx).abs() <= 1e-9 * dx {
+                        there
+                    } else {
+                        // The neighbour's centre is not one cell away.
+                        let reach = 2.0 * dx / (dx + other_dx);
+                        Primitive {
+                            burned_fraction: there.burned_fraction,
+                            ..Primitive::zip(&here, &there, |a, b| a + reach * (b - a))
+                        }
+                    }
+                } else {
+                    let duct = &self.ducts[id];
+                    mirrored_through_face(&duct.end_state(end), &duct.end_centre(end))
+                };
+                self.ducts[id].set_ghost(end, ghost);
+            }
+        }
+    }
+
+    /// Solves everything that joins duct ends, from the half-step face states.
+    /// False if a face has waves too fast for a substep of `h`.
+    fn couple_ends(&mut self, h: f64) -> bool {
+        let gas = self.gas;
+        for joint in &mut self.joints {
+            for leg in &mut joint.legs {
+                leg.inside = self.ducts[leg.port.0].end_inside(leg.port.1);
+            }
+            if joint.equal_areas {
+                shared_face(&gas, &mut joint.legs);
+            } else {
+                solve_node(&gas, &mut joint.legs);
+            }
+            for leg in &joint.legs {
+                let duct = &mut self.ducts[leg.port.0];
+                duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
+                if !joint.equal_areas && h > duct.end_wave_dt(leg.port.1) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn accumulate(sum: &mut Flux, flux: Flux, weight: f64) {
+    sum.mass += flux.mass * weight;
+    sum.momentum += flux.momentum * weight;
+    sum.energy += flux.energy * weight;
+    sum.burned += flux.burned * weight;
+}
+
+/// One HLLC face between two ends of equal area.
+fn shared_face(gas: &Gas, legs: &mut [Leg; 2]) {
+    let [a, b] = legs;
+    let same_side = a.port.1 == b.port.1;
+    let mut far = b.inside;
+    if same_side {
+        far.velocity = -far.velocity;
+    }
+    let flux = match a.port.1 {
+        End::Right => hllc(gas, &a.inside, &far, a.area),
+        End::Left => hllc(gas, &far, &a.inside, a.area),
+    };
+    a.flux = flux;
+    b.flux = flux;
+    if same_side {
+        b.flux.mass = -flux.mass;
+        b.flux.energy = -flux.energy;
+        b.flux.burned = -flux.burned;
+    }
+    a.face = a.inside;
+    b.face = b.inside;
+}
+
+/// Finds the stagnation state of a node without volume, leaving each leg's face
+/// and flux solved against it.
+fn solve_node(gas: &Gas, legs: &mut [Leg]) {
+    let cp = gas.gamma * gas.gas_constant / (gas.gamma - 1.0);
+    let (mut low, mut high) = (f64::INFINITY, 0.0f64);
+    let mut temperature = 0.0;
+    let mut scale = 0.0;
+    for leg in legs.iter() {
+        let p = gas.wall_pressure(&leg.inside, leg.outward * leg.inside.velocity);
+        low = low.min(p);
+        high = high.max(p);
+        temperature += gas.temperature(leg.inside.pressure, leg.inside.density);
+        scale += leg.area
+            * leg.inside.density
+            * gas.sound_speed(leg.inside.pressure, leg.inside.density);
+    }
+    temperature /= legs.len() as f64;
+
+    // The stagnation temperature and burnt fraction of what arrives.
+    let mut mix = (temperature, 0.0);
+    let mut balance = |legs: &mut [Leg], pressure: f64| {
+        let mut reservoir = Primitive {
+            density: gas.density(pressure, temperature),
+            velocity: 0.0,
+            pressure,
+            burned_fraction: 0.0,
+        };
+        let (mut mass, mut energy, mut burned) = (0.0, 0.0, 0.0);
+        for leg in legs.iter_mut() {
+            leg.solve(gas, &reservoir);
+            if leg.arriving() > 0.0 {
+                mass += leg.arriving();
+                energy += leg.outward * leg.flux.energy;
+                burned += leg.outward * leg.flux.burned;
+            }
+        }
+        if mass > 0.0 {
+            mix = (energy / mass / cp, burned / mass);
+        }
+        reservoir.density = gas.density(pressure, mix.0);
+        reservoir.burned_fraction = mix.1;
+        let mut net = 0.0;
+        for leg in legs.iter_mut() {
+            if leg.arriving() <= 0.0 {
+                leg.solve(gas, &reservoir);
+            }
+            net += leg.arriving();
+        }
+        net
+    };
+
+    let pressure = bracketed_root(low, high, 1e-14 * scale, |p| balance(legs, p));
+    balance(legs, pressure);
+
+    // Close the last round-off of the root, so that what leaves is exactly what
+    // arrived.
+    let arrived: f64 = legs.iter().map(Leg::arriving).filter(|m| *m > 0.0).sum();
+    let left: f64 = -legs
+        .iter()
+        .map(Leg::arriving)
+        .filter(|m| *m <= 0.0)
+        .sum::<f64>();
+    let factor = if left > 0.0 { arrived / left } else { 0.0 };
+    for leg in legs.iter_mut() {
+        if leg.arriving() <= 0.0 {
+            leg.flux.mass *= factor;
+            leg.flux.energy = leg.flux.mass * cp * mix.0;
+            leg.flux.burned = leg.flux.mass * mix.1;
+        }
+    }
+}
+
+/// Root of a function that is positive at `low` and falls through zero, by
+/// regula falsi with the Illinois correction. `high` is doubled until it lies
+/// beyond the root.
+pub(super) fn bracketed_root(
+    mut low: f64,
+    mut high: f64,
+    tolerance: f64,
+    mut f: impl FnMut(f64) -> f64,
+) -> f64 {
+    let mut at_low = f(low);
+    if at_low <= tolerance {
+        return low;
+    }
+    let mut at_high = f(high);
+    for _ in 0..60 {
+        if at_high <= tolerance {
+            break;
+        }
+        (low, at_low) = (high, at_high);
+        high *= 2.0;
+        at_high = f(high);
+    }
+    let mut side = 0;
+    let mut root = high;
+    for _ in 0..100 {
+        if at_high.abs() <= tolerance || high - low <= 1e-15 * high {
+            break;
+        }
+        root = (low * at_high - high * at_low) / (at_high - at_low);
+        let value = f(root);
+        if value.abs() <= tolerance {
+            break;
+        }
+        if value > 0.0 {
+            (low, at_low) = (root, value);
+            if side < 0 {
+                at_high *= 0.5;
+            }
+            side = -1;
+        } else {
+            (high, at_high) = (root, value);
+            if side > 0 {
+                at_low *= 0.5;
+            }
+            side = 1;
+        }
+    }
+    root
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,6 +8,7 @@
 //!   manifolds that turn one cylinder into a whole engine.
 //! - [`gas_duct`] — one-dimensional compressible flow in a variable-area duct;
 //!   not yet wired into the engine.
+//! - [`gas_junction`] — ducts connected to each other and stepped together.
 //! - [`thermal`] — the lumped masses that give the block and every pipe section
 //!   a temperature of their own, so the engine can be cold.
 //! - [`vehicle`] — the gearbox, road load, and clutch that give the flywheel
@@ -18,6 +19,7 @@ pub mod control;
 pub mod cylinder;
 pub mod engine_block;
 pub mod gas_duct;
+pub mod gas_junction;
 pub mod intake;
 pub mod plumbing;
 pub mod rotor;

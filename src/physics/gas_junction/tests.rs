@@ -1,0 +1,268 @@
+use super::*;
+
+const AIR: Gas = Gas {
+    gamma: 1.4,
+    gas_constant: 287.0,
+};
+const P0: f64 = 101_325.0;
+const PIPE: f64 = 0.001;
+
+fn still(pressure: f64, temperature: f64) -> Primitive {
+    Primitive {
+        density: AIR.density(pressure, temperature),
+        velocity: 0.0,
+        pressure,
+        burned_fraction: 0.0,
+    }
+}
+
+fn duct(length: f64, cells: usize, area: f64) -> GasDuct {
+    GasDuct::new(length, &vec![area; cells + 1], AIR)
+}
+
+fn assert_close(actual: f64, expected: f64, relative: f64, what: &str) {
+    let error = (actual - expected).abs() / expected.abs();
+    assert!(
+        error <= relative,
+        "{what}: {actual} against {expected}, relative error {error:e}"
+    );
+}
+
+/// Sets a violent, uneven start in duct `id`.
+fn churn(network: &mut GasNetwork, id: usize, seed: f64) {
+    let n = network.duct(id).cells();
+    for i in 0..n {
+        let x = seed + i as f64 / n as f64;
+        let mut w = still(
+            P0 * (1.5 + (7.0 * x).sin()),
+            500.0 + 300.0 * (3.0 * x).cos(),
+        );
+        w.velocity = 60.0 * (5.0 * x).sin();
+        w.burned_fraction = 0.5 + 0.5 * (11.0 * x).sin();
+        network.duct_mut(id).set_cell(i, w);
+    }
+}
+
+fn totals(network: &GasNetwork) -> [f64; 3] {
+    [
+        network.total_mass(),
+        network.total_energy(),
+        network.total_burned_mass(),
+    ]
+}
+
+fn assert_conserves(network: &mut GasNetwork, steps: usize) {
+    let start = totals(network);
+    for _ in 0..steps {
+        network.step(2e-5).unwrap();
+    }
+    for (now, then) in totals(network).iter().zip(start) {
+        assert_close(*now, then, 1e-12, "network total");
+    }
+}
+
+#[test]
+fn equal_area_joints_are_the_inside_of_one_long_duct() {
+    let n = 100;
+    let mut whole = duct(1.0, n, PIPE);
+    // The second half is built backwards, so that its right end meets the
+    // first half's right end.
+    for flipped in [false, true] {
+        let mut network = GasNetwork::new(AIR);
+        let a = network.add_duct(duct(0.5, n / 2, PIPE));
+        let b = network.add_duct(duct(0.5, n / 2, PIPE));
+        network.join(
+            (a, End::Right),
+            (b, if flipped { End::Right } else { End::Left }),
+        );
+        for i in 0..n {
+            let x = i as f64 / n as f64;
+            let mut w = still(if x < 0.3 { 3.0 * P0 } else { P0 }, 600.0);
+            w.velocity = 40.0 * (9.0 * x).sin();
+            whole.set_cell(i, w);
+            if i < n / 2 {
+                network.duct_mut(a).set_cell(i, w);
+            } else if flipped {
+                w.velocity = -w.velocity;
+                network.duct_mut(b).set_cell(n - 1 - i, w);
+            } else {
+                network.duct_mut(b).set_cell(i - n / 2, w);
+            }
+        }
+        for _ in 0..200 {
+            network.step(1e-5).unwrap();
+            whole.step(1e-5).unwrap();
+        }
+        for i in 0..n {
+            let part = if i < n / 2 {
+                network.duct(a).cell(i)
+            } else if flipped {
+                network.duct(b).cell(n - 1 - i)
+            } else {
+                network.duct(b).cell(i - n / 2)
+            };
+            assert_close(part.pressure, whole.cell(i).pressure, 1e-12, "pressure");
+        }
+        whole = duct(1.0, n, PIPE);
+    }
+}
+
+/// What a burst of `frequency` meets at the far end of an incident pipe.
+struct Junction {
+    /// Areas of the pipes leading on from it [m^2].
+    onward: &'static [f64],
+    /// Volume of the node [m^3]; `None` joins two ducts directly.
+    volume: Option<f64>,
+}
+
+/// Magnitude of the pressure reflection coefficient, for a right-running burst
+/// in a pipe of area `PIPE` on a grid of `dx`, the onward pipes on `onward_dx`.
+///
+/// The reflected wave is what differs from the same run in an endless pipe. It
+/// is compared with the incident wave the same distance further on, so that the
+/// scheme's own damping cancels.
+fn reflection(junction: &Junction, frequency: f64, dx: f64, onward_dx: f64) -> f64 {
+    let ambient = still(P0, 300.0);
+    let c = AIR.sound_speed(P0, ambient.density);
+    let wavelength = c / frequency;
+    let k = std::f64::consts::TAU / wavelength;
+    let cycles = 6.0;
+    let (gap, back) = (0.5 * wavelength, 0.25 * wavelength);
+    let incident = ((cycles + 2.0) * wavelength / dx).round() as usize;
+    let length = incident as f64 * dx;
+    // The burst ends `gap` short of the joint.
+    let head = length - gap;
+    let burst = |x: f64| {
+        let along = (head - x) / (cycles * wavelength);
+        if !(0.0..=1.0).contains(&along) {
+            return 0.0;
+        }
+        (std::f64::consts::PI * along).sin().powi(2) * (k * (x - head)).sin()
+    };
+    let set_burst = |duct: &mut GasDuct| {
+        for i in 0..duct.cells() {
+            let p = 10.0 * burst((i as f64 + 0.5) * duct.dx());
+            duct.set_cell(
+                i,
+                Primitive {
+                    density: ambient.density + p / (c * c),
+                    velocity: p / (ambient.density * c),
+                    pressure: P0 + p,
+                    burned_fraction: 0.0,
+                },
+            );
+        }
+    };
+
+    let mut case = GasNetwork::new(AIR);
+    let first = case.add_duct(duct(length, incident, PIPE));
+    set_burst(case.duct_mut(first));
+    let onward_cells = (length / onward_dx).round() as usize;
+    let mut legs = vec![(first, End::Right)];
+    for &area in junction.onward {
+        let id = case.add_duct(duct(onward_cells as f64 * onward_dx, onward_cells, area));
+        legs.push((id, End::Left));
+    }
+    match junction.volume {
+        None => case.join(legs[0], legs[1]),
+        Some(_) => unreachable!(),
+    }
+
+    let mut endless = duct(2.0 * length, 2 * incident, PIPE);
+    set_burst(&mut endless);
+
+    let before = ((length - back) / dx) as usize;
+    // The cell as far past the joint as `before` is short of it.
+    let beyond = 2 * incident - 1 - before;
+    let time = (gap + cycles * wavelength + 2.0 * back + 0.5 * wavelength) / c;
+    let steps = (time / (0.6 * dx.min(onward_dx) / c)).ceil() as usize;
+    let dt = time / steps as f64;
+    let omega = std::f64::consts::TAU * frequency;
+    let (mut reflected, mut passing) = ([0.0, 0.0], [0.0, 0.0]);
+    for step in 1..=steps {
+        case.step(dt).unwrap();
+        endless.step(dt).unwrap();
+        let (sin, cos) = (omega * step as f64 * dt).sin_cos();
+        let echo = case.duct(first).cell(before).pressure - endless.cell(before).pressure;
+        let wave = endless.cell(beyond).pressure - P0;
+        reflected = [reflected[0] + echo * cos, reflected[1] + echo * sin];
+        passing = [passing[0] + wave * cos, passing[1] + wave * sin];
+    }
+    reflected[0].hypot(reflected[1]) / passing[0].hypot(passing[1])
+}
+
+#[test]
+fn equal_area_joint_is_silent_at_4_khz_on_a_10_mm_grid() {
+    let joint = Junction {
+        onward: &[PIPE],
+        volume: None,
+    };
+    let same = reflection(&joint, 4000.0, 0.01, 0.01);
+    let finer = reflection(&joint, 4000.0, 0.01, 0.008);
+    println!("equal joint at 4 kHz: {same:.2e} on one grid, {finer:.2e} into 8 mm cells");
+    assert!(same < 0.01, "{same}");
+}
+
+/// Low-frequency reflection of a pipe of area `PIPE` into `onward`.
+fn area_reflection(onward: &[f64]) -> f64 {
+    let sum: f64 = onward.iter().sum();
+    ((PIPE - sum) / (PIPE + sum)).abs()
+}
+
+#[test]
+fn area_step_reflects_by_the_area_ratio() {
+    const WIDER: &[f64] = &[0.003];
+    const NARROWER: &[f64] = &[0.0004];
+    for onward in [WIDER, NARROWER] {
+        let joint = Junction {
+            onward,
+            volume: None,
+        };
+        let ideal = area_reflection(onward);
+        for frequency in [250.0, 1000.0, 2000.0, 4000.0] {
+            let measured = reflection(&joint, frequency, 0.01, 0.01);
+            println!(
+                "area {} -> {} at {frequency} Hz: reflects {measured:.4}, ideal {ideal:.4}",
+                PIPE, onward[0]
+            );
+            if frequency == 250.0 {
+                assert_close(measured, ideal, 0.02, "reflection");
+            }
+        }
+    }
+}
+
+#[test]
+fn closed_network_of_joined_ducts_conserves_everything() {
+    let mut network = GasNetwork::new(AIR);
+    let a = network.add_duct(duct(0.4, 40, PIPE));
+    let b = network.add_duct(duct(0.3, 37, PIPE));
+    let c = network.add_duct(duct(0.5, 30, 3.0 * PIPE));
+    network.join((a, End::Right), (b, End::Right));
+    network.join((b, End::Left), (c, End::Left));
+    // And back round: a ring, area step and all.
+    network.join((c, End::Right), (a, End::Left));
+    for (id, seed) in [(a, 0.0), (b, 0.4), (c, 0.7)] {
+        churn(&mut network, id, seed);
+    }
+    assert_conserves(&mut network, 500);
+}
+
+#[test]
+fn joined_ducts_at_rest_stay_at_rest() {
+    let mut network = GasNetwork::new(AIR);
+    let a = network.add_duct(duct(0.4, 40, PIPE));
+    let b = network.add_duct(duct(0.4, 20, 4.0 * PIPE));
+    network.join((a, End::Right), (b, End::Left));
+    network.duct_mut(a).fill(still(P0, 900.0));
+    for _ in 0..500 {
+        network.step(2e-5).unwrap();
+    }
+    for id in [a, b] {
+        for i in 0..network.duct(id).cells() {
+            let w = network.duct(id).cell(i);
+            assert!(w.velocity.abs() < 1e-9, "{}", w.velocity);
+            assert_close(w.pressure, P0, 1e-11, "pressure");
+        }
+    }
+}

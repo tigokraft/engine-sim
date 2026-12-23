@@ -19,11 +19,11 @@
 use std::fmt;
 
 /// Default fraction of the CFL limit a substep may use.
-const DEFAULT_CFL: f64 = 0.8;
+pub(super) const DEFAULT_CFL: f64 = 0.8;
 /// Substeps one [`GasDuct::step`] may spend before giving up.
-const MAX_SUBSTEPS: usize = 10_000;
+pub(super) const MAX_SUBSTEPS: usize = 10_000;
 /// Halvings of the substep one [`GasDuct::step`] may spend before giving up.
-const MAX_REJECTIONS: usize = 40;
+pub(super) const MAX_REJECTIONS: usize = 40;
 /// Round-off allowed outside `0..=1` before a burnt fraction counts as broken.
 const FRACTION_SLACK: f64 = 1e-12;
 
@@ -41,7 +41,7 @@ pub struct Gas {
 
 impl Gas {
     /// Internal energy per unit volume [J/m^3].
-    fn internal_energy_density(&self, pressure: f64) -> f64 {
+    pub(super) fn internal_energy_density(&self, pressure: f64) -> f64 {
         pressure / (self.gamma - 1.0)
     }
 
@@ -66,7 +66,7 @@ impl Gas {
     }
 
     /// Specific enthalpy plus kinetic energy, per unit volume [J/m^3].
-    fn total_enthalpy_density(&self, w: &Primitive) -> f64 {
+    pub(super) fn total_enthalpy_density(&self, w: &Primitive) -> f64 {
         self.internal_energy_density(w.pressure)
             + w.pressure
             + 0.5 * w.density * w.velocity * w.velocity
@@ -75,7 +75,7 @@ impl Gas {
     /// Velocity change across one acoustic wave that takes `state` to
     /// `pressure`: Toro's pressure function, a shock if the pressure rises and
     /// an isentropic fan if it falls.
-    fn wave_velocity_jump(&self, state: &Primitive, pressure: f64) -> f64 {
+    pub(super) fn wave_velocity_jump(&self, state: &Primitive, pressure: f64) -> f64 {
         let g = self.gamma;
         if pressure > state.pressure {
             let a = 2.0 / ((g + 1.0) * state.density);
@@ -88,7 +88,7 @@ impl Gas {
     }
 
     /// Density behind the acoustic wave that takes `state` to `pressure`.
-    fn density_behind_wave(&self, state: &Primitive, pressure: f64) -> f64 {
+    pub(super) fn density_behind_wave(&self, state: &Primitive, pressure: f64) -> f64 {
         let ratio = pressure / state.pressure;
         if ratio > 1.0 {
             let m = (self.gamma - 1.0) / (self.gamma + 1.0);
@@ -100,7 +100,7 @@ impl Gas {
 
     /// Pressure on a wall that `state` approaches at `speed` (negative when
     /// receding): the exact solution of the mirrored Riemann problem.
-    fn wall_pressure(&self, state: &Primitive, speed: f64) -> f64 {
+    pub(super) fn wall_pressure(&self, state: &Primitive, speed: f64) -> f64 {
         let g = self.gamma;
         if speed > 0.0 {
             let a = 2.0 / ((g + 1.0) * state.density);
@@ -130,7 +130,7 @@ pub struct Primitive {
 }
 
 impl Primitive {
-    fn zip(a: &Self, b: &Self, f: impl Fn(f64, f64) -> f64) -> Self {
+    pub(super) fn zip(a: &Self, b: &Self, f: impl Fn(f64, f64) -> f64) -> Self {
         Self {
             density: f(a.density, b.density),
             velocity: f(a.velocity, b.velocity),
@@ -139,7 +139,7 @@ impl Primitive {
         }
     }
 
-    fn is_physical(&self) -> bool {
+    pub(super) fn is_physical(&self) -> bool {
         self.density > 0.0 && self.pressure > 0.0 && self.velocity.is_finite()
     }
 }
@@ -174,7 +174,7 @@ pub enum End {
 
 impl End {
     /// Sign of the outward normal along the duct axis.
-    fn outward(self) -> f64 {
+    pub(super) fn outward(self) -> f64 {
         match self {
             End::Left => -1.0,
             End::Right => 1.0,
@@ -241,6 +241,16 @@ impl fmt::Display for DuctError {
 
 impl std::error::Error for DuctError {}
 
+/// What became of an attempted update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settle {
+    Clean,
+    /// Some cells went to first order: coupled fluxes must be recomputed.
+    Dropped,
+    /// A first-order cell is still unphysical: the substep must be shortened.
+    Stuck,
+}
+
 /// One duct and all the scratch memory its solver needs.
 #[derive(Debug, Clone)]
 pub struct GasDuct {
@@ -264,6 +274,9 @@ pub struct GasDuct {
     trial_end_state: [Primitive; 2],
     end_flux: [Flux; 2],
     wall: Wall,
+    /// Ends whose flux is supplied by a network, and what lies beyond them.
+    coupled: [bool; 2],
+    coupled_ghost: [Primitive; 2],
     fallbacks: u64,
     rejections: u64,
 }
@@ -308,6 +321,8 @@ impl GasDuct {
             trial_end_state: [Primitive::default(); 2],
             end_flux: [Flux::default(); 2],
             wall: Wall::default(),
+            coupled: [false; 2],
+            coupled_ghost: [Primitive::default(); 2],
             fallbacks: 0,
             rejections: 0,
         };
@@ -449,6 +464,10 @@ impl GasDuct {
         let mut rejected = 0;
         let mut shrink = 1.0;
         let mut result = Ok(());
+        assert!(
+            self.coupled == [false; 2],
+            "a connected duct is stepped by its network"
+        );
         while remaining > 0.0 {
             let needed = (remaining / (self.stable_dt() * shrink)).ceil().max(1.0);
             if needed > (MAX_SUBSTEPS - used) as f64 {
@@ -502,52 +521,161 @@ impl GasDuct {
     /// One MUSCL-Hancock step of length `h`, committed only if every cell comes
     /// out physical.
     fn try_substep(&mut self, h: f64) -> bool {
-        let n = self.cells();
-        for i in 0..n {
+        self.load_centres();
+        self.reconstruct(h);
+        loop {
+            match self.settle(h) {
+                Settle::Clean => break,
+                Settle::Dropped => {}
+                Settle::Stuck => return false,
+            }
+        }
+        self.commit(h);
+        true
+    }
+
+    // A substep in stages, so that a network can put its coupled fluxes in
+    // between them: load_centres, set_ghost, reconstruct, set_coupled_flux,
+    // settle (both repeated while anything drops to first order), commit.
+
+    pub(super) fn load_centres(&mut self) {
+        for i in 0..self.cells() {
             self.centre[i] = self.cell(i);
             self.first_order[i] = false;
         }
-        for i in 0..n {
+    }
+
+    /// Half-step face states, and the fluxes through every face that is not
+    /// coupled to something outside the duct.
+    pub(super) fn reconstruct(&mut self, h: f64) {
+        for i in 0..self.cells() {
             self.predict(i, h);
         }
-        for face in 0..=n {
+        for face in 0..=self.cells() {
             self.flux[face] = self.face_flux(face);
         }
-        // A cell that comes out unphysical has both its faces recomputed at
-        // first order. The fluxes stay shared between neighbours, so this is as
-        // conservative as the scheme it replaces; it can unsettle a neighbour,
-        // hence the loop.
-        loop {
-            let mut dropped = false;
-            for i in 0..n {
-                self.candidate[i] = self.updated_cell(i, h);
-                if self.is_physical(i) {
-                    continue;
-                }
-                if self.first_order[i] {
-                    return false;
-                }
-                self.first_order[i] = true;
-                self.left_face[i] = self.centre[i];
-                self.right_face[i] = self.centre[i];
-                self.fallbacks += 1;
-                dropped = true;
-            }
-            if !dropped {
-                break;
-            }
-            for i in 0..n {
-                if self.first_order[i] {
-                    // The neighbours' sides of these two faces drop too.
-                    self.flux[i] = self.first_order_face_flux(i);
-                    self.flux[i + 1] = self.first_order_face_flux(i + 1);
-                }
+    }
+
+    /// Tries the update. A cell that comes out unphysical has both its faces
+    /// recomputed at first order. The fluxes stay shared between neighbours, so
+    /// this is as conservative as the scheme it replaces; it can unsettle a
+    /// neighbour, hence the repeat.
+    pub(super) fn settle(&mut self, h: f64) -> Settle {
+        let n = self.cells();
+        for i in 0..n {
+            if self.first_order[i] {
+                // The neighbours' sides of these two faces drop too.
+                self.flux[i] = self.first_order_face_flux(i);
+                self.flux[i + 1] = self.first_order_face_flux(i + 1);
             }
         }
+        let mut outcome = Settle::Clean;
+        for i in 0..n {
+            self.candidate[i] = self.updated_cell(i, h);
+            if self.is_physical(i) {
+                continue;
+            }
+            if self.first_order[i] {
+                return Settle::Stuck;
+            }
+            self.drop_to_first_order(i);
+            outcome = Settle::Dropped;
+        }
+        outcome
+    }
+
+    fn drop_to_first_order(&mut self, i: usize) {
+        self.first_order[i] = true;
+        self.left_face[i] = self.centre[i];
+        self.right_face[i] = self.centre[i];
+        self.fallbacks += 1;
+    }
+
+    /// Whether the cell at an end has gone to first order in this substep.
+    pub(super) fn end_dropped(&self, end: End) -> bool {
+        self.first_order[self.end_cell(end)]
+    }
+
+    /// Takes the cell at an end to first order along with whatever it is
+    /// coupled to.
+    pub(super) fn drop_end(&mut self, end: End) {
+        if !self.end_dropped(end) {
+            self.drop_to_first_order(self.end_cell(end));
+        }
+    }
+
+    /// Accepts the update last tried by [`settle`](Self::settle).
+    pub(super) fn commit(&mut self, h: f64) {
         self.end_state = self.trial_end_state;
         self.state.copy_from_slice(&self.candidate);
         self.exchange_with_wall(h);
-        true
+    }
+
+    /// Hands an end over to whatever it is connected to.
+    pub(super) fn couple(&mut self, end: End) {
+        self.coupled[end as usize] = true;
+    }
+
+    pub(super) fn is_coupled(&self, end: End) -> bool {
+        self.coupled[end as usize]
+    }
+
+    /// State of the cell at an end, as loaded for this substep.
+    pub(super) fn end_centre(&self, end: End) -> Primitive {
+        self.centre[self.end_cell(end)]
+    }
+
+    /// Half-step state on an end face, seen from inside.
+    pub(super) fn end_inside(&self, end: End) -> Primitive {
+        match end {
+            End::Left => self.left_face[0],
+            End::Right => self.right_face[self.cells() - 1],
+        }
+    }
+
+    /// The state the limiter is to see beyond a coupled end.
+    pub(super) fn set_ghost(&mut self, end: End, ghost: Primitive) {
+        self.coupled_ghost[end as usize] = ghost;
+    }
+
+    /// Imposes the flux through a coupled end for the substep being tried.
+    pub(super) fn set_coupled_flux(&mut self, end: End, flux: Flux, state: Primitive) {
+        let face = self.end_face_index(end);
+        self.flux[face] = flux;
+        self.trial_end_state[end as usize] = state;
+    }
+
+    /// Flux through an end face in the substep last tried.
+    pub(super) fn substep_flux(&self, end: End) -> Flux {
+        self.flux[self.end_face_index(end)]
+    }
+
+    pub(super) fn set_end_flux(&mut self, end: End, flux: Flux) {
+        self.end_flux[end as usize] = flux;
+    }
+
+    /// Longest substep the waves on an end face allow in a cell, at the CFL
+    /// limit itself [s].
+    pub(super) fn end_wave_dt(&self, end: End) -> f64 {
+        let w = self.trial_end_state[end as usize];
+        self.dx / (w.velocity.abs() + self.gas.sound_speed(w.pressure, w.density))
+    }
+
+    /// The same for the last accepted face state, with the CFL margin.
+    pub(super) fn end_stable_dt(&self, end: End) -> f64 {
+        let w = self.end_state[end as usize];
+        self.cfl * self.dx / (w.velocity.abs() + self.gas.sound_speed(w.pressure, w.density))
+    }
+
+    pub(super) fn face_area(&self, end: End) -> f64 {
+        self.face_area[self.end_face_index(end)]
+    }
+
+    fn end_face_index(&self, end: End) -> usize {
+        match end {
+            End::Left => 0,
+            End::Right => self.cells(),
+        }
     }
 
     /// Friction and heat transfer over `h`, each solved exactly with the other
@@ -606,6 +734,9 @@ impl GasDuct {
     /// The cell beyond an end, as far as the limiter is concerned.
     fn ghost(&self, end: End) -> Primitive {
         let w = self.centre[self.end_cell(end)];
+        if self.coupled[end as usize] {
+            return self.coupled_ghost[end as usize];
+        }
         match self.boundary[end as usize] {
             Boundary::Closed => Primitive {
                 velocity: -w.velocity,
@@ -667,6 +798,9 @@ impl GasDuct {
     fn face_flux(&mut self, face: usize) -> Flux {
         if face == 0 || face == self.cells() {
             let end = if face == 0 { End::Left } else { End::Right };
+            if self.coupled[end as usize] {
+                return self.flux[face];
+            }
             let (flux, state) = self.boundary_face(end);
             self.trial_end_state[end as usize] = state;
             flux
@@ -755,7 +889,12 @@ fn primitive(gas: &Gas, u: &[f64; 4], area: f64) -> Primitive {
 /// Pressure and velocity are joined to the inside state across one acoustic
 /// wave, so the entropy on the far side is free to be the reservoir's: hot gas
 /// inside does not stop cold gas being drawn in.
-fn open_end(gas: &Gas, inside: &Primitive, reservoir: &Primitive, outward: f64) -> Primitive {
+pub(super) fn open_end(
+    gas: &Gas,
+    inside: &Primitive,
+    reservoir: &Primitive,
+    outward: f64,
+) -> Primitive {
     let g = gas.gamma;
     let c = gas.sound_speed(inside.pressure, inside.density);
     // Velocity out of the duct.
@@ -836,7 +975,7 @@ fn open_end(gas: &Gas, inside: &Primitive, reservoir: &Primitive, outward: f64) 
 /// is half a cell out, so mirroring the cell through it gives a second-order
 /// slope right up to the end. The burnt fraction takes the face value itself:
 /// mirrored, it could carry the reconstruction outside `0..=1`.
-fn mirrored_through_face(face: &Primitive, cell: &Primitive) -> Primitive {
+pub(super) fn mirrored_through_face(face: &Primitive, cell: &Primitive) -> Primitive {
     Primitive {
         burned_fraction: face.burned_fraction,
         ..Primitive::zip(face, cell, |face, a| 2.0 * face - a)
@@ -857,7 +996,7 @@ fn monotonised_central(down: f64, up: f64) -> f64 {
 }
 
 /// Flux of one state through a face of `area`.
-fn physical_flux(gas: &Gas, w: &Primitive, area: f64) -> Flux {
+pub(super) fn physical_flux(gas: &Gas, w: &Primitive, area: f64) -> Flux {
     let mass = w.density * w.velocity * area;
     Flux {
         mass,
@@ -868,7 +1007,7 @@ fn physical_flux(gas: &Gas, w: &Primitive, area: f64) -> Flux {
 }
 
 /// HLLC approximate Riemann solver with Einfeldt's wave speed bounds.
-fn hllc(gas: &Gas, l: &Primitive, r: &Primitive, area: f64) -> Flux {
+pub(super) fn hllc(gas: &Gas, l: &Primitive, r: &Primitive, area: f64) -> Flux {
     let cl = gas.sound_speed(l.pressure, l.density);
     let cr = gas.sound_speed(r.pressure, r.density);
     let (wl, wr) = (l.density.sqrt(), r.density.sqrt());
