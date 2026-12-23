@@ -1109,17 +1109,22 @@ impl EngineControlUnit {
         wrap_cycle(deg(360.0 - advance))
     }
 
-    /// Updates closed-loop knock retard from cycle knock status.
+    /// Updates closed-loop knock retard from the engine cycles that knocked.
     ///
-    /// When autoignition is detected (knock integral >= 1.0), timing is
-    /// stepped back immediately by `knock_step` degrees (fast retard to suppress knock).
-    /// Once the engine is operating cleanly without knock, timing slowly advances
-    /// back towards the base map at `knock_decay` degrees per second.
-    pub fn update_knock_retard(&mut self, knocked: bool, dt: f64) {
-        if knocked {
-            self.knock_retard = (self.knock_retard + self.knock_step).min(self.max_knock_retard);
-        } else if self.knock_retard > 0.0 && dt > 0.0 {
+    /// Timing steps back by `knock_step` degrees for each cycle that
+    /// autoignited (knock integral >= 1.0), and creeps back towards the base
+    /// map at `knock_decay` degrees per second the whole time. `knocked_cycles`
+    /// is how many such cycles there were in `dt`; a `bool` does for a caller
+    /// that looks once a cycle. Counting cycles and not calls, and recovering
+    /// by the second, keeps the loop independent of how often it is called.
+    pub fn update_knock_retard(&mut self, knocked_cycles: impl Into<u32>, dt: f64) {
+        if dt > 0.0 {
             self.knock_retard = (self.knock_retard - self.knock_decay * dt).max(0.0);
+        }
+        let cycles: u32 = knocked_cycles.into();
+        if cycles > 0 {
+            let stepped = self.knock_retard + f64::from(cycles) * self.knock_step;
+            self.knock_retard = stepped.min(self.max_knock_retard);
         }
     }
 

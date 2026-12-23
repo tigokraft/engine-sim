@@ -36,8 +36,8 @@ use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveD
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 use crate::physics::thermal::{EngineThermal, OilViscosity};
 use crate::physics::thermodynamics::{
-    flow_function, CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan,
-    StepReport, ThermoState, STOICH_AFR,
+    crossed, flow_function, CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver,
+    StepPlan, StepReport, ThermoState, STOICH_AFR,
 };
 
 /// One cell per crank degree over the full four-stroke cycle.
@@ -1413,6 +1413,8 @@ pub struct EngineBlock {
     /// Running total, so that what the manifolds were fed can be checked against
     /// what the cylinders let out.
     pub exhaust_mass_fed: f64,
+    /// Whether the master's present cycle has already been counted as knocking.
+    knock_counted: bool,
 }
 
 impl EngineBlock {
@@ -1502,6 +1504,7 @@ impl EngineBlock {
             ecu,
             forced_induction: Vec::new(),
             exhaust_mass_fed: 0.0,
+            knock_counted: false,
         }
     }
 
@@ -1786,10 +1789,9 @@ impl EngineBlock {
             bank.plenum.gamma = self.model.gas.gamma_burned;
             bank.plenum.gas_constant = self.model.gas.r_burned;
         }
-        let step = self.step_coupled(rpm, frame_dt);
+        let (step, knocked_cycles) = self.step_coupled(rpm, frame_dt);
         self.update_thermal(step.plan.dt, rpm);
-        let knocked = step.knocked || self.master.knock_integral >= 1.0;
-        self.ecu.update_knock_retard(knocked, step.plan.dt);
+        self.ecu.update_knock_retard(knocked_cycles, step.plan.dt);
         self.assemble_output(rpm, step)
     }
 
@@ -1799,7 +1801,11 @@ impl EngineBlock {
     /// the master against the ports as they stand, then advances the plenums and
     /// pipes over exactly the angle it covered, so neither side is ever more
     /// than one interval behind the other.
-    fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> StepReport {
+    ///
+    /// Also returns how many of the master's cycles knocked in the frame. A
+    /// cycle runs from one intake valve close to the next, which is where the
+    /// solver latches it, and counts once however many frames it spans.
+    fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> (StepReport, u32) {
         let omega = rpm * 2.0 * PI / 60.0;
         let plan = self.solver.budget.plan(frame_dt, omega);
         let per_piece = ((MANIFOLD_INTERVAL / plan.dtheta).round() as usize).max(1);
@@ -1814,6 +1820,7 @@ impl EngineBlock {
             self.solver.budget.base_dtheta = plan.dtheta * (1.0 + 1e-9);
         }
         let mut remaining = plan.substeps;
+        let mut knocked_cycles = 0;
 
         let mut report = StepReport {
             plan: StepPlan {
@@ -1837,6 +1844,7 @@ impl EngineBlock {
                 master,
                 ring,
                 environment,
+                knock_counted,
                 ..
             } = self;
             // A stopped crank has no substeps to share out, but its plenums
@@ -1870,6 +1878,14 @@ impl EngineBlock {
                         heat_release: flows.heat_release,
                         wall_loss: flows.wall_loss,
                     };
+                    let travelled = (theta - previous_theta).rem_euclid(CYCLE_ANGLE);
+                    if crossed(previous_theta, travelled, model.valves.intake.close_angle()) {
+                        *knock_counted = false;
+                    }
+                    if st.is_knocking() && !*knock_counted {
+                        *knock_counted = true;
+                        knocked_cycles += 1;
+                    }
                     ring.record_span(previous_theta, theta, sample);
                     ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
                 },
@@ -1889,7 +1905,7 @@ impl EngineBlock {
             }
         }
         self.solver.budget.base_dtheta = base_dtheta;
-        report
+        (report, knocked_cycles)
     }
 
     /// Mean port flows of one cylinder over the angle the crank just covered.

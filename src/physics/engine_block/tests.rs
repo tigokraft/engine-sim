@@ -1932,3 +1932,29 @@ fn a_pinned_idle_has_a_steady_manifold_pressure() {
         }
     }
 }
+
+#[test]
+fn knock_retard_counts_engine_cycles_and_not_calls() {
+    // A step too small to move the spark, and no recovery, turns the retard
+    // into a counter. At 4000 rpm this engine knocks on every cycle, and 0.6 s
+    // is twenty of them, whether a frame is a fraction of a cycle or, at 30 Hz,
+    // longer than one.
+    for hz in [30.0, 240.0, 1_920.0] {
+        let mut block = crate::bench::EnginePreset::big_single().block(Environment::default());
+        block.ecu.knock_step = 0.001;
+        block.ecu.knock_decay = 0.0;
+        block.ecu.max_knock_retard = 1_000.0;
+        for _ in 0..(0.6 * hz) as usize {
+            block.update(1.0 / hz, 4_000.0);
+        }
+        let before = block.ecu.knock_retard;
+        for _ in 0..(0.6 * hz) as usize {
+            block.update(1.0 / hz, 4_000.0);
+        }
+        let counted = (block.ecu.knock_retard - before) / block.ecu.knock_step;
+        assert!(
+            (counted - 20.0).abs() < 1.5,
+            "{counted:.0} knocking cycles counted in twenty at {hz} Hz"
+        );
+    }
+}
