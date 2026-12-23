@@ -140,3 +140,117 @@ fn a_shut_valve_is_exactly_a_closed_end() {
     }
     assert_eq!(network.valve_flow(valve), ValveFlow::default());
 }
+
+/// A cylinder of fixed volume blowing down through an opening valve.
+struct Blowdown {
+    /// Height and time of the first pressure peak at 0.42 m [Pa, s].
+    peak: (f64, f64),
+    /// Cylinder pressure at the end [Pa].
+    left: f64,
+}
+
+fn blowdown(cells: usize) -> Blowdown {
+    const VOLUME: f64 = 0.5e-3;
+    const PROBE: f64 = 0.42;
+    let cv = GAS.gas_constant / (GAS.gamma - 1.0);
+    let mut network = GasNetwork::new(GAS);
+    let pipe = network.add_duct(GasDuct::new(0.45, &vec![PIPE; cells + 1], GAS));
+    network.duct_mut(pipe).fill(still(P0, 700.0));
+    network.duct_mut(pipe).set_boundary(
+        End::Right,
+        Boundary::Open {
+            pressure: P0,
+            temperature: 300.0,
+            burned_fraction: 0.0,
+        },
+    );
+    let valve = network.add_valve((pipe, End::Left));
+
+    // Mass, internal energy and burnt mass in the cylinder.
+    let mass = 6.0 * P0 * VOLUME / (GAS.gas_constant * 1900.0);
+    let mut held = [mass, mass * cv * 1900.0, mass];
+    let totals = |network: &GasNetwork, held: [f64; 3], gone: [f64; 3]| {
+        [
+            network.total_mass() + held[0] + gone[0],
+            network.total_energy() + held[1] + gone[1],
+            network.total_burned_mass() + held[2] + gone[2],
+        ]
+    };
+    let mut gone = [0.0; 3];
+    let start = totals(&network, held, gone);
+
+    let dx = 0.45 / cells as f64;
+    let below = (PROBE / dx - 0.5) as usize;
+    let weight = PROBE / dx - 0.5 - below as f64;
+    let mut time = 0.0_f64;
+    let mut peak = (P0, 0.0);
+    let mut peaked = false;
+    while time < 5e-3 {
+        let temperature = held[1] / (held[0] * cv);
+        let pressure = held[0] * GAS.gas_constant * temperature / VOLUME;
+        network.set_cylinder(
+            valve,
+            ValveCylinder {
+                pressure,
+                temperature,
+                burned_fraction: held[2] / held[0],
+            },
+        );
+        let lift = (std::f64::consts::FRAC_PI_2 * (time / 3e-3).min(1.0)).sin();
+        network.set_valve_area(valve, 5e-4 * lift * lift);
+        let h = network.advance(5e-3 - time).unwrap();
+        time += h;
+        let flow = network.valve_flow(valve);
+        let exit = network.end_flux((pipe, End::Right));
+        for (k, (out, leaving)) in [
+            (flow.mass, exit.mass),
+            (flow.energy, exit.energy),
+            (flow.burned, exit.burned),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            held[k] -= out * h;
+            gone[k] += leaving * h;
+        }
+
+        let duct = network.duct(pipe);
+        let probe =
+            (1.0 - weight) * duct.cell(below).pressure + weight * duct.cell(below + 1).pressure;
+        if !peaked {
+            if probe > peak.0 {
+                peak = (probe, time);
+            } else if probe - P0 < 0.9 * (peak.0 - P0) && peak.0 > 1.2 * P0 {
+                peaked = true;
+            }
+        }
+    }
+    assert!(peaked, "no peak found: {peak:?}");
+    for (now, then) in totals(&network, held, gone).iter().zip(start) {
+        assert_close(*now, then, 1e-12, "cylinder, pipe and exhausted total");
+    }
+    Blowdown {
+        peak,
+        left: held[0] * GAS.gas_constant * held[1] / (held[0] * cv) / VOLUME,
+    }
+}
+
+#[test]
+fn blowdown_conserves_and_its_first_peak_converges_with_the_grid() {
+    let runs: Vec<Blowdown> = [23, 45, 90, 180, 360].map(blowdown).into();
+    for (cells, run) in [23, 45, 90, 180, 360].iter().zip(&runs) {
+        println!(
+            "blowdown, {cells} cells: first peak {:.1} Pa at {:.4} ms, cylinder ends at {:.1} Pa",
+            run.peak.0,
+            run.peak.1 * 1e3,
+            run.left
+        );
+    }
+    let change: Vec<f64> = runs
+        .windows(2)
+        .map(|r| (r[1].peak.0 - r[0].peak.0).abs() / r[1].peak.0)
+        .collect();
+    println!("relative change of the peak with each halving: {change:?}");
+    assert!(change[change.len() - 1] < change[0], "{change:?}");
+    assert!(change[change.len() - 1] < 0.01, "{change:?}");
+}
