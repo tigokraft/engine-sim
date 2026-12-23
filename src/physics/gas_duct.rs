@@ -20,6 +20,7 @@ mod gas;
 mod isa;
 mod kernel;
 
+use std::cell::OnceCell;
 use std::fmt;
 
 pub use gas::Gas;
@@ -882,7 +883,9 @@ impl GasDuct {
                     burned_fraction,
                 };
                 let last = -end.outward() * self.end_state[end as usize].velocity;
-                let face = open_end(&self.gas, &inside, &reservoir, end.outward(), last);
+                let out = departing(&self.gas, &inside, pressure, end.outward());
+                let face =
+                    Still::new(&self.gas, reservoir).open_end(&inside, end.outward(), last, out);
                 (physical_flux(&self.gas, &face, area), face)
             }
             Boundary::Flux(flux) => (flux, inside.w),
@@ -914,106 +917,16 @@ pub(super) fn closed_end(gas: &Gas, inside: &State, outward: f64, area: f64) -> 
     (flux, face)
 }
 
-/// Gas state on an open end face, given the state just `inside` it, the still
-/// `reservoir` outside and the sign of the outward normal.
-///
-/// `guess` is the speed the gas last came in at, or zero.
-///
-/// Pressure and velocity are joined to the inside state across one acoustic
-/// wave, so the entropy on the far side is free to be the reservoir's: hot gas
-/// inside does not stop cold gas being drawn in.
-pub(super) fn open_end(
-    gas: &Gas,
-    inside: &State,
-    reservoir: &Primitive,
-    outward: f64,
-    guess: f64,
-) -> Primitive {
-    let (inside, g) = (&inside.w, inside.gamma);
-    let c = (g * inside.pressure / inside.density).sqrt();
-    // Velocity out of the duct.
-    let leaving = outward * inside.velocity;
-    let state = |density, speed: f64, pressure, burned_fraction| Primitive {
-        density,
-        velocity: outward * speed,
-        pressure,
-        burned_fraction,
-    };
-
-    if deaf(inside, g, reservoir.pressure, leaving) {
-        return *inside;
-    }
-
-    let out = leaving - gas.wave_velocity_jump(inside, g, reservoir.pressure);
-    if out > 0.0 {
-        let density = gas.density_behind_wave(inside, g, reservoir.pressure);
-        if out <= (g * reservoir.pressure / density).sqrt() {
-            return state(density, out, reservoir.pressure, inside.burned_fraction);
-        }
-        if reservoir.pressure < inside.pressure {
-            // Choked: the exit sits at the sonic point of the fan.
-            let sonic = (2.0 * c + (g - 1.0) * leaving) / (g + 1.0);
-            let pressure = inside.pressure * (sonic / c).powf(2.0 * g / (g - 1.0));
-            let density = inside.density * (sonic / c).powf(2.0 / (g - 1.0));
-            return state(density, sonic, pressure, inside.burned_fraction);
-        }
-        return state(density, out, reservoir.pressure, inside.burned_fraction);
-    }
-
-    // Inflow at speed `w`, expanded isentropically from rest: Newton's method
-    // on the velocity the two sides must share, held inside a bracket. The
-    // mismatch increases with `w` and is negative at rest.
-    let y = reservoir.burned_fraction;
-    let r = gas.r(y);
-    let rest = gas.temperature(reservoir.pressure, reservoir.density, y);
-    let (_, cp, total) = gas.properties(rest, y);
-    // The speed of sound the gas would reach at the throat. Finding it takes a
-    // solve, so it is found only if the inflow gets near the constant
-    // `gamma` figure.
-    let held = cp / (cp - r);
-    let mut choked = (held * r * rest * 2.0 / (held + 1.0)).sqrt();
-    let mut exact = false;
-    let (mut low, mut high, mut bounded) = (0.0, choked, false);
-    let mut w = guess.clamp(0.0, choked);
-    let (mut p, mut t) = (reservoir.pressure, rest);
-    for _ in 0..60 {
-        if !exact && w > 0.9 * choked {
-            let throat = gas.sonic_temperature(rest, y);
-            choked = (gas.gamma(throat, y) * r * throat).sqrt();
-            (exact, w) = (true, w.min(choked));
-        }
-        t = gas.temperature_from_h(total - 0.5 * w * w, y, t);
-        p = reservoir.pressure * gas.isentropic_pressure_ratio(rest, t, y);
-        let (jump, slope) = gas.wave_jump_and_slope(inside, g, c, p);
-        let mismatch = leaving - jump + w;
-        if mismatch.abs() <= 1e-12 * c || (w >= choked && mismatch <= 0.0) {
-            break;
-        }
-        if mismatch > 0.0 {
-            (high, bounded) = (w, true);
-        } else {
-            low = w;
-        }
-        // Along the isentrope the pressure falls as `dp/dw = -rho w`.
-        let next = w - mismatch / (1.0 + slope * p * w / (r * t));
-        w = if next > low && next < high {
-            next
-        } else if next >= high && !bounded {
-            // Short of the exact figure, the next pass will correct it.
-            choked
-        } else {
-            0.5 * (low + high)
-        };
-    }
-    state(p / (r * t), -w, p, y)
-}
-
-/// Whether gas at `inside` would leave through an end facing a still reservoir
-/// at `pressure`, without solving for how fast.
-pub(super) fn leaves(gas: &Gas, inside: &State, pressure: f64, outward: f64) -> bool {
+/// The speed at which gas at `inside` would leave through an end facing a
+/// still reservoir at `pressure`: positive if it leaves at all.
+pub(super) fn departing(gas: &Gas, inside: &State, pressure: f64, outward: f64) -> f64 {
     let (inside, g) = (&inside.w, inside.gamma);
     let leaving = outward * inside.velocity;
-    deaf(inside, g, pressure, leaving) || leaving > gas.wave_velocity_jump(inside, g, pressure)
+    if deaf(inside, g, pressure, leaving) {
+        leaving
+    } else {
+        leaving - gas.wave_velocity_jump(inside, g, pressure)
+    }
 }
 
 /// Supersonic outflow hears nothing from outside, unless the reservoir is high
@@ -1033,6 +946,165 @@ pub(super) fn mirrored_through_face(face: &Primitive, cell: &Primitive) -> Primi
         burned_fraction: face.burned_fraction,
         ..Primitive::zip(face, cell, |face, a| 2.0 * face - a)
     }
+}
+
+/// A still reservoir facing one or more open ends. What inflow needs of it
+/// alone is worked out once, and only if something flows in.
+pub(super) struct Still<'a> {
+    gas: &'a Gas,
+    pub w: Primitive,
+    source: OnceCell<Source>,
+    /// The speed of sound gas drawn from here would reach at a throat.
+    throat: OnceCell<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct Source {
+    r: f64,
+    temperature: f64,
+    cp: f64,
+    enthalpy: f64,
+    entropy: f64,
+}
+
+impl<'a> Still<'a> {
+    pub fn new(gas: &'a Gas, w: Primitive) -> Self {
+        Self {
+            gas,
+            w,
+            source: OnceCell::new(),
+            throat: OnceCell::new(),
+        }
+    }
+
+    fn source(&self) -> Source {
+        *self.source.get_or_init(|| {
+            let (gas, y) = (self.gas, self.w.burned_fraction);
+            let temperature = gas.temperature(self.w.pressure, self.w.density, y);
+            let (r, cp, enthalpy) = gas.properties(temperature, y);
+            Source {
+                r,
+                temperature,
+                cp,
+                enthalpy,
+                entropy: gas.entropy(temperature, y),
+            }
+        })
+    }
+
+    fn sonic_speed(&self) -> f64 {
+        *self.throat.get_or_init(|| {
+            let (gas, y) = (self.gas, self.w.burned_fraction);
+            let Source { r, temperature, .. } = self.source();
+            let t = gas.sonic_temperature(temperature, y);
+            (gas.gamma(t, y) * r * t).sqrt()
+        })
+    }
+
+    /// Gas state on an open end face that looks into this reservoir, given the
+    /// state just `inside` it, the sign of the outward normal and the speed the
+    /// gas would leave at, from [`departing`].
+    ///
+    /// `guess` is the speed the gas last came in at, or zero.
+    ///
+    /// Pressure and velocity are joined to the inside state across one acoustic
+    /// wave, so the entropy on the far side is free to be the reservoir's: hot
+    /// gas inside does not stop cold gas being drawn in.
+    pub fn open_end(&self, inside: &State, outward: f64, guess: f64, out: f64) -> Primitive {
+        let gas = self.gas;
+        let reservoir = &self.w;
+        let (inside, g) = (&inside.w, inside.gamma);
+        let c = (g * inside.pressure / inside.density).sqrt();
+        // Velocity out of the duct.
+        let leaving = outward * inside.velocity;
+        let state = |density, speed: f64, pressure, burned_fraction| Primitive {
+            density,
+            velocity: outward * speed,
+            pressure,
+            burned_fraction,
+        };
+
+        if out > 0.0 {
+            if deaf(inside, g, reservoir.pressure, leaving) {
+                return *inside;
+            }
+            let density = gas.density_behind_wave(inside, g, reservoir.pressure);
+            if out <= (g * reservoir.pressure / density).sqrt() {
+                return state(density, out, reservoir.pressure, inside.burned_fraction);
+            }
+            if reservoir.pressure < inside.pressure {
+                // Choked: the exit sits at the sonic point of the fan.
+                let sonic = (2.0 * c + (g - 1.0) * leaving) / (g + 1.0);
+                let pressure = inside.pressure * (sonic / c).powf(2.0 * g / (g - 1.0));
+                let density = inside.density * (sonic / c).powf(2.0 / (g - 1.0));
+                return state(density, sonic, pressure, inside.burned_fraction);
+            }
+            return state(density, out, reservoir.pressure, inside.burned_fraction);
+        }
+
+        // Inflow at speed `w`, expanded isentropically from rest: Newton's method
+        // on the velocity the two sides must share, held inside a bracket. The
+        // mismatch increases with `w` and is negative at rest.
+        let y = reservoir.burned_fraction;
+        let Source {
+            r,
+            temperature: rest,
+            cp,
+            enthalpy: total,
+            entropy,
+        } = self.source();
+        // The speed of sound the gas would reach at the throat. Finding it takes a
+        // solve, so it is found only if the inflow gets near the constant
+        // `gamma` figure.
+        let held = cp / (cp - r);
+        let mut choked = (held * r * rest * 2.0 / (held + 1.0)).sqrt();
+        let mut exact = false;
+        let (mut low, mut high, mut bounded) = (0.0, choked, false);
+        let mut w = guess.clamp(0.0, choked);
+        let (mut p, mut t) = (reservoir.pressure, rest);
+        for _ in 0..60 {
+            if !exact && w > 0.9 * choked {
+                choked = self.sonic_speed();
+                (exact, w) = (true, w.min(choked));
+            }
+            t = gas.temperature_from_h(total - 0.5 * w * w, y, t);
+            p = reservoir.pressure * ((gas.entropy(t, y) - entropy) / r).exp();
+            let (jump, slope) = gas.wave_jump_and_slope(inside, g, c, p);
+            let mismatch = leaving - jump + w;
+            if mismatch.abs() <= 1e-12 * c || (w >= choked && mismatch <= 0.0) {
+                break;
+            }
+            if mismatch > 0.0 {
+                (high, bounded) = (w, true);
+            } else {
+                low = w;
+            }
+            // Along the isentrope the pressure falls as `dp/dw = -rho w`.
+            let next = w - mismatch / (1.0 + slope * p * w / (r * t));
+            w = if next > low && next < high {
+                next
+            } else if next >= high && !bounded {
+                // Short of the exact figure, the next pass will correct it.
+                choked
+            } else {
+                0.5 * (low + high)
+            };
+        }
+        state(p / (r * t), -w, p, y)
+    }
+}
+
+/// [`Still::open_end`] from scratch, as the tests call it.
+#[cfg(test)]
+pub(super) fn open_end(
+    gas: &Gas,
+    inside: &State,
+    reservoir: &Primitive,
+    outward: f64,
+    guess: f64,
+) -> Primitive {
+    let out = departing(gas, inside, reservoir.pressure, outward);
+    Still::new(gas, *reservoir).open_end(inside, outward, guess, out)
 }
 
 /// [`mirrored_through_face`] with the gas factors the limiter also wants.

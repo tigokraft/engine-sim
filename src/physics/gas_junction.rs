@@ -37,8 +37,8 @@
 //! `V / sum(A c)`: a very small volume makes the whole network slow.
 
 use super::gas_duct::{
-    hllc, leaves, mirrored_state, open_end, physical_flux, DuctError, End, Flux, Gas, GasDuct,
-    Primitive, Settle, State, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
+    departing, hllc, mirrored_state, physical_flux, DuctError, End, Flux, Gas, GasDuct, Primitive,
+    Settle, State, Still, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
 use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
 
@@ -80,12 +80,15 @@ struct Leg {
     face: Primitive,
     /// Positive along the leg's own duct.
     flux: Flux,
+    /// Speed its gas would leave at, at the node pressure last tried.
+    out: f64,
 }
 
 impl Leg {
-    fn solve(&mut self, gas: &Gas, reservoir: &Primitive) {
+    /// Solves the leg against a reservoir it would leave into at `out`.
+    fn solve(&mut self, gas: &Gas, reservoir: &Still, out: f64) {
         let last = -self.outward * self.face.velocity;
-        self.face = open_end(gas, &self.inside, reservoir, self.outward, last);
+        self.face = reservoir.open_end(&self.inside, self.outward, last, out);
         self.flux = physical_flux(gas, &self.face, self.area);
     }
 
@@ -343,6 +346,7 @@ impl GasNetwork {
             inside: State::default(),
             face: Primitive::default(),
             flux: Flux::default(),
+            out: 0.0,
         }
     }
 
@@ -633,11 +637,13 @@ impl GasNetwork {
         }
         for junction in &mut self.junctions {
             let reservoir = junction.reservoir(&gas);
+            let still = Still::new(&gas, reservoir);
             let mut charge = junction.charge;
             for leg in &mut junction.legs {
                 let duct = &mut self.ducts[leg.port.0];
                 leg.inside = duct.end_inside(leg.port.1);
-                leg.solve(&gas, &reservoir);
+                let out = departing(&gas, &leg.inside, reservoir.pressure, leg.outward);
+                leg.solve(&gas, &still, out);
                 duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
                 if h > duct.end_wave_dt(leg.port.1) {
                     return false;
@@ -737,9 +743,11 @@ fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
             burned_fraction: 0.0,
         };
         let (mut mass, mut energy, mut burned) = (0.0, 0.0, 0.0);
+        let still = Still::new(gas, reservoir);
         for leg in legs.iter_mut() {
-            if leaves(gas, &leg.inside, pressure, leg.outward) {
-                leg.solve(gas, &reservoir);
+            leg.out = departing(gas, &leg.inside, pressure, leg.outward);
+            if leg.out > 0.0 {
+                leg.solve(gas, &still, leg.out);
                 mass += leg.arriving();
                 energy += leg.outward * leg.flux.energy;
                 burned += leg.outward * leg.flux.burned;
@@ -756,9 +764,10 @@ fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
         reservoir.density = gas.density(pressure, mix.2, mix.1);
         reservoir.burned_fraction = mix.1;
         let mut net = 0.0;
+        let still = Still::new(gas, reservoir);
         for leg in legs.iter_mut() {
-            if !leaves(gas, &leg.inside, pressure, leg.outward) {
-                leg.solve(gas, &reservoir);
+            if leg.out <= 0.0 {
+                leg.solve(gas, &still, leg.out);
             }
             net += leg.arriving();
         }
