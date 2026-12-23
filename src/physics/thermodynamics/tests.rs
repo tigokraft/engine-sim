@@ -21,6 +21,37 @@ fn adiabatic_model() -> CylinderModel {
     m
 }
 
+/// Temperature after a reversible adiabatic change of the unburned charge from
+/// `t0`, with `volume_ratio = v0 / v1` [K].
+///
+/// Solves `integral(t0..t) cv(T)/T dT = R ln(v0 / v1)` by Simpson quadrature
+/// and bisection, so it shares nothing with the RK4 solver but `cv` and `R`.
+fn isentrope_temperature(mixture: &GasMixture, t0: f64, volume_ratio: f64) -> f64 {
+    let entropy = |t: f64| {
+        const PANELS: usize = 2_000;
+        let h = (t - t0) / PANELS as f64;
+        let f = |i: usize| {
+            let temperature = t0 + i as f64 * h;
+            mixture.cv(temperature, 0.0) / temperature
+        };
+        let inner: f64 = (1..PANELS)
+            .map(|i| f(i) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (f(0) + inner + f(PANELS)) * h / 3.0
+    };
+    let target = mixture.r(0.0) * volume_ratio.ln();
+    let (mut lo, mut hi) = (t0, 4.0 * t0);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if entropy(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
 #[test]
 fn wiebe_runs_from_zero_to_almost_one_over_its_duration() {
     let w = WiebeProfile::default();
@@ -272,7 +303,6 @@ fn rk4_reproduces_the_isentrope_on_a_sealed_cylinder() {
 
     let t0 = st.cylinder.temperature;
     let v0 = model.geometry.safe_volume(st.cylinder.theta);
-    let gamma = model.gas.gamma(0.0);
 
     // 180 degrees of compression at 1 degree a step.
     for _ in 0..180 {
@@ -280,7 +310,7 @@ fn rk4_reproduces_the_isentrope_on_a_sealed_cylinder() {
     }
 
     let v1 = model.geometry.safe_volume(st.cylinder.theta);
-    let expected = t0 * (v0 / v1).powf(gamma - 1.0);
+    let expected = isentrope_temperature(&model.gas.mixture, t0, v0 / v1);
     approx(st.cylinder.temperature, expected, 0.05);
     // Mass is exactly conserved with both valves shut.
     approx(
