@@ -19,6 +19,8 @@
 //! heats, and the energy that crosses is the total enthalpy of the upstream
 //! side. Only the acoustic wave in the duct holds `gamma` constant.
 
+use std::cell::{Cell, OnceCell};
+
 use super::gas_duct::{closed_end, physical_flux, Flux, Gas, Primitive, State};
 use super::gas_junction::{bracketed_root, secant};
 
@@ -95,20 +97,16 @@ pub(super) fn valve_end_near(
 
     let face = if cylinder.pressure > wall {
         let y = cylinder.burned_fraction;
-        let r = gas.r(y);
-        let (_, cp, total) = gas.properties(cylinder.temperature, y);
+        let upstream = Nozzle::new(gas, cylinder.pressure, cylinder.temperature, y);
+        let (r, cp, total) = (upstream.r, upstream.cp, upstream.total);
         // As at an open end, the sonic speed is solved for only when the gas
         // comes near the constant `gamma` figure.
         let held = cp / (cp - r);
         let near = 0.9 * (held * r * cylinder.temperature * 2.0 / (held + 1.0)).sqrt();
-        let sonic = std::cell::OnceCell::new();
         let entering = |pressure: f64| {
             let mut speed = gas.wave_velocity_jump(inside, g, pressure) - leaving;
             if speed > near {
-                speed = speed.min(*sonic.get_or_init(|| {
-                    let throat = gas.sonic_temperature(cylinder.temperature, y);
-                    (gas.gamma(throat, y) * r * throat).sqrt()
-                }));
+                speed = speed.min(upstream.throat().speed);
             }
             let temperature = gas.temperature_from_h(
                 total - 0.5 * speed * speed,
@@ -122,8 +120,7 @@ pub(super) fn valve_end_near(
                 burned_fraction: y,
             }
         };
-        let through =
-            |back: f64| orifice * nozzle(gas, cylinder.pressure, cylinder.temperature, y, back);
+        let through = |back: f64| orifice * upstream.flux(back);
         let tolerance = 1e-14 * through(0.0);
         let pressure = find(wall, cylinder.pressure, tolerance, last, slope, |p| {
             let w = entering(p);
@@ -148,7 +145,10 @@ pub(super) fn valve_end_near(
             inside.pressure * (sonic / c).powf(2.0 * g / (g - 1.0))
         };
         let scale = gas.temperature(inside.pressure, inside.density, y);
-        let tolerance = 1e-14 * orifice * nozzle(gas, wall, scale, y, 0.0);
+        let tolerance = 1e-14 * orifice * Nozzle::new(gas, wall, scale, y).flux(0.0);
+        // The stagnation state moves little between trials, so each solve
+        // starts from the last one's answer.
+        let warm = Cell::new(None);
         // Where the orifice would pass more than the duct can bring even then,
         // the root finder stays at `least`: the duct chokes, not the valve.
         let pressure = find(least, wall, tolerance, last, slope, |p| {
@@ -156,30 +156,103 @@ pub(super) fn valve_end_near(
             let still = gas.temperature(w.pressure, w.density, y);
             let temperature = gas.temperature_from_h(gas.total_enthalpy(&w), y, still);
             let stagnation = p * gas.isentropic_pressure_ratio(still, temperature, y);
-            w.density * w.velocity.abs() * face_area
-                - orifice * nozzle(gas, stagnation, temperature, y, cylinder.pressure)
+            let upstream = Nozzle {
+                warm: warm.clone(),
+                ..Nozzle::new(gas, stagnation, temperature, y)
+            };
+            let through = orifice * upstream.flux(cylinder.pressure);
+            warm.set(upstream.warm.get());
+            w.density * w.velocity.abs() * face_area - through
         });
         drawn(pressure)
     };
     (physical_flux(gas, &face, face_area), face)
 }
 
-/// Mass flux of an isentropic nozzle from a stagnation state down to `back`
-/// pascals, choked below the sonic pressure [kg/(m^2 s)].
-pub(super) fn nozzle(gas: &Gas, pressure: f64, temperature: f64, y: f64, back: f64) -> f64 {
-    let r = gas.r(y);
-    let total = gas.enthalpy(temperature, y);
-    let ratio = (back / pressure).min(1.0);
-    if ratio > 0.0 {
-        let t = gas.isentropic_temperature(temperature, ratio, y);
-        let squared = (2.0 * (total - gas.enthalpy(t, y))).max(0.0);
-        if squared <= gas.gamma(t, y) * r * t {
-            return ratio * pressure / (r * t) * squared.sqrt();
+/// The sonic point of an isentropic nozzle.
+#[derive(Clone, Copy)]
+struct Throat {
+    /// Its pressure over the stagnation pressure.
+    ratio: f64,
+    /// Mass flux [kg/(m^2 s)].
+    flux: f64,
+    /// [m/s].
+    speed: f64,
+}
+
+/// An isentropic nozzle from one stagnation state. What depends on that state
+/// alone is solved once, however many back pressures are tried.
+struct Nozzle<'a> {
+    gas: &'a Gas,
+    pressure: f64,
+    temperature: f64,
+    y: f64,
+    r: f64,
+    /// `cp`, enthalpy and entropy at the stagnation temperature.
+    cp: f64,
+    total: f64,
+    entropy: f64,
+    throat: OnceCell<Throat>,
+    /// The temperature last solved below the stagnation one, the logarithm of
+    /// the pressure ratio it was for, and `cp` there.
+    warm: Cell<Option<(f64, f64, f64)>>,
+}
+
+impl<'a> Nozzle<'a> {
+    fn new(gas: &'a Gas, pressure: f64, temperature: f64, y: f64) -> Self {
+        let (r, cp, total) = gas.properties(temperature, y);
+        Self {
+            gas,
+            pressure,
+            temperature,
+            y,
+            r,
+            cp,
+            total,
+            entropy: gas.entropy(temperature, y),
+            throat: OnceCell::new(),
+            warm: Cell::new(None),
         }
     }
-    let t = gas.sonic_temperature(temperature, y);
-    let throat = pressure * gas.isentropic_pressure_ratio(temperature, t, y);
-    throat / (r * t) * (gas.gamma(t, y) * r * t).sqrt()
+
+    fn throat(&self) -> Throat {
+        *self.throat.get_or_init(|| {
+            let (gas, y, r) = (self.gas, self.y, self.r);
+            let t = gas.sonic_temperature(self.temperature, y);
+            let ratio = ((gas.entropy(t, y) - self.entropy) / r).exp();
+            let speed = (gas.gamma(t, y) * r * t).sqrt();
+            Throat {
+                ratio,
+                flux: ratio * self.pressure / (r * t) * speed,
+                speed,
+            }
+        })
+    }
+
+    /// Mass flux down to `back` pascals, choked below the sonic pressure
+    /// [kg/(m^2 s)].
+    fn flux(&self, back: f64) -> f64 {
+        let ratio = (back / self.pressure).min(1.0);
+        let choked = self.throat.get().is_some_and(|t| ratio <= t.ratio);
+        if choked || ratio <= 0.0 {
+            return self.throat().flux;
+        }
+        let (gas, y, r) = (self.gas, self.y, self.r);
+        let log = ratio.ln();
+        let guess = match self.warm.get() {
+            Some((t, from, cp)) => t * (1.0 + r / cp * (log - from)),
+            None => self.temperature * ratio.powf(r / self.cp),
+        };
+        let t = gas.temperature_from_entropy(self.entropy + r * log, y, guess);
+        let (_, cp, h) = gas.properties(t, y);
+        self.warm.set(Some((t, log, cp)));
+        let squared = (2.0 * (self.total - h)).max(0.0);
+        if squared <= cp / (cp - r) * r * t {
+            ratio * self.pressure / (r * t) * squared.sqrt()
+        } else {
+            self.throat().flux
+        }
+    }
 }
 
 /// The root between `low` and `high`: from the last one if it is still close,

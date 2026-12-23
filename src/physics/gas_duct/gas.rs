@@ -37,6 +37,10 @@ pub struct Gas {
     high: [f64; 6],
     dhigh: [f64; 6],
     range: (f64, f64),
+    /// What makes the entropy of the two polynomials meet at 1000 K, for the
+    /// fresh charge and burnt less fresh: worked out once, a logarithm each.
+    join: f64,
+    djoin: f64,
 }
 
 /// The coefficients of `cp` on one range for one composition, from its value at
@@ -88,7 +92,7 @@ impl From<&GasMixture> for Gas {
     fn from(mixture: &GasMixture) -> Self {
         let low = |x| quartic(mixture, x, (FIT_RANGE.0, MID_TEMPERATURE));
         let high = |x| quartic(mixture, x, (MID_TEMPERATURE, FIT_RANGE.1));
-        Self {
+        let mut gas = Self {
             r: mixture.r(0.0),
             dr: mixture.r(1.0) - mixture.r(0.0),
             low: low(0.0),
@@ -96,7 +100,11 @@ impl From<&GasMixture> for Gas {
             high: high(0.0),
             dhigh: difference(high(0.0), high(1.0)),
             range: FIT_RANGE,
-        }
+            join: 0.0,
+            djoin: 0.0,
+        };
+        gas.meet();
+        gas
     }
 }
 
@@ -168,20 +176,30 @@ impl Gas {
         })
     }
 
+    /// `integral of cp / T dT` of one polynomial, from an arbitrary origin.
+    #[inline(always)]
+    fn part(base: &[f64; 6], change: &[f64; 6], y: f64, t: f64) -> f64 {
+        let c: [f64; 5] = std::array::from_fn(|i| base[i] + y * change[i]);
+        c[0] * t.ln() + t * (c[1] + t * (c[2] / 2.0 + t * (c[3] / 3.0 + t * c[4] / 4.0)))
+    }
+
+    fn meet(&mut self) {
+        let step = |y| {
+            Self::part(&self.low, &self.dlow, y, MID_TEMPERATURE)
+                - Self::part(&self.high, &self.dhigh, y, MID_TEMPERATURE)
+        };
+        let (fresh, burned) = (step(0.0), step(1.0));
+        (self.join, self.djoin) = (fresh, burned - fresh);
+    }
+
     /// `integral of cp / T dT`, from an arbitrary origin [J/(kg K)].
-    fn entropy(&self, temperature: f64, y: f64) -> f64 {
+    pub(crate) fn entropy(&self, temperature: f64, y: f64) -> f64 {
         let y = clamp(y, 0.0, 1.0);
         let held = clamp(temperature, self.range.0, self.range.1);
-        let part = |base: &[f64; 6], change: &[f64; 6], t: f64| {
-            let c: [f64; 5] = std::array::from_fn(|i| base[i] + y * change[i]);
-            c[0] * t.ln() + t * (c[1] + t * (c[2] / 2.0 + t * (c[3] / 3.0 + t * c[4] / 4.0)))
-        };
         let inside = if held < MID_TEMPERATURE {
-            part(&self.low, &self.dlow, held)
+            Self::part(&self.low, &self.dlow, y, held)
         } else {
-            // Continuous where the two polynomials meet.
-            part(&self.high, &self.dhigh, held) + part(&self.low, &self.dlow, MID_TEMPERATURE)
-                - part(&self.high, &self.dhigh, MID_TEMPERATURE)
+            Self::part(&self.high, &self.dhigh, y, held) + self.join + y * self.djoin
         };
         if held == temperature {
             inside
@@ -196,12 +214,10 @@ impl Gas {
         ((self.entropy(to, y) - self.entropy(from, y)) / self.r(y)).exp()
     }
 
-    /// Temperature after an isentropic change from `from` to `ratio` times the
-    /// pressure [K].
-    pub(crate) fn isentropic_temperature(&self, from: f64, ratio: f64, y: f64) -> f64 {
-        let target = self.entropy(from, y) + self.r(y) * ratio.ln();
-        let guess = from * ratio.powf(self.r(y) / self.cp(from, y));
-        solve_from(guess, |t| (self.entropy(t, y) - target, self.cp(t, y) / t))
+    /// Temperature at which the entropy is `entropy`, searching from `guess`
+    /// [K].
+    pub(crate) fn temperature_from_entropy(&self, entropy: f64, y: f64, guess: f64) -> f64 {
+        solve_from(guess, |t| (self.entropy(t, y) - entropy, self.cp(t, y) / t))
     }
 
     /// Temperature at which gas expanded from rest at `stagnation` kelvin is
@@ -369,6 +385,8 @@ impl From<Ideal> for Gas {
             dhigh: [0.0; 6],
             // Zero is open: a pure number here would extrapolate from it.
             range: (f64::MIN_POSITIVE, f64::INFINITY),
+            join: 0.0,
+            djoin: 0.0,
         }
     }
 }
