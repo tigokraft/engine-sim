@@ -19,7 +19,6 @@
 
 use std::f64::consts::{PI, TAU};
 
-use crate::audio::filters::DelayLine;
 use crate::audio::propagation::{distance, Aperture, Listener, SPEED_OF_SOUND_AIR};
 use crate::audio::reflections::{beaming, off_axis};
 use crate::audio::room::{AIR_ATTENUATION_DB_PER_M, OCTAVE_CENTRES_HZ};
@@ -130,11 +129,47 @@ fn spherical_reflection(frequency: f64, path: f64, sine: f64, flow_resistivity: 
     plane.add(C::ONE.sub(plane).mul(boundary))
 }
 
+/// Past samples of one source, newest first and always contiguous, so that a
+/// filter is one straight run through memory.
+#[derive(Debug, Clone)]
+struct History {
+    /// Twice the capacity: every sample is written in both halves.
+    buffer: Vec<f32>,
+    newest: usize,
+}
+
+impl History {
+    fn new(capacity: usize) -> Self {
+        Self {
+            buffer: vec![0.0; 2 * capacity],
+            newest: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, sample: f32) {
+        let capacity = self.buffer.len() / 2;
+        self.newest = self.newest.checked_sub(1).unwrap_or(capacity - 1);
+        self.buffer[self.newest] = sample;
+        self.buffer[self.newest + capacity] = sample;
+    }
+
+    /// The [`TAPS`] samples that are `delay` and more pushes old.
+    #[inline]
+    fn window(&self, delay: usize) -> &[f32] {
+        &self.buffer[self.newest + delay..][..TAPS]
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+    }
+}
+
 /// One reflection off the ground.
 #[derive(Debug, Clone)]
 struct Bounce {
     source: usize,
-    delay: f32,
+    delay: usize,
     taps: [f32; TAPS],
 }
 
@@ -184,7 +219,7 @@ impl Bounce {
         });
         Self {
             source: index,
-            delay: (path / SPEED_OF_SOUND_AIR * sample_rate).round() - LEAD as f32,
+            delay: ((path / SPEED_OF_SOUND_AIR * sample_rate).round() as usize).saturating_sub(LEAD),
             taps,
         }
     }
@@ -204,7 +239,7 @@ fn air_db_per_m(frequency: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub struct SoftGround {
     /// One per source.
-    lines: Vec<DelayLine>,
+    lines: Vec<History>,
     ears: [Vec<Bounce>; 2],
 }
 
@@ -224,8 +259,8 @@ impl SoftGround {
                 .map(|(i, source)| Bounce::new(i, source, ear, flow_resistivity, sample_rate))
                 .collect::<Vec<_>>()
         });
-        let longest = ears.iter().flatten().fold(0.0f32, |a, b| a.max(b.delay));
-        let lines = vec![DelayLine::with_max_delay(longest as usize + TAPS + 1); sources.len()];
+        let longest = ears.iter().flatten().map(|b| b.delay).max().unwrap_or(0);
+        let lines = vec![History::new(longest + TAPS); sources.len()];
         Self { lines, ears }
     }
 
@@ -242,14 +277,15 @@ impl SoftGround {
             bounces
                 .iter()
                 .map(|bounce| {
-                    let line = &self.lines[bounce.source];
-                    // A delay of one reads the sample just pushed.
-                    bounce
-                        .taps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, tap)| tap * line.read_linear(bounce.delay + (i + 1) as f32))
-                        .sum::<f32>()
+                    // Eight sums side by side, which the compiler can do at once.
+                    let mut lanes = [0.0f32; 8];
+                    let past = self.lines[bounce.source].window(bounce.delay);
+                    for (taps, past) in bounce.taps.chunks_exact(8).zip(past.chunks_exact(8)) {
+                        for i in 0..8 {
+                            lanes[i] += taps[i] * past[i];
+                        }
+                    }
+                    lanes.iter().sum::<f32>()
                 })
                 .sum()
         };
@@ -258,7 +294,7 @@ impl SoftGround {
 
     /// Silences the ground.
     pub fn reset(&mut self) {
-        self.lines.iter_mut().for_each(DelayLine::reset);
+        self.lines.iter_mut().for_each(History::reset);
     }
 }
 
@@ -318,6 +354,30 @@ mod tests {
             let db = 20.0 * (magnitude(response) / expected).log10();
             assert!(db.abs() < 0.6, "{hz} Hz: {db} dB");
         }
+    }
+
+    #[test]
+    fn the_reflection_arrives_at_the_image_time() {
+        let source = Aperture::new([0.0, 0.0, 0.5], 1.0e-6, [0.0, 0.0, 1.0]);
+        let listener = Listener {
+            position: [7.5, 0.0, 1.2],
+            ear_spacing: 0.0,
+        };
+        // Hard enough to be a mirror, so the filter is a single spike.
+        let mut ground = SoftGround::new(&[source], &listener, 1.0e12, FS);
+        let response: Vec<f32> = (0..2_048)
+            .map(|n| {
+                ground.push(0, if n == 0 { 1.0 } else { 0.0 });
+                ground.mix().0
+            })
+            .collect();
+        let peak = (0..response.len())
+            .max_by(|&a, &b| response[a].abs().total_cmp(&response[b].abs()))
+            .expect("a response");
+        let path = distance([0.0, 0.0, -0.5], listener.position);
+        assert_eq!(peak, (path / SPEED_OF_SOUND_AIR * FS).round() as usize);
+        let level = response[peak] * path;
+        assert!((level - 1.0).abs() < 0.05, "{level}");
     }
 
     #[test]
