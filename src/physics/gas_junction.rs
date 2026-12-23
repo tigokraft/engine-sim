@@ -466,7 +466,7 @@ impl GasNetwork {
 
     fn try_substep(&mut self, h: f64) -> bool {
         for duct in &mut self.ducts {
-            duct.load_centres();
+            duct.begin();
         }
         self.set_ghosts();
         for duct in &mut self.ducts {
