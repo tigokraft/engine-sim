@@ -100,3 +100,24 @@ fn names_and_coordinates_parse_back_to_what_they_print() {
     assert!("nowhere".parse::<ListeningPosition>().is_err());
     assert!("moon".parse::<AcousticEnvironment>().is_err());
 }
+
+#[test]
+fn an_engine_file_can_say_where_it_is_heard_from() {
+    use crate::bench::EnginePreset;
+    let preset = EnginePreset::cross_plane_v8();
+    let plain = preset.to_toml().expect("serialises");
+    assert!(!plain.contains("[listening]"), "the default is not written");
+
+    for position in ["\"chase\"", "[0.0, -4.0, 1.5]"] {
+        let file =
+            format!("{plain}\n[listening]\nposition = {position}\nenvironment = \"garage\"\n");
+        let read = EnginePreset::from_toml(&file).expect("parses");
+        assert_eq!(read.listening.environment, AcousticEnvironment::Garage);
+        assert_ne!(read.listening.position, ListeningPosition::Beside);
+        let written = read.to_toml().expect("serialises");
+        let again = EnginePreset::from_toml(&written).expect("parses again");
+        assert_eq!(again.listening, read.listening);
+    }
+    let bad = format!("{plain}\n[listening]\nposition = \"moon\"\n");
+    assert!(EnginePreset::from_toml(&bad).is_err());
+}
