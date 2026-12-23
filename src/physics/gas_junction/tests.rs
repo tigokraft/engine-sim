@@ -555,8 +555,9 @@ fn report_manifold_cost() {
             resampler.push(h, flow, |y| peak = peak.max(y.abs()));
         });
         let busy = processor_seconds(clock) - start;
+        let wall = clock.elapsed().as_secs_f64() / seconds;
         println!(
-            "4-into-1 free-running at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz (outlet peak {peak:.3} kg/s)",
+            "4-into-1 free-running at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz ({wall:.2} by the wall clock, outlet peak {peak:.3} kg/s)",
             dx * 1e3,
             substeps as f64 / (seconds * 48_000.0),
             1e9 * busy / (cells * substeps) as f64,
@@ -567,8 +568,9 @@ fn report_manifold_cost() {
         let start = processor_seconds(clock);
         let (cells, substeps, rejected, fallbacks) = run_manifold(dx, seconds, |_, _| {});
         let busy = processor_seconds(clock) - start;
+        let wall = clock.elapsed().as_secs_f64() / seconds;
         println!(
-            "4-into-1 at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz, {rejected} rejected substeps, {fallbacks} first-order cells",
+            "4-into-1 at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz ({wall:.2} by the wall clock), {rejected} rejected substeps, {fallbacks} first-order cells",
             dx * 1e3,
             substeps as f64 / (seconds * 48_000.0),
             1e9 * busy / (cells * substeps) as f64,
