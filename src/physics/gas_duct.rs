@@ -205,7 +205,10 @@ pub enum Boundary {
     Flux(Flux),
 }
 
-/// Wall exchange, applied to every cell. Zero coefficients switch a term off.
+/// Wall exchange, applied to every cell after each accepted substep, on a
+/// circular section of the cell's area. Zero coefficients switch a term off.
+/// Friction turns motion into heat in the gas and leaves its total energy
+/// alone; only heat transfer moves energy through the wall.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Wall {
     /// Darcy friction factor [-].
@@ -543,7 +546,38 @@ impl GasDuct {
         }
         self.end_state = self.trial_end_state;
         self.state.copy_from_slice(&self.candidate);
+        self.exchange_with_wall(h);
         true
+    }
+
+    /// Friction and heat transfer over `h`, each solved exactly with the other
+    /// terms frozen, so that no coefficient is too stiff for the step.
+    fn exchange_with_wall(&mut self, h: f64) {
+        let Wall {
+            friction_factor,
+            heat_transfer_coefficient,
+            temperature,
+        } = self.wall;
+        if friction_factor <= 0.0 && heat_transfer_coefficient <= 0.0 {
+            return;
+        }
+        let gas = self.gas;
+        for (u, &area) in self.state.iter_mut().zip(&self.cell_area) {
+            let diameter = 2.0 * (area / std::f64::consts::PI).sqrt();
+            if friction_factor > 0.0 {
+                // du/dt = -f u |u| / (2 D)
+                let speed = (u[1] / u[0]).abs();
+                u[1] /= 1.0 + 0.5 * friction_factor * speed * h / diameter;
+            }
+            if heat_transfer_coefficient > 0.0 {
+                // rho cv dT/dt = 4 h_w (T_wall - T) / D
+                let w = primitive(&gas, u, area);
+                let cv = gas.gas_constant / (gas.gamma - 1.0);
+                let rate = 4.0 * heat_transfer_coefficient / (diameter * w.density * cv);
+                let now = gas.temperature(w.pressure, w.density);
+                u[2] += u[0] * cv * (temperature - now) * -(-rate * h).exp_m1();
+            }
+        }
     }
 
     fn updated_cell(&self, i: usize, h: f64) -> [f64; 4] {

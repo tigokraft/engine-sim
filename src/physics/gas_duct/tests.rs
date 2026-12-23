@@ -505,3 +505,64 @@ fn subsonic_nozzle_follows_the_area_mach_relation() {
     println!("nozzle: exit Mach {exit_mach:.4}, worst cell Mach error {worst:.5}");
     assert!(worst < 0.01, "{worst}");
 }
+
+#[test]
+fn zero_wall_coefficients_change_nothing() {
+    let mut bare = churning(60, |x| 0.002 * (1.0 + x));
+    let mut walled = bare.clone();
+    walled.set_wall(Wall {
+        friction_factor: 0.0,
+        heat_transfer_coefficient: 0.0,
+        temperature: 1500.0,
+    });
+    for _ in 0..200 {
+        bare.step(2e-5).unwrap();
+        walled.step(2e-5).unwrap();
+    }
+    assert_eq!(bare.state, walled.state);
+}
+
+#[test]
+fn friction_slows_a_stream_by_the_darcy_law_and_keeps_its_energy() {
+    let (area, factor, speed, time) = (0.002, 0.03, 100.0, 5e-3);
+    let mut duct = GasDuct::new(10.0, &areas(200, |_| area), AIR);
+    let mut w = still(AIR, P0, 600.0);
+    w.velocity = speed;
+    duct.fill(w);
+    duct.set_wall(Wall {
+        friction_factor: factor,
+        ..Wall::default()
+    });
+    let energy = duct.total_energy();
+    advance(&mut duct, time);
+    // The ends are walls, but their waves have not reached the middle.
+    let middle = duct.cell(100);
+    let diameter = 2.0 * (area / std::f64::consts::PI).sqrt();
+    let expected = speed / (1.0 + 0.5 * factor * speed * time / diameter);
+    assert_close(middle.velocity, expected, 1e-6, "velocity");
+    let heated = w.pressure
+        + (AIR.gamma - 1.0) * 0.5 * w.density * (speed.powi(2) - middle.velocity.powi(2));
+    assert_close(middle.pressure, heated, 1e-6, "pressure");
+    assert_close(duct.total_energy(), energy, 1e-12, "energy");
+}
+
+#[test]
+fn wall_heat_transfer_relaxes_still_gas_to_the_wall_temperature() {
+    let (area, coefficient, time) = (0.002, 150.0, 0.02);
+    let mut duct = GasDuct::new(1.0, &areas(20, |_| area), AIR);
+    let w = still(AIR, P0, 1000.0);
+    duct.fill(w);
+    duct.set_wall(Wall {
+        heat_transfer_coefficient: coefficient,
+        temperature: 400.0,
+        ..Wall::default()
+    });
+    advance(&mut duct, time);
+    let diameter = 2.0 * (area / std::f64::consts::PI).sqrt();
+    let cv = AIR.gas_constant / (AIR.gamma - 1.0);
+    let expected = 400.0 + 600.0 * (-4.0 * coefficient * time / (diameter * w.density * cv)).exp();
+    let end = duct.cell(7);
+    let temperature = AIR.temperature(end.pressure, end.density);
+    assert_close(temperature, expected, 1e-10, "temperature");
+    assert_close(end.density, w.density, 1e-12, "density");
+}
