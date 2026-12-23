@@ -269,7 +269,8 @@ pub struct Listener {
 }
 
 impl Default for Listener {
-    /// Default listener position 1.8 m behind vehicle center, 1.2 m above ground.
+    /// Beside the car: 1 m right of and 0.5 m behind the vehicle centre, 1.2 m
+    /// above the ground, with no cabin around it.
     fn default() -> Self {
         Self {
             position: [1.0, -0.5, 1.2],
