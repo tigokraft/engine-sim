@@ -16,7 +16,7 @@ use crate::analysis::orders::{
     crest_db, track_windowed, AverageSpectrum, RpmCurve, OCTAVE_CENTERS_HZ, SILENCE_DB,
 };
 use crate::analysis::render::Recording;
-use crate::analysis::validity::{band, clipped_share, quietest_dbfs, Band, Clipping};
+use crate::analysis::validity::{band, clipped_share, limited, quietest_dbfs, Band, Clipping};
 
 /// Highest engine order reported.
 pub const TOP_ORDER: f64 = 12.0;
@@ -126,6 +126,8 @@ pub struct Measurement {
     pub seconds: f64,
     pub clipped_share: f64,
     pub clipping: Clipping,
+    /// Peaks piled at one level on one side; marks the window suspect.
+    pub limited: bool,
     pub quietest_dbfs: f64,
     pub band: Band,
     pub cycles: Cycles,
@@ -211,7 +213,11 @@ pub fn measure(
     let found = cycles.count() >= 3 && cycles.correlation >= CYCLES_FOUND;
 
     let clipped = clipped_share(recording, from, to);
-    let clipping = Clipping::of(clipped);
+    let limited = limited(recording, from, to);
+    let clipping = match Clipping::of(clipped) {
+        Clipping::Clean if limited => Clipping::Suspect,
+        verdict => verdict,
+    };
     let kept = clipping != Clipping::Refused;
     let suspect = clipping == Clipping::Suspect;
     let row = |name: String, kind, value: Option<f64>, spectral: bool| Row {
@@ -306,6 +312,7 @@ pub fn measure(
         seconds: to - from,
         clipped_share: clipped,
         clipping,
+        limited,
         quietest_dbfs: quietest_dbfs(&whole, rate),
         band: band(mono, rate),
         cycles,

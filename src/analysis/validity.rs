@@ -20,6 +20,15 @@ pub const SUSPECT_CLIPPING: f64 = 0.001;
 /// Share of clipped samples above which spectral readings are refused.
 pub const REFUSED_CLIPPING: f64 = 0.01;
 
+/// How close to a polarity's peak a sample has to come to have reached it.
+const CEILING: f32 = 0.999;
+
+/// Separate peaks at one and the same level that mark it as a ceiling.
+const CEILING_PEAKS: usize = 8;
+
+/// Time between samples at the ceiling for them to count as separate peaks [s].
+const CEILING_GAP_SECONDS: f64 = 0.002;
+
 /// Frame the quietest level is read over [s].
 const FLOOR_FRAME_SECONDS: f64 = 0.05;
 
@@ -94,6 +103,38 @@ pub fn clipped_share(recording: &Recording, from: f64, to: f64) -> f64 {
         }
     }
     clipped as f64 / ((last.saturating_sub(first)).max(1) * channels) as f64
+}
+
+/// Whether the window shows light limiting: many separate peaks of one
+/// polarity reaching the very level of the file's peak, where the other
+/// polarity comes to its own less than half as often.
+///
+/// Such peaks are not flat, so [`clipped_share`] does not see them. Limiting
+/// that treats both polarities alike is not told apart from a signal that
+/// simply repeats, and is not reported.
+pub fn limited(recording: &Recording, from: f64, to: f64) -> bool {
+    let channels = recording.channels.max(1);
+    let frame = |t: f64| ((t * recording.sample_rate) as usize).min(recording.frames());
+    let gap = (CEILING_GAP_SECONDS * recording.sample_rate) as usize;
+    (0..channels).any(|channel| {
+        let at = |i: usize| recording.samples[i * channels + channel];
+        let touches = |sign: f32| {
+            let peak = (0..recording.frames()).fold(0.0f32, |a, i| a.max(sign * at(i)));
+            let mut count = 0;
+            let mut last: Option<usize> = None;
+            for i in frame(from)..frame(to) {
+                if peak > 0.0 && sign * at(i) >= CEILING * peak {
+                    if last.is_none_or(|l| i - l > gap) {
+                        count += 1;
+                    }
+                    last = Some(i);
+                }
+            }
+            count
+        };
+        let (up, down) = (touches(1.0), touches(-1.0));
+        up.max(down) >= CEILING_PEAKS && 2 * up.min(down) < up.max(down)
+    })
 }
 
 /// The RMS level the quietest frames of a recording reach [dBFS].
@@ -238,6 +279,20 @@ mod tests {
             .map(|x| (x * 32_768.0).round() as f32 / 32_768.0)
             .collect();
         assert_eq!(clipped_share(&recording(samples), 0.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_ceiling_on_one_side_is_limiting_and_a_wandering_crest_is_not() {
+        // A tone whose crests rise and fall by a fifth.
+        let wandering = || {
+            sine(0.75, 100.0).enumerate().map(|(n, x)| {
+                x * (1.0 + 0.2 * (std::f64::consts::TAU * 0.7 * n as f64 / 48_000.0).sin())
+            })
+        };
+        let held = wandering().map(|x| x.min(0.75) as f32).collect();
+        assert!(limited(&recording(held), 0.0, 1.0));
+        let clean = wandering().map(|x| x as f32).collect();
+        assert!(!limited(&recording(clean), 0.0, 1.0));
     }
 
     #[test]
