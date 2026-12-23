@@ -1829,3 +1829,48 @@ fn two_turbos_on_one_v8_spool_independently_with_different_maps() {
          before={bank1_before:.0} rpm, after={bank1_after:.0} rpm"
     );
 }
+
+/// The three full-load cases the frame rate used to move most.
+fn full_load_cases() -> [(crate::bench::EnginePreset, f64); 3] {
+    use crate::bench::EnginePreset;
+    [
+        (EnginePreset::big_single(), 4_000.0),
+        (EnginePreset::inline_four(), 3_500.0),
+        (EnginePreset::cross_plane_v8(), 5_500.0),
+    ]
+}
+
+#[test]
+fn full_load_results_do_not_depend_on_the_physics_frame_rate() {
+    for (preset, rpm) in full_load_cases() {
+        // IMEP and trapped mass averaged over the last second of three.
+        let run = |hz: f64| {
+            let mut block = preset.block(Environment::default());
+            // Knock control steps the spark once per call and not once per
+            // knocking cycle, which is a frame-rate dependence of the ECU's
+            // own. It is held off so that this measures the gas exchange.
+            block.ecu.knock_step = 0.0;
+            let (mut imep, mut mass) = (0.0, 0.0);
+            for k in 0..(3.0 * hz) as usize {
+                let out = block.update(1.0 / hz, rpm);
+                if k >= (2.0 * hz) as usize {
+                    imep += out.imep / hz;
+                    let close = block.model.valves.intake.close_angle();
+                    mass += block.ring.sample(close).mass / hz;
+                }
+            }
+            (imep, mass)
+        };
+        let (coarse, fine) = (run(240.0), run(1_920.0));
+        for (name, a, b) in [
+            ("IMEP", coarse.0, fine.0),
+            ("trapped mass", coarse.1, fine.1),
+        ] {
+            assert!(
+                (a / b - 1.0).abs() < 0.01,
+                "{}: {name} is {a:.6} at 240 Hz and {b:.6} at 1920 Hz",
+                preset.name
+            );
+        }
+    }
+}

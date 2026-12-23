@@ -36,12 +36,25 @@ use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveD
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 use crate::physics::thermal::{EngineThermal, OilViscosity};
 use crate::physics::thermodynamics::{
-    CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepReport, ThermoState,
-    STOICH_AFR,
+    CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan, StepReport,
+    ThermoState, STOICH_AFR,
 };
 
 /// One cell per crank degree over the full four-stroke cycle.
 pub const PHASE_CELLS: usize = 720;
+
+/// Crank angle the cylinder runs between manifold updates [rad].
+///
+/// The ports and the manifolds are two halves of one coupled system, and this
+/// is how often they exchange. It is an angle and not a time so that the answer
+/// does not depend on who is calling [`EngineBlock::update`] or how often.
+///
+/// Fifteen degrees is the coarsest tried that keeps full-load IMEP within 1 %
+/// between 240 and 1920 Hz frames; at twenty the Big Single is 1.3 % apart.
+/// The ports are held still for the interval, so a coarser one also puts a
+/// step of that width into the exhaust cycle the audio thread plays.
+const MANIFOLD_INTERVAL: f64 = INTERVAL_DEG * PI / 180.0;
+const INTERVAL_DEG: f64 = 15.0;
 
 /// Points in the downsampled cycle handed to the audio thread.
 ///
@@ -1725,52 +1738,108 @@ impl EngineBlock {
             bank.plenum.gamma = self.model.gas.gamma_burned;
             bank.plenum.gas_constant = self.model.gas.r_burned;
         }
-        let ports = self.port_conditions();
-
-        // Destructured so the observer can borrow the ring while the solver
-        // borrows the master; they are disjoint fields of the same struct.
-        let EngineBlock {
-            model,
-            solver,
-            master,
-            ring,
-            environment,
-            ..
-        } = self;
-        let omega = rpm * 2.0 * PI / 60.0;
-
-        let step = solver.step_frame(
-            model,
-            master,
-            omega,
-            frame_dt,
-            &ports,
-            environment,
-            |st, previous_theta| {
-                let flows = model.flows(st, omega, &ports);
-                let theta = st.cylinder.theta;
-                let sample = PhaseSample {
-                    pressure: st.cylinder.pressure(&model.geometry, &model.gas),
-                    temperature: st.cylinder.temperature,
-                    mass: st.cylinder.mass,
-                    volume: model.geometry.safe_volume(theta),
-                    dvolume_dtheta: model.geometry.dvolume_dtheta(theta),
-                    burned_fraction: st.cylinder.burned_fraction,
-                    knock_integral: st.knock_integral,
-                    intake_flow: flows.intake_flow,
-                    exhaust_flow: flows.exhaust_flow,
-                    heat_release: flows.heat_release,
-                    wall_loss: flows.wall_loss,
-                };
-                ring.record_span(previous_theta, theta, sample);
-            },
-        );
-
-        self.update_manifolds(step.plan.dt, rpm);
+        let step = self.step_coupled(rpm, frame_dt);
         self.update_thermal(step.plan.dt, rpm);
         let knocked = step.knocked || self.master.knock_integral >= 1.0;
         self.ecu.update_knock_retard(knocked, step.plan.dt);
         self.assemble_output(rpm, step)
+    }
+
+    /// Runs the cylinder and the manifolds together through one frame.
+    ///
+    /// The frame is cut into [`MANIFOLD_INTERVAL`] pieces. Each one integrates
+    /// the master against the ports as they stand, then advances the plenums and
+    /// pipes over exactly the angle it covered, so neither side is ever more
+    /// than one interval behind the other.
+    fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> StepReport {
+        let omega = rpm * 2.0 * PI / 60.0;
+        let plan = self.solver.budget.plan(frame_dt, omega);
+        let per_piece = ((MANIFOLD_INTERVAL / plan.dtheta).round() as usize).max(1);
+
+        // Each piece is a whole number of the frame's own substeps, the last
+        // taking what is left, so cutting a frame up does not move where the
+        // solver samples. The hair of slack is for rounding: a travel of fifteen
+        // substeps must not plan as sixteen. It also holds a stretched frame's
+        // stretched substep, which a piece is too short to ask for itself.
+        let base_dtheta = self.solver.budget.base_dtheta;
+        if plan.substeps > 0 {
+            self.solver.budget.base_dtheta = plan.dtheta * (1.0 + 1e-9);
+        }
+        let mut remaining = plan.substeps;
+
+        let mut report = StepReport {
+            plan: StepPlan {
+                substeps: 0,
+                ..plan
+            },
+            advanced: 0.0,
+            watchdog_tripped: false,
+            knocked: false,
+            peak_pressure: 0.0,
+        };
+        loop {
+            let ports = self.port_conditions();
+
+            // Destructured so the observer can borrow the ring while the solver
+            // borrows the master; they are disjoint fields of the same struct.
+            let EngineBlock {
+                model,
+                solver,
+                master,
+                ring,
+                environment,
+                ..
+            } = self;
+            // A stopped crank has no substeps to share out, but its plenums
+            // still have the whole frame to settle in.
+            let take = remaining.min(per_piece);
+            let dt = if plan.substeps > 0 {
+                plan.dt * take as f64 / plan.substeps as f64
+            } else {
+                plan.dt
+            };
+            let step = solver.step_frame(
+                model,
+                master,
+                omega,
+                dt,
+                &ports,
+                environment,
+                |st, previous_theta| {
+                    let flows = model.flows(st, omega, &ports);
+                    let theta = st.cylinder.theta;
+                    let sample = PhaseSample {
+                        pressure: st.cylinder.pressure(&model.geometry, &model.gas),
+                        temperature: st.cylinder.temperature,
+                        mass: st.cylinder.mass,
+                        volume: model.geometry.safe_volume(theta),
+                        dvolume_dtheta: model.geometry.dvolume_dtheta(theta),
+                        burned_fraction: st.cylinder.burned_fraction,
+                        knock_integral: st.knock_integral,
+                        intake_flow: flows.intake_flow,
+                        exhaust_flow: flows.exhaust_flow,
+                        heat_release: flows.heat_release,
+                        wall_loss: flows.wall_loss,
+                    };
+                    ring.record_span(previous_theta, theta, sample);
+                },
+            );
+
+            self.update_manifolds(step.plan.dt, rpm);
+
+            report.plan.substeps += step.plan.substeps;
+            report.advanced += step.advanced;
+            report.watchdog_tripped |= step.watchdog_tripped;
+            report.knocked |= step.knocked;
+            report.peak_pressure = report.peak_pressure.max(step.peak_pressure);
+
+            remaining -= take;
+            if remaining == 0 {
+                break;
+            }
+        }
+        self.solver.budget.base_dtheta = base_dtheta;
+        report
     }
 
     /// Advances the block's temperature and re-derives the chamber wall.
