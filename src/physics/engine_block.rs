@@ -1357,7 +1357,8 @@ pub struct EngineBlock {
 
 impl EngineBlock {
     /// Builds a block from a cylinder model and a firing order.
-    pub fn new(model: CylinderModel, firing: FiringOrder, environment: Environment) -> Self {
+    pub fn new(mut model: CylinderModel, firing: FiringOrder, environment: Environment) -> Self {
+        model.gas.mixture = GasProperties::for_fuel(model.fuel(), model.air_fuel_ratio).mixture;
         let banks = firing.bank_count().max(1);
         let per_bank = (firing.len() / banks).max(1);
         // Collector sized to roughly one bank's worth of displacement: big
@@ -1712,7 +1713,7 @@ impl EngineBlock {
             self.model.misfire = false;
             self.model.air_fuel_ratio
         };
-        self.model.gas = GasProperties::for_afr(afr);
+        self.model.gas = GasProperties::for_fuel(self.model.fuel(), afr);
         // Spark timing is the ECU's on an engine that has a coil. A diesel has
         // none: its heat release starts where the Arrhenius integral says, and
         // the latch solves that per cycle. See [`HeatRelease`].

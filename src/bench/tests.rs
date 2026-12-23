@@ -1886,24 +1886,44 @@ fn a_diesel_has_no_spark_to_cut_and_so_never_pops() {
         ..EngineControls::wide_open()
     };
 
+    // Unburnt fuel per cycle, the fuel latched for that cycle, and the mass
+    // that arms a backfire [kg].
     let unburnt = |preset: &EnginePreset, rpm: f64| {
         let block = primed(preset, rpm);
         let mut source = preset.snapshot_source(&block);
-        source
+        let left = source
             .sample(&block, rpm, 1.0 / 240.0, cut)
-            .unburnt_fuel_mass
+            .unburnt_fuel_mass as f64;
+        let threshold = preset
+            .synth_config(&block, 48_000.0)
+            .backfire_fuel_threshold;
+        (left, block.master.latch.fuel_mass, threshold)
     };
 
     let diesel = EnginePreset::turbo_diesel_four();
     let petrol = EnginePreset::inline_four();
-    assert_eq!(
-        unburnt(&diesel, 3_000.0),
-        0.0,
-        "a cut coil sent fuel out of an engine that has no coil"
-    );
+
+    // The diesel burns on regardless, leaving only the Wiebe remainder of
+    // `exp(-a)`, `a` = 5. The 2 % covers the ring's sampling at EVO.
+    let (left, fuel, threshold) = unburnt(&diesel, 3_000.0);
+    let a = diesel
+        .model
+        .combustion
+        .compression()
+        .expect("the diesel preset must be compression-ignition")
+        .efficiency_parameter;
+    let remainder = (-a).exp() * fuel;
     assert!(
-        unburnt(&petrol, 3_000.0) > 0.0,
-        "the petrol four should be pumping its charge out unburnt on a cut"
+        left <= 1.02 * remainder && left < 0.1 * threshold,
+        "a cut coil sent fuel out of an engine that has no coil: {left:e} kg \
+         against a remainder of {remainder:e}"
+    );
+
+    let (left, fuel, threshold) = unburnt(&petrol, 3_000.0);
+    assert!(
+        left >= 0.98 * fuel && left > threshold,
+        "the petrol four should be pumping its full charge out unburnt on a \
+         cut: {left:e} kg of {fuel:e}"
     );
 
     // And on the limiter the same holds for the opposite reason: the

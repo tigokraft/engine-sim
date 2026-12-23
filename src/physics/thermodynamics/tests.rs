@@ -1,4 +1,5 @@
 use super::*;
+use crate::bench::EnginePreset;
 
 fn approx(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() <= tol, "expected {b}, got {a} (tol {tol})");
@@ -18,6 +19,37 @@ fn adiabatic_model() -> CylinderModel {
         wiebe.combustion_efficiency = 0.0;
     }
     m
+}
+
+/// Temperature after a reversible adiabatic change of the unburned charge from
+/// `t0`, with `volume_ratio = v0 / v1` [K].
+///
+/// Solves `integral(t0..t) cv(T)/T dT = R ln(v0 / v1)` by Simpson quadrature
+/// and bisection, so it shares nothing with the RK4 solver but `cv` and `R`.
+fn isentrope_temperature(mixture: &GasMixture, t0: f64, volume_ratio: f64) -> f64 {
+    let entropy = |t: f64| {
+        const PANELS: usize = 2_000;
+        let h = (t - t0) / PANELS as f64;
+        let f = |i: usize| {
+            let temperature = t0 + i as f64 * h;
+            mixture.cv(temperature, 0.0) / temperature
+        };
+        let inner: f64 = (1..PANELS)
+            .map(|i| f(i) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (f(0) + inner + f(PANELS)) * h / 3.0
+    };
+    let target = mixture.r(0.0) * volume_ratio.ln();
+    let (mut lo, mut hi) = (t0, 4.0 * t0);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if entropy(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 #[test]
@@ -271,7 +303,6 @@ fn rk4_reproduces_the_isentrope_on_a_sealed_cylinder() {
 
     let t0 = st.cylinder.temperature;
     let v0 = model.geometry.safe_volume(st.cylinder.theta);
-    let gamma = model.gas.gamma(0.0);
 
     // 180 degrees of compression at 1 degree a step.
     for _ in 0..180 {
@@ -279,7 +310,7 @@ fn rk4_reproduces_the_isentrope_on_a_sealed_cylinder() {
     }
 
     let v1 = model.geometry.safe_volume(st.cylinder.theta);
-    let expected = t0 * (v0 / v1).powf(gamma - 1.0);
+    let expected = isentrope_temperature(&model.gas.mixture, t0, v0 / v1);
     approx(st.cylinder.temperature, expected, 0.05);
     // Mass is exactly conserved with both valves shut.
     approx(
@@ -289,8 +320,8 @@ fn rk4_reproduces_the_isentrope_on_a_sealed_cylinder() {
     );
 }
 
-/// RK4 is fourth order, so quartering the step should cut the error by ~256.
-/// Anything better than 100x confirms we have not silently dropped to a
+/// RK4 is fourth order, so halving the step should cut the error by ~16.
+/// An observed order above 3.7 confirms we have not silently dropped to a
 /// lower-order scheme in the stage construction.
 #[test]
 fn rk4_converges_at_fourth_order() {
@@ -299,7 +330,6 @@ fn rk4_converges_at_fourth_order() {
     let ports = PortConditions::from_environment(&env, &model.gas);
     let solver = Rk4Solver::default();
     let omega = rpm_to_omega(3000.0);
-    let gamma = model.gas.gamma(0.0);
 
     let error_at = |dtheta_deg: f64| -> f64 {
         let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
@@ -311,15 +341,18 @@ fn rk4_converges_at_fourth_order() {
             st = solver.substep(&model, &st, omega, deg(dtheta_deg), &ports);
         }
         let v1 = model.geometry.safe_volume(st.cylinder.theta);
-        (st.cylinder.temperature - t0 * (v0 / v1).powf(gamma - 1.0)).abs()
+        let exact = isentrope_temperature(&model.gas.mixture, t0, v0 / v1);
+        (st.cylinder.temperature - exact).abs()
     };
 
-    let coarse = error_at(4.0);
-    let fine = error_at(1.0);
-    assert!(
-        fine * 100.0 < coarse,
-        "expected ~4th order convergence, got {coarse} -> {fine}"
-    );
+    let errors = [4.0, 2.0, 1.0].map(error_at);
+    for pair in errors.windows(2) {
+        let order = (pair[0] / pair[1]).log2();
+        assert!(
+            order > 3.7,
+            "expected 4th order convergence, got {order:.2} from errors {errors:?} K"
+        );
+    }
 }
 
 #[test]
@@ -344,6 +377,7 @@ fn combustion_raises_pressure_and_temperature() {
         volume: model.geometry.max_volume(),
         gamma: model.gas.gamma_unburned,
         autoignition: None,
+        burn: None,
     };
 
     let before = st.cylinder.pressure(&model.geometry, &model.gas);
@@ -404,6 +438,7 @@ fn two_plug_pressure_trace(combustion: HeatRelease) -> Vec<f64> {
         volume: model.geometry.max_volume(),
         gamma: model.gas.gamma_unburned,
         autoignition: None,
+        burn: None,
     };
 
     let mut trace = Vec::with_capacity(260);
@@ -591,6 +626,7 @@ fn trapped(geometry: &CylinderGeometry, pressure: f64, temperature: f64) -> Cycl
         volume: geometry.max_volume(),
         gamma: 1.38,
         autoignition: None,
+        burn: None,
     }
 }
 
@@ -777,6 +813,7 @@ fn advancing_the_spark_drives_the_knock_integral_up() {
             volume: model.geometry.max_volume(),
             gamma: model.gas.gamma_unburned,
             autoignition: None,
+            burn: None,
         };
         for _ in 0..300 {
             st = solver.substep(&model, &st, omega, deg(1.0), &ports);
@@ -930,6 +967,7 @@ fn full_cycle_breathes_and_stays_bounded() {
                 volume: model.geometry.safe_volume(st.cylinder.theta),
                 gamma: model.gas.gamma(st.cylinder.burned_fraction),
                 autoignition: None,
+                burn: None,
             };
         }
         let p = st.cylinder.pressure(&model.geometry, &model.gas);
@@ -957,4 +995,331 @@ fn a_stopped_engine_does_not_move_the_state() {
     let solver = Rk4Solver::default();
     let st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
     assert_eq!(solver.substep(&model, &st, 0.0, deg(1.0), &ports), st);
+}
+
+/// `m u(T, x)` of the cylinder contents [J].
+fn cylinder_energy(model: &CylinderModel, st: &ThermoState) -> f64 {
+    let c = &st.cylinder;
+    c.mass
+        * model
+            .combustion_of(&st.latch)
+            .mixture()
+            .internal_energy(c.temperature, c.burned_fraction)
+}
+
+/// One cycle of a settled preset with its ports frozen: the fuel energy
+/// trapped and what the first law fails to account for [J].
+///
+/// `retime` is called before every quarter-degree step with the step's number,
+/// to move the model's settings as an ECU would.
+fn first_law_residual(
+    name: &str,
+    rpm: f64,
+    throttle: f64,
+    retime: impl Fn(&mut CylinderModel, usize),
+) -> (f64, f64) {
+    let preset = EnginePreset::find_by_name(name).expect("preset");
+    let mut block = preset.block(Environment::default());
+    block.throttle = throttle;
+    for _ in 0..480 {
+        block.update(1.0 / 480.0, rpm);
+    }
+    let (mut model, ports, env) = (block.model, block.port_conditions(), block.environment);
+    let omega = rpm_to_omega(rpm);
+    let step = deg(0.25);
+    let h = step / omega;
+    let steps = 4 * 720;
+    let mut solver = Rk4Solver::default();
+    solver.budget.base_dtheta = step;
+    let mut st = block.master;
+    let mut count = 0;
+    let mut advance = |model: &mut CylinderModel, st: &mut ThermoState| {
+        retime(model, count);
+        count += 1;
+        solver.step_frame(model, st, omega, h, &ports, &env, |_, _| {});
+    };
+    for _ in 0..6 * steps {
+        advance(&mut model, &mut st);
+    }
+
+    let start = cylinder_energy(&model, &st);
+    let (mut fuel, mut balance) = (0.0_f64, 0.0);
+    for _ in 0..steps {
+        let before = st;
+        advance(&mut model, &mut st);
+        for s in [&before, &st] {
+            let flows = model.flows(s, omega, &ports);
+            let burn = model.combustion_of(&s.latch);
+            let mixture = burn.mixture();
+            let inside = mixture.enthalpy(s.cylinder.temperature, s.cylinder.burned_fraction);
+            let carried = |flow: f64, port: &PortState| {
+                flow * if flow >= 0.0 {
+                    mixture.enthalpy(port.temperature, port.burned_fraction)
+                } else {
+                    inside
+                }
+            };
+            balance += 0.5
+                * h
+                * (flows.heat_release - flows.wall_loss - flows.piston_power
+                    + carried(flows.intake_flow, &ports.intake)
+                    + carried(flows.exhaust_flow, &ports.exhaust));
+        }
+        fuel = fuel.max(st.latch.fuel_mass * model.fuel_lhv);
+    }
+    (fuel, balance - (cylinder_energy(&model, &st) - start))
+}
+
+#[test]
+fn the_first_law_closes_on_every_audited_engine() {
+    for (name, rpm) in [
+        ("Inline-4", 3500.0),
+        ("Cross-plane V8", 3500.0),
+        ("Flat-plane V8", 4500.0),
+        ("V12", 4000.0),
+        ("Turbo Inline-4", 3500.0),
+        ("Turbodiesel I4", 2500.0),
+        ("Big Single", 4000.0),
+    ] {
+        for throttle in [1.0, 0.25] {
+            let (fuel, residual) = first_law_residual(name, rpm, throttle, |_, _| {});
+            assert!(fuel > 100.0, "{name} trapped no fuel");
+            assert!(
+                residual.abs() < 0.005 * fuel,
+                "{name} at {throttle}: {:.3} % of {fuel:.0} J unaccounted for",
+                100.0 * residual / fuel
+            );
+        }
+    }
+}
+
+#[test]
+fn motored_adiabatic_compression_conserves_energy() {
+    let model = adiabatic_model();
+    let env = Environment::default();
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    for burned in [0.0, 0.3, 1.0] {
+        let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+        st.cylinder.theta = PI;
+        st.cylinder.burned_fraction = burned;
+        st.cylinder.mass = env.pressure * model.geometry.max_volume()
+            / (model.gas.mixture.r(burned) * env.temperature);
+        let start = cylinder_energy(&model, &st);
+        let mut work = 0.0;
+        for _ in 0..720 {
+            let before = model.flows(&st, omega, &ports).piston_power;
+            st = solver.substep(&model, &st, omega, deg(0.25), &ports);
+            let after = model.flows(&st, omega, &ports).piston_power;
+            work += 0.5 * (before + after) * deg(0.25) / omega;
+        }
+        let gained = cylinder_energy(&model, &st) - start;
+        assert!(work < 0.0, "compression did no work on the gas");
+        assert!(
+            (gained + work).abs() < 2e-5 * gained,
+            "x = {burned}: gas gained {gained} J from {} J of work",
+            -work
+        );
+    }
+}
+
+#[test]
+fn burnt_fraction_reaches_the_fresh_charge_without_clamping() {
+    let model = adiabatic_model();
+    let env = Environment::default();
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let wiebe = *model.combustion.spark().expect("spark engine");
+    let residual = 0.2;
+
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = wiebe.spark_angle;
+    st.cylinder.burned_fraction = residual;
+    st.latch.fuel_mass = 3e-5;
+    st.latch.dilution = residual;
+    let burn = wiebe.diluted(residual);
+    let mut highest = 0.0_f64;
+    for _ in 0..(burn.duration.to_degrees() / 0.25).ceil() as usize + 40 {
+        st = solver.substep(&model, &st, omega, deg(0.25), &ports);
+        highest = highest.max(st.cylinder.burned_fraction);
+    }
+    let expected = 1.0 - (1.0 - residual) * (-burn.efficiency_parameter).exp();
+    // The Wiebe rate stops dead at the end of the burn, so the last step is
+    // only first-order accurate.
+    approx(st.cylinder.burned_fraction, expected, 5e-4);
+    assert!(highest < 1.0, "the burnt fraction hit its clamp");
+}
+
+#[test]
+fn unburnt_remainder_does_not_depend_on_the_frame_rate() {
+    let rpm = 3_000.0;
+    for preset in [
+        EnginePreset::turbo_diesel_four(),
+        EnginePreset::inline_four(),
+        EnginePreset::two_rotor_wankel(),
+    ] {
+        for hz in [240.0, 480.0, 960.0, 3_840.0] {
+            let mut block = preset.block(Environment::default());
+            for _ in 0..(3.75 * hz) as usize {
+                block.update(1.0 / hz, rpm);
+            }
+            let latch = block.master.latch;
+            // `a` as this cycle's charge dilutes it.
+            let expected: f64 = block
+                .model
+                .combustion_of(&latch)
+                .stages()
+                .map(|(share, stage)| share * (-stage.efficiency_parameter).exp())
+                .sum();
+            // Read just before the exhaust valve opens, after every burn.
+            let evo = block.model.valves.exhaust.open_angle;
+            let x = block.ring.sample(evo - deg(2.0)).burned_fraction;
+            let remaining = (1.0 - x) / (1.0 - latch.dilution);
+            approx(remaining, expected, 0.02 * expected);
+        }
+    }
+}
+
+#[test]
+fn a_substep_ends_exactly_on_every_corner_inside_it() {
+    let mut model = adiabatic_model();
+    // Intake closes 0.2 degrees past the wrap; exhaust opens 0.4 before it.
+    model.valves.intake = ValveEvent::new(deg(500.0), deg(220.2), 0.010, 0.037, 0.65);
+    model.valves.exhaust = ValveEvent::new(deg(719.6), deg(240.0), 0.009, 0.031, 0.60);
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = deg(719.0);
+
+    let first = model
+        .next_corner(&st.latch, st.cylinder.theta, deg(2.0))
+        .expect("exhaust valve opening is inside the step");
+    approx(first, deg(0.6), 1e-12);
+    let second = model
+        .next_corner(&st.latch, deg(719.6), deg(1.4))
+        .expect("intake valve closing is inside what is left");
+    approx(second, deg(0.6), 1e-12);
+    assert_eq!(model.next_corner(&st.latch, deg(0.2), deg(0.8)), None);
+
+    let whole = solver.substep(&model, &st, omega, deg(2.0), &ports);
+    let mut pieces = st;
+    for piece in [first, second, deg(2.0) - first - second] {
+        pieces = solver.substep(&model, &pieces, omega, piece, &ports);
+    }
+    approx(
+        whole.cylinder.temperature,
+        pieces.cylinder.temperature,
+        1e-9,
+    );
+    approx(whole.cylinder.mass, pieces.cylinder.mass, 1e-15);
+}
+
+#[test]
+fn the_first_law_closes_while_the_ecu_retimes_every_frame() {
+    // A new spark, duration and mixture every 15 degrees, which lands several
+    // of them inside every burn.
+    let retime = |model: &mut CylinderModel, step: usize| {
+        if !step.is_multiple_of(60) {
+            return;
+        }
+        let swing = if (step / 60).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let afr = 14.0 + 2.0 * swing;
+        model.air_fuel_ratio = afr;
+        model.gas = GasProperties::for_fuel(model.fuel(), afr);
+        model
+            .combustion
+            .set_spark_timing(deg(340.0 + 8.0 * swing), deg(55.0 + 10.0 * swing));
+    };
+    for (name, rpm) in [("Inline-4", 3500.0), ("2-Rotor Wankel", 4000.0)] {
+        for throttle in [1.0, 0.25] {
+            let (fuel, residual) = first_law_residual(name, rpm, throttle, retime);
+            assert!(fuel > 100.0, "{name} trapped no fuel");
+            assert!(
+                residual.abs() < 0.005 * fuel,
+                "{name} at {throttle}: {:.3} % of {fuel:.0} J unaccounted for",
+                100.0 * residual / fuel
+            );
+        }
+    }
+}
+
+#[test]
+fn a_change_made_mid_burn_waits_for_the_next_cycle() {
+    let spark = CylinderModel::default();
+    let two_plug = CylinderModel {
+        combustion: HeatRelease::TwoPlug(TwoPlugCombustion::new(
+            WiebeProfile::default(),
+            deg(10.0),
+            0.4,
+        )),
+        ..spark
+    };
+    let diesel = EnginePreset::turbo_diesel_four().model;
+    type Change = fn(&mut CylinderModel);
+    let changes: [(&str, Change); 3] = [
+        ("spark", |m| {
+            let duration = m.combustion.duration();
+            m.combustion.set_spark_timing(deg(330.0), duration);
+        }),
+        ("duration", |m| {
+            let angle = m.combustion.commanded_angle();
+            m.combustion.set_spark_timing(angle, deg(80.0));
+        }),
+        ("air-fuel ratio", |m| {
+            m.air_fuel_ratio = 12.0;
+            m.gas = GasProperties::for_fuel(m.fuel(), 12.0);
+        }),
+    ];
+    let env = Environment::default();
+    let omega = rpm_to_omega(3000.0);
+    let h = deg(1.0) / omega;
+
+    for model in [spark, two_plug, diesel] {
+        let ports = PortConditions::from_environment(&env, &model.gas);
+        let mut solver = Rk4Solver::default();
+        let mut advance = |model: &CylinderModel, st: &mut ThermoState| {
+            solver.step_frame(model, st, omega, h, &ports, &env, |_, _| {});
+        };
+        let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+        for _ in 0..3 * 720 {
+            advance(&model, &mut st);
+        }
+        while (st.cylinder.theta - deg(362.0)).abs() > deg(0.5) {
+            advance(&model, &mut st);
+        }
+        assert!(st.latch.fuel_mass > 0.0, "nothing to burn");
+
+        for (what, change) in changes {
+            // A diesel has no spark for the ECU to move.
+            if !model.combustion.is_spark_ignited() && what != "air-fuel ratio" {
+                continue;
+            }
+            let mut changed = model;
+            change(&mut changed);
+            let (mut kept, mut moved) = (st, st);
+            let ivc = model.valves.intake.close_angle();
+            // Up to the step before the next charge is trapped.
+            while !crossed(kept.cylinder.theta, deg(1.0), ivc) {
+                advance(&model, &mut kept);
+                advance(&changed, &mut moved);
+                assert_eq!(kept, moved, "{what} reached the cycle under way");
+            }
+            for _ in 0..360 {
+                advance(&model, &mut kept);
+                advance(&changed, &mut moved);
+            }
+            assert_ne!(
+                kept.cylinder.temperature, moved.cylinder.temperature,
+                "{what} never took effect"
+            );
+        }
+    }
 }
