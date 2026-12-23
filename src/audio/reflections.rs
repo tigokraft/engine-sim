@@ -99,15 +99,15 @@ impl Splitter {
     fn process(&mut self, x: f32) -> Lanes {
         let mut out = SILENT;
         let mut rest = x;
-        for edge in 0..BANDS - 1 {
+        for ((lows, highs), slot) in self.low.iter_mut().zip(&mut self.high).zip(&mut out) {
             let mut low = rest;
-            for section in &mut self.low[edge] {
+            for section in lows {
                 low = section.process(low);
             }
-            for section in &mut self.high[edge] {
+            for section in highs {
                 rest = section.process(rest);
             }
-            out[edge] = low;
+            *slot = low;
         }
         out[BANDS - 1] = rest;
         for (band, sections) in self.align.iter_mut().enumerate() {
@@ -248,24 +248,22 @@ impl Tail {
     fn step(&mut self, input: Lanes) -> (Lanes, Lanes) {
         let mut v = [SILENT; LINES];
         let (mut left, mut right) = (SILENT, SILENT);
-        for i in 0..LINES {
+        for (i, fed_back) in v.iter_mut().enumerate() {
             let y = self.lines[i].read(self.lengths[i] - 1);
             let l = if i & 1 == 0 { 1.0 } else { -1.0 };
             let r = if i & 2 == 0 { 1.0 } else { -1.0 };
             for band in 0..LANES {
                 left[band] += l * y[band];
                 right[band] += r * y[band];
-                v[i][band] = self.gains[i][band] * y[band];
+                fed_back[band] = self.gains[i][band] * y[band];
             }
         }
         // Fast Walsh-Hadamard transform.
         for half in [1, 2, 4] {
             for i in (0..LINES).filter(|i| i & half == 0) {
-                for band in 0..LANES {
-                    let (a, b) = (v[i][band], v[i + half][band]);
-                    v[i][band] = a + b;
-                    v[i + half][band] = a - b;
-                }
+                let (a, b) = (v[i], v[i + half]);
+                v[i] = std::array::from_fn(|band| a[band] + b[band]);
+                v[i + half] = std::array::from_fn(|band| a[band] - b[band]);
             }
         }
         let unit = 1.0 / (LINES as f32).sqrt();

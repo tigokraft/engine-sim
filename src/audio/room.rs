@@ -140,7 +140,7 @@ impl Room {
         let size = self.size();
         let axis = index / 2;
         let mut centre: [f32; 3] = std::array::from_fn(|i| self.lo[i] + 0.5 * size[i]);
-        centre[axis] = if index % 2 == 0 {
+        centre[axis] = if index.is_multiple_of(2) {
             self.lo[axis]
         } else {
             self.hi[axis]
