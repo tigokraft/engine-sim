@@ -7,6 +7,9 @@
 //!     --preset "Cross-plane V8" --na --listen tailpipe --listen chase --env asphalt
 //! cargo run --release --example compare_recording -- idle.wav --cylinders 4 \
 //!     --against other.wav
+//! cargo run --release --example compare_recording -- ramp.wav --from 2 --to 28 \
+//!     --ramp --rpm-range 1100,1800 --cylinders 5 --preset "Inline-4" \
+//!     --listen above:0.15 --env asphalt --throttle 0.3 --throttle 1.0
 //! ```
 //!
 //! Options:
@@ -19,18 +22,24 @@
 //! - `--against FILE`, `--against-from S`, `--against-to S`: a second recording
 //! - `--preset NAME`: a catalogue engine to render
 //! - `--rpm R`: its speed, the recording's by default
-//! - `--throttle T`: its throttle, 0.06 by default
+//! - `--throttle T`: its throttle, 0.06 by default; repeated where the load is
+//!   not known, and each one then counts as another place to render from
+//! - `--ramp`: the speed changes; measure window by window and render a sweep
+//!   that follows it. `--rpm-range` is then where the first window is looked for
+//! - `--window S`: length of those windows [s], 1.5 by default
 //! - `--na`: render it without its supercharger or turbocharger voice
 //! - `--listen P`, `--env E`: a place to render from, repeatable, as in the
-//!   `engine_audio` example; all of them by default
+//!   `engine_audio` example; all of them by default. `--listen above:D` is D
+//!   metres straight above the preset's first tailpipe
 
 use std::env;
+use std::fmt;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 
 use rust_engine_sim::analysis::compare::{
-    common_octaves, compare, measure, Engine, Measurement, Verdict,
+    common_octaves, compare, measure, Difference, Engine, Measurement, Verdict,
 };
 use rust_engine_sim::analysis::render::{read_wav, Recording, RenderPlan};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
@@ -45,6 +54,46 @@ const SETTLE_SECONDS: f64 = 3.0;
 /// Longest stretch of render measured [s].
 const LONGEST_RENDER: f64 = 20.0;
 
+/// How far the speed may move between one window of a ramp and the next, as a
+/// share of it, when looking for it.
+const RAMP_STEP: f64 = 0.2;
+
+/// Speeds that split the summary of a ramp [rev/min].
+const SPEED_SPLITS: [f64; 2] = [2_500.0, 4_000.0];
+
+/// A place to render from, as asked for.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    At(ListeningPosition),
+    /// This far straight above the preset's first tailpipe [m].
+    Above(f32),
+}
+
+impl Place {
+    fn position(self, preset: &EnginePreset) -> Result<ListeningPosition> {
+        Ok(match self {
+            Self::At(position) => position,
+            Self::Above(height) => {
+                let [x, y, z] = *preset
+                    .aperture_positions
+                    .tailpipes
+                    .first()
+                    .context("the preset has no tailpipe")?;
+                ListeningPosition::Custom([x as f32, y as f32, z as f32 + height])
+            }
+        })
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At(position) => write!(f, "{position}"),
+            Self::Above(height) => write!(f, "above:{height}"),
+        }
+    }
+}
+
 struct Options {
     recording: String,
     from: f64,
@@ -58,9 +107,11 @@ struct Options {
     against_to: f64,
     preset: Option<String>,
     rpm: Option<f64>,
-    throttle: f64,
+    throttles: Vec<f64>,
+    ramp: bool,
+    window: f64,
     atmospheric: bool,
-    positions: Vec<ListeningPosition>,
+    positions: Vec<Place>,
     environments: Vec<AcousticEnvironment>,
 }
 
@@ -78,7 +129,9 @@ fn parse() -> Result<Options> {
         against_to: f64::INFINITY,
         preset: None,
         rpm: None,
-        throttle: 0.06,
+        throttles: Vec::new(),
+        ramp: false,
+        window: 1.5,
         atmospheric: false,
         positions: Vec::new(),
         environments: Vec::new(),
@@ -102,9 +155,17 @@ fn parse() -> Result<Options> {
             "--against-to" => options.against_to = value()?.parse()?,
             "--preset" => options.preset = Some(value()?),
             "--rpm" => options.rpm = Some(value()?.parse()?),
-            "--throttle" => options.throttle = value()?.parse()?,
+            "--throttle" => options.throttles.push(value()?.parse()?),
+            "--ramp" => options.ramp = true,
+            "--window" => options.window = value()?.parse()?,
             "--na" => options.atmospheric = true,
-            "--listen" => options.positions.push(value()?.parse()?),
+            "--listen" => {
+                let text = value()?;
+                options.positions.push(match text.strip_prefix("above:") {
+                    Some(height) => Place::Above(height.parse()?),
+                    None => Place::At(text.parse()?),
+                });
+            }
             "--env" => options.environments.push(value()?.parse()?),
             other if options.recording.is_empty() && !other.starts_with("--") => {
                 options.recording = other.to_string();
@@ -114,6 +175,12 @@ fn parse() -> Result<Options> {
     }
     if options.recording.is_empty() || options.against.is_some() == options.preset.is_some() {
         bail!("usage: compare_recording RECORDING.wav (--against OTHER.wav | --preset NAME) ...");
+    }
+    if options.ramp && options.preset.is_none() {
+        bail!("--ramp follows the speed with a render, so it needs --preset");
+    }
+    if options.throttles.is_empty() {
+        options.throttles.push(0.06);
     }
     Ok(options)
 }
@@ -128,16 +195,23 @@ fn preset_named(name: &str) -> Result<EnginePreset> {
         .with_context(|| format!("no preset '{name}'; there are {}", names.join(", ")))
 }
 
-/// Renders the preset at every place and measures each.
+/// One stretch of a render to measure, and the speed it was made at.
+struct Stretch {
+    from: f64,
+    to: f64,
+    rpm: f64,
+}
+
+/// Renders the script at every place and throttle and measures each stretch.
 fn renders(
     options: &Options,
     preset: &EnginePreset,
     engine: Engine,
-    rpm: f64,
-    seconds: f64,
-) -> Result<Vec<(String, Measurement)>> {
+    script: impl Fn(f64) -> RenderScript,
+    stretches: &[Stretch],
+) -> Result<Vec<(String, Vec<Measurement>)>> {
     let positions = if options.positions.is_empty() {
-        ListeningPosition::NAMED.to_vec()
+        ListeningPosition::NAMED.map(Place::At).to_vec()
     } else {
         options.positions.clone()
     };
@@ -146,49 +220,255 @@ fn renders(
     } else {
         options.environments.clone()
     };
-    let length = seconds.min(LONGEST_RENDER) + SETTLE_SECONDS;
-    let script = RenderScript::new(
-        "compare",
-        "one speed held",
-        vec![Segment::hold(length, rpm, options.throttle)],
-    );
     let mut out = Vec::new();
-    for &environment in &environments {
-        for &position in &positions {
-            let mut preset = preset.clone();
-            preset.listening = Listening {
-                position,
-                environment,
-            };
-            if let Err(refused) = preset.listening.listener(&preset.aperture_positions) {
-                eprintln!("skipped: {refused}");
-                continue;
+    for &throttle in &options.throttles {
+        let script = script(throttle);
+        for &environment in &environments {
+            for &place in &positions {
+                let mut preset = preset.clone();
+                preset.listening = Listening {
+                    position: place.position(&preset)?,
+                    environment,
+                };
+                if let Err(refused) = preset.listening.listener(&preset.aperture_positions) {
+                    eprintln!("skipped: {refused}");
+                    continue;
+                }
+                let mut plan = RenderPlan::new(&preset, &script);
+                if options.atmospheric {
+                    plan = plan.with_induction(Induction::NaturallyAspirated);
+                }
+                let render = plan.render();
+                let render = Recording {
+                    samples: render.samples,
+                    channels: render.channels,
+                    sample_rate: render.sample_rate,
+                };
+                let measured = stretches
+                    .iter()
+                    .map(|s| measure(&render, s.from, s.to, engine, Some(s.rpm), options.range))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut label = format!("{place}@{environment}");
+                if options.throttles.len() > 1 {
+                    label.push_str(&format!(" throttle {throttle}"));
+                }
+                out.push((label, measured));
             }
-            let mut plan = RenderPlan::new(&preset, &script);
-            if options.atmospheric {
-                plan = plan.with_induction(Induction::NaturallyAspirated);
-            }
-            let render = plan.render();
-            let render = Recording {
-                samples: render.samples,
-                channels: render.channels,
-                sample_rate: render.sample_rate,
-            };
-            let measured = measure(
-                &render,
-                SETTLE_SECONDS,
-                length,
-                engine,
-                Some(rpm),
-                options.range,
-            )?;
-            out.push((format!("{position}@{environment}"), measured));
         }
     }
     if out.is_empty() {
         bail!("none of the places asked for can exist");
     }
     Ok(out)
+}
+
+/// Renders one speed held, as long as the recording's window.
+fn held(
+    options: &Options,
+    preset: &EnginePreset,
+    engine: Engine,
+    rpm: f64,
+    seconds: f64,
+) -> Result<Vec<(String, Measurement)>> {
+    let length = seconds.min(LONGEST_RENDER) + SETTLE_SECONDS;
+    let out = renders(
+        options,
+        preset,
+        engine,
+        |throttle| {
+            RenderScript::new(
+                "compare",
+                "one speed held",
+                vec![Segment::hold(length, rpm, throttle)],
+            )
+        },
+        &[Stretch {
+            from: SETTLE_SECONDS,
+            to: length,
+            rpm,
+        }],
+    )?;
+    Ok(out
+        .into_iter()
+        .map(|(label, mut m)| (label, m.remove(0)))
+        .collect())
+}
+
+/// Measures a changing recording window by window, looking for each window's
+/// speed near the last one found.
+fn windows(options: &Options, recording: &Recording, engine: Engine) -> Vec<(f64, Measurement)> {
+    let end = options.to.min(recording.seconds());
+    let mut out: Vec<(f64, Measurement)> = Vec::new();
+    let mut missed = 0;
+    let mut from = options.from;
+    while from + options.window <= end + 1e-9 {
+        let range = out.last().map_or(options.range, |(_, m)| {
+            let reach = RAMP_STEP * f64::from(1 + missed);
+            (m.rpm * (1.0 - reach), m.rpm * (1.0 + reach))
+        });
+        match measure(recording, from, from + options.window, engine, None, range) {
+            Ok(m) if m.cycles_found() => {
+                out.push((from, m));
+                missed = 0;
+            }
+            _ => {
+                eprintln!("no speed found in the window at {from} s");
+                missed += 1;
+            }
+        }
+        from += options.window;
+    }
+    out
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    (n > 0).then(|| 0.5 * (values[(n - 1) / 2] + values[n / 2]))
+}
+
+/// Follows a ramp with renders and prints what differs, by speed.
+fn ramp(
+    options: &Options,
+    recording: &Recording,
+    preset: &EnginePreset,
+    engine: Engine,
+) -> Result<()> {
+    let recorded = windows(options, recording, engine);
+    let (Some((start, first)), Some((_, last))) = (recorded.first(), recorded.last()) else {
+        bail!("no window of the ramp could be followed");
+    };
+    let half = 0.5 * options.window;
+    // The render runs on the recording's clock, offset by the settling time.
+    let at = |from: f64| SETTLE_SECONDS + from - start;
+    let script = |throttle: f64| {
+        let mut legs = vec![Segment::hold(SETTLE_SECONDS + half, first.rpm, throttle)];
+        for pair in recorded.windows(2) {
+            legs.push(Segment::ramp(
+                pair[1].0 - pair[0].0,
+                (pair[0].1.rpm, pair[1].1.rpm),
+                (throttle, throttle),
+            ));
+        }
+        legs.push(Segment::hold(half, last.rpm, throttle));
+        RenderScript::new("compare", "a sweep that follows a recording", legs)
+    };
+    let stretches: Vec<Stretch> = recorded
+        .iter()
+        .map(|(from, m)| Stretch {
+            from: at(*from),
+            to: at(*from) + options.window,
+            rpm: m.rpm,
+        })
+        .collect();
+    let cylinders = preset.firing.cylinders.len() as u32;
+    let others = renders(
+        options,
+        preset,
+        Engine {
+            cylinders,
+            pulses: cylinders,
+        },
+        script,
+        &stretches,
+    )?;
+
+    println!(
+        "\n{}{}",
+        preset.name,
+        if options.atmospheric {
+            ", no forced induction"
+        } else {
+            ""
+        }
+    );
+    println!("  against {}:", others.len());
+    for (label, measured) in &others {
+        let found = measured.iter().filter(|m| m.cycles_found()).count();
+        println!(
+            "    {label}: cycles followed in {found} of {} windows",
+            measured.len()
+        );
+    }
+    println!("\n| from [s] | rpm | estimate confidence | correlation | clipping |");
+    println!("|---|---|---|---|---|");
+    for (from, m) in &recorded {
+        println!(
+            "| {from:.1} | {:.0} | {:.2} | {:.2} | {:?} |",
+            m.rpm,
+            m.estimate.map_or(0.0, |e| e.confidence),
+            m.cycles.correlation,
+            m.clipping
+        );
+    }
+
+    let tables: Vec<Vec<Difference>> = recorded
+        .iter()
+        .enumerate()
+        .map(|(i, (_, m))| {
+            let theirs: Vec<Measurement> = others.iter().map(|(_, all)| all[i].clone()).collect();
+            compare(m, &theirs)
+        })
+        .collect();
+    let mut names: Vec<&str> = Vec::new();
+    for row in tables.iter().flatten() {
+        if !names.contains(&row.name.as_str()) {
+            names.push(&row.name);
+        }
+    }
+    let [low, high] = SPEED_SPLITS;
+    let bins = [(0.0, low), (low, high), (high, f64::INFINITY)];
+    println!("\nmedians over the windows in each speed range: recording / renders");
+    println!("an order marked * holds no line in most of those windows\n");
+    print!("| measure |");
+    for (lo, hi) in bins {
+        let count = recorded
+            .iter()
+            .filter(|(_, m)| m.rpm >= lo && m.rpm < hi)
+            .count();
+        if hi.is_finite() {
+            print!(" {lo:.0}-{hi:.0} rpm ({count}) |");
+        } else {
+            print!(" over {lo:.0} rpm ({count}) |");
+        }
+    }
+    println!(" windows higher/lower/agrees/depends |");
+    println!("|---|---|---|---|---|");
+    for name in names {
+        print!("| {name} |");
+        let rows: Vec<(f64, &Difference)> = recorded
+            .iter()
+            .zip(&tables)
+            .filter_map(|((_, m), t)| Some((m.rpm, t.iter().find(|r| r.name == name)?)))
+            .collect();
+        for (lo, hi) in bins {
+            let inside: Vec<&Difference> = rows
+                .iter()
+                .filter(|(rpm, _)| *rpm >= lo && *rpm < hi)
+                .map(|&(_, r)| r)
+                .collect();
+            let mine = median(inside.iter().filter_map(|r| r.recording).collect());
+            let least = median(inside.iter().filter_map(|r| Some(r.renders?.0)).collect());
+            let most = median(inside.iter().filter_map(|r| Some(r.renders?.1)).collect());
+            let bare = |count: usize| if count * 2 > inside.len() { "*" } else { "" };
+            print!(
+                " {}{} / {}{} |",
+                number(mine),
+                bare(inside.iter().filter(|r| r.bare_recording).count()),
+                span(least.zip(most)),
+                bare(inside.iter().filter(|r| r.bare_renders).count()),
+            );
+        }
+        let count = |v: Verdict| rows.iter().filter(|(_, r)| r.verdict == v).count();
+        println!(
+            " {}/{}/{}/{} |",
+            count(Verdict::Higher),
+            count(Verdict::Lower),
+            count(Verdict::Agrees),
+            count(Verdict::Depends)
+        );
+    }
+    Ok(())
 }
 
 fn describe(label: &str, m: &Measurement) {
@@ -212,9 +492,10 @@ fn describe(label: &str, m: &Measurement) {
         if m.cycles_found() { "" } else { " (NOT FOUND)" }
     );
     println!(
-        "  clipped         {:.3} % ({:?})",
+        "  clipped         {:.3} % ({:?}){}",
         100.0 * m.clipped_share,
-        m.clipping
+        m.clipping,
+        if m.limited { ", peaks limited" } else { "" }
     );
     println!(
         "  quietest 50 ms  {:.1} dBFS (noise floor is no higher)",
@@ -250,6 +531,10 @@ fn main() -> Result<()> {
         cylinders,
         pulses: if options.uneven { 1 } else { cylinders },
     };
+    if options.ramp {
+        let preset = preset.context("--ramp needs --preset")?;
+        return ramp(&options, &recording, &preset, engine);
+    }
     let recorded = measure(
         &recording,
         options.from,
@@ -263,11 +548,16 @@ fn main() -> Result<()> {
     let others = match (&preset, &options.against) {
         (Some(preset), _) => {
             let rpm = options.rpm.unwrap_or(recorded.rpm);
-            let others = renders(&options, preset, engine, rpm, recorded.seconds)?;
+            let cylinders = preset.firing.cylinders.len() as u32;
+            let theirs = Engine {
+                cylinders,
+                pulses: if options.uneven { 1 } else { cylinders },
+            };
+            let others = held(&options, preset, theirs, rpm, recorded.seconds)?;
             println!(
-                "\n{} at {rpm:.0} rpm, throttle {}{}",
+                "\n{} at {rpm:.0} rpm, throttle {:?}{}",
                 preset.name,
-                options.throttle,
+                options.throttles,
                 if options.atmospheric {
                     ", no forced induction"
                 } else {
