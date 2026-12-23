@@ -90,6 +90,9 @@ pub struct Row {
     pub value: Option<f64>,
     /// Measured, but on audio that clipped a little.
     pub suspect: bool,
+    /// For an order: no line stands clear of the bands beside it, so the value
+    /// is what else is there and only bounds a line from above.
+    pub bare: bool,
 }
 
 /// Everything measured about one stretch of audio.
@@ -138,6 +141,7 @@ impl Measurement {
                 value: (!refused && db > SILENCE_DB && total > 0.0)
                     .then(|| db - 10.0 * total.log10()),
                 suspect,
+                bare: false,
             })
             .chain(self.others.iter().cloned())
             .collect()
@@ -181,6 +185,7 @@ pub fn measure(
         kind,
         value: value.filter(|_| kept || !spectral),
         suspect: suspect && spectral,
+        bare: false,
     };
 
     let mut others = Vec::new();
@@ -195,28 +200,29 @@ pub fn measure(
         .collect();
     let window = ((ORDER_WINDOW_SECONDS * rate) as usize).next_power_of_two();
     let firing = 0.5 * f64::from(engine.cylinders);
-    let balance = (mono.len() >= window).then(|| {
-        let mut table = track_windowed(mono, rate, &curve, &orders, window);
-        // A line that does not lift its band clear of the bands beside it is
-        // the difference of two noise readings, not a line.
-        for level in &mut table.levels {
-            if level.mean_db < level.background_db + LINE_PROMINENCE_DB {
-                level.line_db = SILENCE_DB;
-            }
-        }
-        table.line_balance(firing)
-    });
+    // The level in each order's band, which is defined whether or not a line
+    // stands in it; a line's own level is not, and most orders of a real
+    // engine would drop out of the table.
+    let table = (mono.len() >= window).then(|| track_windowed(mono, rate, &curve, &orders, window));
+    let balance = table
+        .as_ref()
+        .map(|t| t.balance(firing))
+        .filter(|b| b.reference_db > SILENCE_DB);
     for &order in orders.iter().filter(|&&o| o != firing) {
-        let value = balance
+        let value = balance.as_ref().and_then(|b| b.at(order));
+        let bare = table
             .as_ref()
-            .filter(|b| b.reference_db > SILENCE_DB)
-            .and_then(|b| b.at(order));
-        others.push(row(
-            format!("order {order} re {firing} [dB]"),
-            Kind::Level,
-            value,
-            true,
-        ));
+            .and_then(|t| t.level(order))
+            .is_some_and(|l| l.mean_db < l.background_db + LINE_PROMINENCE_DB);
+        others.push(Row {
+            bare,
+            ..row(
+                format!("order {order} re {firing} [dB]"),
+                Kind::Level,
+                value,
+                true,
+            )
+        });
     }
 
     for share in periodic_shares(mono, rate, &cycles, &SHARE_BANDS_HZ) {
@@ -335,7 +341,7 @@ pub enum Verdict {
     Agrees,
     /// The answer changes with where the recording is supposed to be from.
     Depends,
-    /// One side or the other has no number.
+    /// The recording, or every render, has no number.
     Unmeasured,
 }
 
@@ -349,7 +355,14 @@ pub struct Difference {
     /// Least and greatest of render less recording.
     pub difference: Option<(f64, f64)>,
     pub verdict: Verdict,
+    /// How many of the renders had a number to compare; the verdict speaks for
+    /// those alone.
+    pub places: usize,
     pub suspect: bool,
+    /// The recording shows no order line here.
+    pub bare_recording: bool,
+    /// No render shows one.
+    pub bare_renders: bool,
 }
 
 /// Holds a recording against renders of it from several places.
@@ -371,14 +384,13 @@ pub fn compare(recording: &Measurement, renders: &[Measurement]) -> Vec<Differen
                 .filter_map(|t| t.iter().find(|r| r.name == row.name))
                 .collect();
             let values: Vec<f64> = theirs.iter().filter_map(|r| r.value).collect();
-            let complete = !renders.is_empty() && values.len() == renders.len();
             let differences: Vec<f64> = row.value.map_or_else(Vec::new, |mine| {
                 values
                     .iter()
                     .map(|&v| row.kind.difference(mine, v))
                     .collect()
             });
-            let difference = span(&differences).filter(|_| complete);
+            let difference = span(&differences);
             let tolerance = row.kind.tolerance();
             let verdict = match difference {
                 None => Verdict::Unmeasured,
@@ -389,6 +401,9 @@ pub fn compare(recording: &Measurement, renders: &[Measurement]) -> Vec<Differen
             };
             Difference {
                 suspect: row.suspect || theirs.iter().any(|r| r.suspect),
+                places: differences.len(),
+                bare_recording: row.bare,
+                bare_renders: !theirs.is_empty() && theirs.iter().all(|r| r.bare),
                 name: row.name,
                 recording: row.value,
                 renders: span(&values),

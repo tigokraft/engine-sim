@@ -109,9 +109,9 @@ fn noise_is_not_read_as_order_lines() {
         *s += 0.05 * noise.next_bipolar();
     }
     let rows = read(&noisy).rows(&[]);
-    let value = |name: &str| rows.iter().find(|r| r.name == name).expect("a row").value;
+    let bare = |name: &str| rows.iter().find(|r| r.name == name).expect("a row").bare;
     for order in ["0.5", "1.5", "2.5", "5", "7"] {
-        assert_eq!(value(&format!("order {order} re 4 [dB]")), None, "{order}");
+        assert!(bare(&format!("order {order} re 4 [dB]")), "{order}");
     }
-    assert!(value("order 8 re 4 [dB]").is_some());
+    assert!(!bare("order 8 re 4 [dB]"));
 }

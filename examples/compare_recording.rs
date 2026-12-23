@@ -306,6 +306,7 @@ fn main() -> Result<()> {
     println!("\n  octave shares are of the {common:?} Hz octaves\n");
     println!("| measure | recording | other | other - recording | verdict |");
     println!("|---|---|---|---|---|");
+    println!("an order marked * holds no line: the value is what else is in its band\n");
     for row in compare(&recorded, &measurements) {
         let verdict = match row.verdict {
             Verdict::Higher => "HIGHER",
@@ -314,12 +315,20 @@ fn main() -> Result<()> {
             Verdict::Depends => "depends on place",
             Verdict::Unmeasured => "-",
         };
+        let mark = |bare: bool| if bare { "*" } else { "" };
+        let short = if row.places > 0 && row.places < measurements.len() {
+            format!(" ({} of {})", row.places, measurements.len())
+        } else {
+            String::new()
+        };
         println!(
-            "| {}{} | {} | {} | {} | {verdict} |",
+            "| {}{} | {}{} | {}{} | {} | {verdict}{short} |",
             row.name,
             if row.suspect { " (clipping?)" } else { "" },
             number(row.recording),
+            mark(row.bare_recording),
             span(row.renders),
+            mark(row.bare_renders),
             span(row.difference),
         );
     }
