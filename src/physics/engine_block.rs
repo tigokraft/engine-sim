@@ -49,12 +49,14 @@ pub const PHASE_CELLS: usize = 720;
 /// is how often they exchange. It is an angle and not a time so that the answer
 /// does not depend on who is calling [`EngineBlock::update`] or how often.
 ///
-/// Fifteen degrees is the coarsest tried that keeps full-load IMEP within 1 %
-/// between 240 and 1920 Hz frames; at twenty the Big Single is 1.3 % apart.
-/// The ports are held still for the interval, so a coarser one also puts a
-/// step of that width into the exhaust cycle the audio thread plays.
+/// Five degrees, for agreement between frame rates. Knock control sits on a
+/// threshold, so it magnifies whatever the gas exchange differs by: from 240 to
+/// 1920 Hz the Big Single's mean knock retard is within 0.25 % at five degrees
+/// and 0.8 % at fifteen. The ports are also held still for the interval, so a
+/// coarser one puts a wider step into the exhaust cycle the audio thread plays.
+/// It costs at most about a sixth more than fifteen degrees does.
 const MANIFOLD_INTERVAL: f64 = INTERVAL_DEG * PI / 180.0;
-const INTERVAL_DEG: f64 = 15.0;
+const INTERVAL_DEG: f64 = 5.0;
 
 /// Points in the downsampled cycle handed to the audio thread.
 ///
