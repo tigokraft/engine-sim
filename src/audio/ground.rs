@@ -219,7 +219,8 @@ impl Bounce {
         });
         Self {
             source: index,
-            delay: ((path / SPEED_OF_SOUND_AIR * sample_rate).round() as usize).saturating_sub(LEAD),
+            delay: ((path / SPEED_OF_SOUND_AIR * sample_rate).round() as usize)
+                .saturating_sub(LEAD),
             taps,
         }
     }
