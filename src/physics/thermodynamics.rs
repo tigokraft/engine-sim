@@ -1895,7 +1895,7 @@ impl CylinderModel {
             let distance = wrap_cycle(angle - from);
             if distance > CORNER_TOLERANCE
                 && distance < dtheta - CORNER_TOLERANCE
-                && first.map_or(true, |nearest| distance < nearest)
+                && first.is_none_or(|nearest| distance < nearest)
             {
                 first = Some(distance);
             }
