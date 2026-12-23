@@ -25,9 +25,10 @@
 //! where `u(T, x)` is the sensible internal energy of the cylinder contents and
 //! `h_j` the sensible enthalpy of stream `j` evaluated at *its own* upstream
 //! state, both from the one [`GasMixture`](super::gas_mixture::GasMixture), and
-//! `x_res` the residual burnt fraction trapped at intake valve close. Writing the flux term as `m_dot_j (h_j - u)` rather than `m_dot_j h_j`
-//! folds the `u dm/dt` bookkeeping in, which is what keeps a pure blowdown
-//! (no heat, no work) isentropic to round-off.
+//! `x_res` the residual burnt fraction trapped at intake valve close. Writing
+//! the flux term as `m_dot_j (h_j - u)` rather than `m_dot_j h_j` folds the
+//! `u dm/dt` bookkeeping in, which is what keeps a pure blowdown (no heat, no
+//! work) isentropic to round-off.
 //!
 //! Everything is SI: metres, kilograms, seconds, Kelvin, Pascals, radians.
 
