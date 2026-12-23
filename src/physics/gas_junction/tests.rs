@@ -1,4 +1,5 @@
 use super::*;
+use crate::physics::gas_duct::{Boundary, Wall};
 
 const AIR: Gas = Gas {
     gamma: 1.4,
@@ -357,5 +358,112 @@ fn junction_at_rest_stays_at_rest() {
             assert!(w.velocity.abs() < 1e-9, "{}", w.velocity);
             assert_close(w.pressure, P0, 1e-11, "pressure");
         }
+    }
+}
+
+/// A four-into-one exhaust with its valves opening in turn at 6000 rpm, run for
+/// `seconds` one 48 kHz sample at a time. Returns cells, substeps used, and
+/// the substeps rejected and cells dropped to first order on the way.
+fn run_manifold(dx: f64, seconds: f64) -> (usize, usize, u64, u64) {
+    let gas = Gas {
+        gamma: 1.35,
+        gas_constant: 287.0,
+    };
+    let mut network = GasNetwork::new(gas);
+    let mut cells = 0;
+    let mut pipe = |network: &mut GasNetwork, length: f64, diameter: f64| {
+        let n = (length / dx).round() as usize;
+        cells += n;
+        let area = std::f64::consts::FRAC_PI_4 * diameter * diameter;
+        let mut duct = GasDuct::new(length, &vec![area; n + 1], gas);
+        duct.fill(Primitive {
+            density: gas.density(P0, 800.0),
+            velocity: 0.0,
+            pressure: P0,
+            burned_fraction: 1.0,
+        });
+        duct.set_wall(Wall {
+            friction_factor: 0.02,
+            heat_transfer_coefficient: 60.0,
+            temperature: 600.0,
+        });
+        network.add_duct(duct)
+    };
+    let primaries: Vec<usize> = (0..4).map(|_| pipe(&mut network, 0.45, 0.038)).collect();
+    let collector = pipe(&mut network, 0.3, 0.055);
+    let tail = pipe(&mut network, 2.0, 0.06);
+    let valves: Vec<usize> = primaries
+        .iter()
+        .map(|&p| network.add_valve((p, End::Left)))
+        .collect();
+    let mut ports: Vec<Port> = primaries.iter().map(|&p| (p, End::Right)).collect();
+    ports.push((collector, End::Left));
+    network.add_junction(1.5e-4, &ports);
+    network.join((collector, End::Right), (tail, End::Left));
+    network.duct_mut(tail).set_boundary(
+        End::Right,
+        Boundary::Open {
+            pressure: P0,
+            temperature: 300.0,
+            burned_fraction: 0.0,
+        },
+    );
+
+    let cycle = 120.0 / 6000.0;
+    let mut substeps = 0;
+    for sample in 0..(seconds * 48_000.0) as usize {
+        let time = sample as f64 / 48_000.0;
+        for (k, &valve) in valves.iter().enumerate() {
+            // Open for a third of the cycle, blowing down as it goes.
+            let phase = (time / cycle + 0.25 * k as f64).fract() * 3.0;
+            let (area, pressure) = if phase < 1.0 {
+                let lift = (std::f64::consts::PI * phase).sin();
+                (6e-4 * lift * lift, P0 * (1.1 + 3.0 * (-5.0 * phase).exp()))
+            } else {
+                (0.0, P0)
+            };
+            network.set_valve_area(valve, area);
+            network.set_cylinder(
+                valve,
+                ValveCylinder {
+                    pressure,
+                    temperature: 1100.0,
+                    burned_fraction: 1.0,
+                },
+            );
+        }
+        substeps += network.step(1.0 / 48_000.0).unwrap();
+    }
+    let fallbacks = (0..6)
+        .map(|d| network.duct(d).first_order_fallbacks())
+        .sum();
+    (cells, substeps, network.rejected_substeps(), fallbacks)
+}
+
+/// Seconds this thread has spent on a processor, where Linux will say, so that
+/// a busy machine does not inflate the cost; wall time otherwise.
+fn processor_seconds(since: std::time::Instant) -> f64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .map_or_else(|| since.elapsed().as_secs_f64(), |ns| ns * 1e-9)
+}
+
+#[test]
+#[ignore = "a measurement, not a check: run with --ignored --nocapture"]
+fn report_manifold_cost() {
+    for dx in [0.01, 0.02] {
+        let seconds = 0.5;
+        let clock = std::time::Instant::now();
+        let start = processor_seconds(clock);
+        let (cells, substeps, rejected, fallbacks) = run_manifold(dx, seconds);
+        let busy = processor_seconds(clock) - start;
+        println!(
+            "4-into-1 at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz, {rejected} rejected substeps, {fallbacks} first-order cells",
+            dx * 1e3,
+            substeps as f64 / (seconds * 48_000.0),
+            1e9 * busy / (cells * substeps) as f64,
+            busy / seconds
+        );
     }
 }
