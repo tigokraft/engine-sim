@@ -1846,9 +1846,8 @@ fn full_load_results_do_not_depend_on_the_physics_frame_rate() {
         // IMEP and trapped mass averaged over the last second of three.
         let run = |hz: f64| {
             let mut block = preset.block(Environment::default());
-            // Knock control steps the spark once per call and not once per
-            // knocking cycle, which is a frame-rate dependence of the ECU's
-            // own. It is held off so that this measures the gas exchange.
+            // Knock control is held off so that this measures the gas exchange
+            // alone: the loop sits on a threshold and has its own tests.
             block.ecu.knock_step = 0.0;
             let (mut imep, mut mass) = (0.0, 0.0);
             for k in 0..(3.0 * hz) as usize {
