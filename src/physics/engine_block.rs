@@ -1862,18 +1862,17 @@ impl EngineBlock {
     fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> StepReport {
         let omega = rpm * 2.0 * PI / 60.0;
         let plan = self.solver.budget.plan(frame_dt, omega);
-        let per_piece = ((MANIFOLD_INTERVAL / plan.dtheta).round() as usize).max(1);
 
-        // Each piece is a whole number of the frame's own substeps, the last
-        // taking what is left, so cutting a frame up does not move where the
-        // solver samples. The hair of slack is for rounding: a travel of fifteen
-        // substeps must not plan as sixteen. It also holds a stretched frame's
-        // stretched substep, which a piece is too short to ask for itself.
+        // The frame is cut by angle and each piece plans its own substeps, so
+        // when the ports are refreshed does not depend on how finely the
+        // cylinder is solved. A stretched frame keeps its stretched substep,
+        // which a piece is too short to ask for itself.
         let base_dtheta = self.solver.budget.base_dtheta;
-        if plan.substeps > 0 {
+        if plan.stretched {
             self.solver.budget.base_dtheta = plan.dtheta * (1.0 + 1e-9);
         }
-        let mut remaining = plan.substeps;
+        let travel = plan.dtheta * plan.substeps as f64;
+        let mut remaining = travel;
 
         let mut report = StepReport {
             plan: StepPlan {
@@ -1899,15 +1898,19 @@ impl EngineBlock {
                 environment,
                 ..
             } = self;
-            // A stopped crank has no substeps to share out, but its plenums
-            // still have the whole frame to settle in.
-            let take = remaining.min(per_piece);
-            let dt = if plan.substeps > 0 {
-                plan.dt * take as f64 / plan.substeps as f64
+            // A stopped crank has no angle to share out, but its plenums still
+            // have the whole frame to settle in. A sliver left by rounding
+            // goes with the piece before it.
+            let take = if remaining <= MANIFOLD_INTERVAL * (1.0 + 1e-6) {
+                remaining
+            } else {
+                MANIFOLD_INTERVAL
+            };
+            let dt = if travel > 0.0 {
+                plan.dt * take / travel
             } else {
                 plan.dt
             };
-            let covered = plan.dtheta * take as f64;
             // What the master exchanged over this piece, straight from the
             // solver: its ring cells are still being filled, and reading part
             // of one would hand the manifolds gas that never moved.
@@ -1935,7 +1938,7 @@ impl EngineBlock {
                         heat_release: flows.heat_release,
                         wall_loss: flows.wall_loss,
                     };
-                    let share = wrap_cycle(theta - previous_theta) / covered;
+                    let share = wrap_cycle(theta - previous_theta) / take;
                     own.add_step(ports_mean, st.cylinder.temperature, share);
                     ring.record_step(previous_theta, theta, sample);
                     ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
@@ -1951,7 +1954,7 @@ impl EngineBlock {
             report.peak_pressure = report.peak_pressure.max(step.peak_pressure);
 
             remaining -= take;
-            if remaining == 0 {
+            if remaining <= 0.0 {
                 break;
             }
         }
