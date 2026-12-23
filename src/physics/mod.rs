@@ -1,6 +1,7 @@
 //! Zero-dimensional engine physics.
 //!
 //! - [`cylinder`] — slider-crank kinematics and the `[theta, T, m, x_b]` state.
+//! - [`gas_mixture`] — temperature-dependent properties of charge and products.
 //! - [`intake`] — the throttle body orifice and the 0D intake plenum whose
 //!   pressure is the cylinders' intake boundary condition.
 //! - [`thermodynamics`] — Wiebe/Woschni/valve derivatives and the RK4 solver.
@@ -15,6 +16,7 @@ pub mod compressor;
 pub mod control;
 pub mod cylinder;
 pub mod engine_block;
+pub mod gas_mixture;
 pub mod intake;
 pub mod plumbing;
 pub mod rotor;
