@@ -65,6 +65,7 @@ pub mod intake_voice;
 pub mod listening;
 pub mod propagation;
 pub mod radiation;
+pub mod reflections;
 pub mod room;
 pub mod stream;
 pub mod structure;
