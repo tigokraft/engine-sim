@@ -252,8 +252,15 @@ fn the_tail_starts_with_what_diffuse_theory_has_still_to_come() {
 
 #[test]
 fn a_room_never_gains_energy() {
-    for (name, room) in enclosed().into_iter().chain([("street", Room::street())]) {
-        let mut acoustics = solve(&room, [1.0, -0.5, 1.2]);
+    let pipe = point([0.0, -2.2, 0.35]);
+    let driver = Listener::new([-0.37, -0.3, 1.15]);
+    let cabin = RoomAcoustics::cabin(&Room::cabin(), &Body::car(), &[pipe], &driver, FS);
+    let places = enclosed()
+        .into_iter()
+        .chain([("street", Room::street())])
+        .map(|(name, room)| (name, solve(&room, [1.0, -0.5, 1.2])))
+        .chain([("cabin", cabin)]);
+    for (name, mut acoustics) in places {
         let mut noise = Noise::new(7);
         let mut second = |acoustics: &mut RoomAcoustics, driven: bool| -> f64 {
             (0..FS as usize)
