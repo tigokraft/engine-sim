@@ -1855,7 +1855,7 @@ impl EngineBlock {
                 dt,
                 &ports,
                 environment,
-                |st, previous_theta| {
+                |st, previous_theta, _| {
                     let flows = model.flows(st, omega, &ports);
                     let theta = st.cylinder.theta;
                     let sample = PhaseSample {
