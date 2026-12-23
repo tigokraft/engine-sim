@@ -2324,18 +2324,24 @@ impl Rk4Solver {
 
         for _ in 0..plan.substeps {
             let previous_theta = st.cylinder.theta;
-            let next = self.substep(model, st, omega, plan.dtheta, ports);
-            *st = next;
-
-            // Latching happens on the substep that crosses IVC, so the reference
-            // is the genuinely trapped charge and not a coarse-step average.
-            if crossed(
-                previous_theta,
-                plan.dtheta,
-                model.valves.intake.close_angle(),
-            ) {
+            // The references are read from the charge as it stands at intake
+            // valve close, part way through the substep that reaches it.
+            let ivc = model.valves.intake.close_angle();
+            if crossed(previous_theta, plan.dtheta, ivc) {
+                let distance = wrap_cycle(ivc - previous_theta);
+                // A hair behind the start wraps to nearly a whole cycle.
+                let before = if distance < plan.dtheta {
+                    distance
+                } else {
+                    0.0
+                };
+                *st = self.substep(model, st, omega, before, ports);
                 self.latch_cycle(model, st, omega);
+                *st = self.substep(model, st, omega, plan.dtheta - before, ports);
+            } else {
+                *st = self.substep(model, st, omega, plan.dtheta, ports);
             }
+
             // The exhaust valve cracking open ends the cycle's knock window.
             if crossed(previous_theta, plan.dtheta, model.valves.exhaust.open_angle) {
                 st.knock_integral = 0.0;
