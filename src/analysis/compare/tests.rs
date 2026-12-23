@@ -172,3 +172,19 @@ fn engines_with_other_cylinder_counts_share_the_firing_harmonics_alone() {
     assert!(table.iter().any(|r| r.name == "firing harmonic 2 [dB]"));
     assert!(table.iter().all(|r| !r.name.starts_with("order ")));
 }
+
+#[test]
+fn every_listed_recording_says_where_it_came_from_and_on_what_terms() {
+    let list: toml::Value =
+        toml::from_str(include_str!("../../../docs/measurements/recordings.toml"))
+            .expect("readable");
+    let recordings = list["recording"].as_array().expect("a list");
+    assert!(recordings.len() >= 5);
+    for r in recordings {
+        for key in ["id", "url", "licence", "credit"] {
+            let value = r.get(key).and_then(toml::Value::as_str);
+            assert!(value.is_some_and(|v| !v.is_empty()), "{key} of {r:?}");
+        }
+        assert!(r.get("unknown").and_then(toml::Value::as_array).is_some());
+    }
+}

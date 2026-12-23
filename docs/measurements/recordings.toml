@@ -1,0 +1,174 @@
+# Recordings used as references. No audio is kept in this repository.
+#
+# "stated" fields are what the source page or the file itself says. "inferred"
+# fields are our reading and may be wrong. Windows are in seconds from the start
+# of the file. Speeds called "measured" come from examples/compare_recording.rs.
+
+[[recording]]
+id = "s65"
+url = "https://archive.org/details/2008-bmw-m3-e92-s65-exhaust-sound-recordings"
+licence = "CC BY 4.0"
+credit = "Nate Lee"
+files = ["IDLE.WAV", "DJI_02_20240428_090953.WAV"]
+stated = { engine = "2008 BMW M3 E92, S65 4.0 L naturally aspirated V8", microphone = "DJI Lavalier and receiver", place = "outdoor driving", date = "2024-04-28" }
+inferred = { crank = "cross-plane" }
+unknown = ["microphone position", "exhaust stock or modified", "throttle"]
+usable = [{ file = "IDLE.WAV", from = 0.0, to = 91.0, note = "idle, measured 773 to 797 rpm" }]
+faults = [
+  "the driving file is clipped: 5.9 % of samples overall, 10.4 % from 300 to 400 s; not used",
+  "nothing is known of the lavalier's or recorder's low cut",
+]
+
+[[recording]]
+id = "zenodo-idles"
+url = "https://zenodo.org/records/18777405"
+doi = "10.5281/zenodo.18777405"
+licence = "CC BY 4.0"
+credit = "Dejan Ciric and Marko Milivojcevic"
+files = ["PetrolClean (137 files)", "DieselClean (183 files)"]
+stated = { engine = "petrol or diesel by folder", place = "entrance to an underground garage", state = "stationary idle", format = "44.1 kHz, 16-bit, mono" }
+inferred = { cylinders = "four" }
+unknown = ["make and model", "cylinder count", "microphone position and type"]
+usable = [
+  { file = "PetrolClean/REC25.wav", from = 0.0, to = 5.0, note = "measured 809 rpm if a four" },
+  { file = "PetrolClean/REC19.wav", from = 0.0, to = 5.0, note = "measured 761 rpm if a four" },
+  { file = "DieselClean/REC51.wav", from = 0.0, to = 5.0, note = "measured 750 rpm if a four" },
+]
+faults = [
+  "the three files used were chosen as the steadiest of the first 40 in each folder, so they are not a fair sample",
+]
+
+[[recording]]
+id = "sse-vehicles"
+url = "https://archive.org/details/SSE_Library_VEHICLES"
+licence = "CC0"
+credit = "USC / Sunset Editorial library, digitised by Craig Smith"
+files = [
+  "Harley Davidson motorcycle start and away",
+  "1972 Porsche drive by fastw",
+  "1972 Porsche in fast; idle; stop",
+]
+stated = { source = "transferred from 35 mm magnetic film", format = "48 kHz, 24-bit, mono" }
+inferred = { porsche_engine = "air-cooled flat six" }
+unknown = ["motorcycle model", "car model and engine", "microphone position", "place"]
+usable = [{ file = "1972 Porsche in fast; idle; stop", from = 9.0, to = 13.0, note = "speed found only here, weakly" }]
+faults = [
+  "no speed could be found for the Harley's idle, so it was not compared",
+  "film transfer: response and speed accuracy unknown",
+]
+
+[[recording]]
+id = "volvo-s60-ramp"
+url = "https://freesound.org/people/el-bee/sounds/644878/"
+licence = "CC BY-NC 4.0 (non-commercial)"
+credit = "Arto Koivisto"
+files = ["644878__el-bee__volvo-s60-test-ramp-exhaust-mke600.wav"]
+stated = { engine = "first-generation Volvo S60, 2.4 L inline 5", exhaust = "stock", road = "second gear, uphill, straight asphalt", manoeuvre = "acceleration, deceleration after 6000 rpm", microphone = "Sennheiser MKE600 in a Rode Blimp", position = "right above the exhaust pipe, pointing down at the open end, tip 'approx. 10-15 away' (no unit)", format = "96 kHz, 24-bit, mono", noise = "exhaust airflow noise past 4000 rpm" }
+inferred = { throttle = "partial: the pull takes about 25 s in second gear", distance = "between 10 cm and 15 inches" }
+unknown = ["throttle", "unit of the microphone distance", "shape of the car body around the pipe"]
+# The file's cue markers, placed by the author while reading the gauge.
+markers = [
+  { at = 6.999, rpm = 2000 },
+  { at = 11.511, rpm = 3000 },
+  { at = 17.035, rpm = 4000 },
+  { at = 21.346, rpm = 5000 },
+  { at = 28.210, rpm = 6000 },
+]
+usable = [{ file = "644878__el-bee__volvo-s60-test-ramp-exhaust-mke600.wav", from = 2.0, to = 14.9, note = "clean rise; 16.1 to 29 s also usable, with airflow noise past 4000 rpm" }]
+faults = [
+  "14.95 to 16.05 s: many positive peaks reach one level (0.891) while negative ones stop at 0.81; light limiting, treat as suspect",
+  "airflow noise on the microphone at high speed",
+  "no inline-five preset exists to compare against",
+]
+
+# One entry for the whole pack.
+[[recording]]
+id = "mutedio-performance-cars"
+url = "https://muted.io/performance-cars"
+licence = "CC0 (as stated on the page)"
+credit = "muted.io"
+files = ["performance-cars-free-sample-pack-mutedio.zip (68 WAVs, 96 kHz, 24-bit, stereo)"]
+stated = {}
+unknown = ["cars", "engines", "throttle", "microphones and positions", "places", "whether any processing was applied"]
+usable = []
+faults = [
+  "many files are clipped, some by several per cent of their samples",
+  "Apple BWBM chunks in the files were not decoded",
+  "no file's cylinder count could be established, so no file has an engine speed",
+  "no evidence of full throttle in any file",
+]
+
+# Windows with no clipped or limited second in them. "hz" is what the sound
+# repeats at: the firing frequency, or a fraction or multiple of it. If it is
+# the firing frequency, rpm = hz * 120 / cylinders.
+[[recording.shortlist]]
+file = "039-performance-cars-mutedio.wav"
+from = 1.0
+to = 23.0
+hz = "29 to 32, steady"
+good_for = "long idle-like stretch: spectrum, cycle-to-cycle variation"
+cannot = "speed, engine, load"
+
+[[recording.shortlist]]
+file = "022-performance-cars-mutedio.wav"
+from = 7.0
+to = 14.0
+hz = "63 to 65, steady"
+good_for = "a held note: spectrum and variation"
+cannot = "speed, engine, whether it is under load"
+
+[[recording.shortlist]]
+file = "029-performance-cars-mutedio.wav"
+from = 7.0
+to = 21.0
+hz = "321 to 329, steady, weak (confidence 0.6 to 0.7)"
+good_for = "a high held note, if listening shows it is an engine"
+cannot = "speed, engine; it may not be firing that repeats"
+
+[[recording.shortlist]]
+file = "025-performance-cars-mutedio.wav"
+from = 0.0
+to = 7.7
+hz = "44 rising to 65, confidence 0.8 to 1.0"
+good_for = "a slow, clearly tonal rise"
+cannot = "speed, load"
+
+[[recording.shortlist]]
+file = "006-performance-cars-mutedio.wav"
+from = 0.0
+to = 8.7
+hz = "43 to 72, several rises; 47 to 72 at 5.9 to 7.4 s"
+good_for = "blips near idle"
+cannot = "speed, load"
+
+[[recording.shortlist]]
+file = "011-performance-cars-mutedio.wav"
+from = 0.0
+to = 5.1
+hz = "71 rising to 136 by 1.6 s, then falling to 67"
+good_for = "a quick rise and fall: the two sides can be set against each other"
+cannot = "speed; whether the car moves"
+
+[[recording.shortlist]]
+file = "015-performance-cars-mutedio.wav"
+from = 3.0
+to = 11.5
+hz = "47 rising to 106 by 7 s, then 97 falling to 63"
+good_for = "a longer rise and fall"
+cannot = "speed, gear, load; there is a gap in the track at 7 to 9 s"
+
+[[recording.shortlist]]
+file = "010-performance-cars-mutedio.wav"
+from = 1.0
+to = 4.4
+hz = "98 rising to 180"
+good_for = "a short fast rise"
+cannot = "speed, load; the level peaks at 3.1 s, so the car may be passing"
+
+[[recording.shortlist]]
+file = "018-performance-cars-mutedio.wav"
+from = 1.0
+to = 8.4
+hz = "50 falling to 36"
+good_for = "overrun or idle settling"
+cannot = "which of those two, speed"
