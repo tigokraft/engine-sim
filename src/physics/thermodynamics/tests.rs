@@ -320,8 +320,8 @@ fn rk4_reproduces_the_isentrope_on_a_sealed_cylinder() {
     );
 }
 
-/// RK4 is fourth order, so quartering the step should cut the error by ~256.
-/// Anything better than 100x confirms we have not silently dropped to a
+/// RK4 is fourth order, so halving the step should cut the error by ~16.
+/// An observed order above 3.7 confirms we have not silently dropped to a
 /// lower-order scheme in the stage construction.
 #[test]
 fn rk4_converges_at_fourth_order() {
@@ -330,7 +330,6 @@ fn rk4_converges_at_fourth_order() {
     let ports = PortConditions::from_environment(&env, &model.gas);
     let solver = Rk4Solver::default();
     let omega = rpm_to_omega(3000.0);
-    let gamma = model.gas.gamma(0.0);
 
     let error_at = |dtheta_deg: f64| -> f64 {
         let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
@@ -342,15 +341,18 @@ fn rk4_converges_at_fourth_order() {
             st = solver.substep(&model, &st, omega, deg(dtheta_deg), &ports);
         }
         let v1 = model.geometry.safe_volume(st.cylinder.theta);
-        (st.cylinder.temperature - t0 * (v0 / v1).powf(gamma - 1.0)).abs()
+        let exact = isentrope_temperature(&model.gas.mixture, t0, v0 / v1);
+        (st.cylinder.temperature - exact).abs()
     };
 
-    let coarse = error_at(4.0);
-    let fine = error_at(1.0);
-    assert!(
-        fine * 100.0 < coarse,
-        "expected ~4th order convergence, got {coarse} -> {fine}"
-    );
+    let errors = [4.0, 2.0, 1.0].map(error_at);
+    for pair in errors.windows(2) {
+        let order = (pair[0] / pair[1]).log2();
+        assert!(
+            order > 3.7,
+            "expected 4th order convergence, got {order:.2} from errors {errors:?} K"
+        );
+    }
 }
 
 #[test]
