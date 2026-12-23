@@ -25,6 +25,10 @@ pub const TOP_ORDER: f64 = 12.0;
 /// of two samples.
 const ORDER_WINDOW_SECONDS: f64 = 1.2;
 
+/// How far an order's band has to stand above its background to hold a line
+/// [dB].
+const LINE_PROMINENCE_DB: f64 = 3.0;
+
 /// Bands the repeating share is reported in [Hz].
 pub const SHARE_BANDS_HZ: [(f64, f64); 3] = [(20.0, 200.0), (200.0, 2_000.0), (2_000.0, 8_000.0)];
 
@@ -191,8 +195,17 @@ pub fn measure(
         .collect();
     let window = ((ORDER_WINDOW_SECONDS * rate) as usize).next_power_of_two();
     let firing = 0.5 * f64::from(engine.cylinders);
-    let balance = (mono.len() >= window)
-        .then(|| track_windowed(mono, rate, &curve, &orders, window).line_balance(firing));
+    let balance = (mono.len() >= window).then(|| {
+        let mut table = track_windowed(mono, rate, &curve, &orders, window);
+        // A line that does not lift its band clear of the bands beside it is
+        // the difference of two noise readings, not a line.
+        for level in &mut table.levels {
+            if level.mean_db < level.background_db + LINE_PROMINENCE_DB {
+                level.line_db = SILENCE_DB;
+            }
+        }
+        table.line_balance(firing)
+    });
     for &order in orders.iter().filter(|&&o| o != firing) {
         let value = balance
             .as_ref()

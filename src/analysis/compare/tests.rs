@@ -99,3 +99,19 @@ fn a_window_too_short_to_read_is_refused() {
     let recording = engine(48_000.0, &GAINS, 0.0);
     assert!(measure(&recording, 9.5, 20.0, EIGHT, None, RANGE).is_err());
 }
+
+#[test]
+fn noise_is_not_read_as_order_lines() {
+    // Eight equal cylinders drive only the multiples of order 4.
+    let mut noisy = engine(48_000.0, &[0.3], 0.0);
+    let mut noise = crate::audio::filters::Noise::new(17);
+    for s in &mut noisy.samples {
+        *s += 0.05 * noise.next_bipolar();
+    }
+    let rows = read(&noisy).rows(&[]);
+    let value = |name: &str| rows.iter().find(|r| r.name == name).expect("a row").value;
+    for order in ["0.5", "1.5", "2.5", "5", "7"] {
+        assert_eq!(value(&format!("order {order} re 4 [dB]")), None, "{order}");
+    }
+    assert!(value("order 8 re 4 [dB]").is_some());
+}
