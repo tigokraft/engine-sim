@@ -37,10 +37,10 @@
 //! `V / sum(A c)`: a very small volume makes the whole network slow.
 
 use super::gas_duct::{
-    hllc, mirrored_through_face, open_end, physical_flux, DuctError, End, Flux, Gas, GasDuct,
-    Primitive, Settle, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
+    hllc, leaves, mirrored_through_face, open_end, physical_flux, DuctError, End, Flux, Gas,
+    GasDuct, Primitive, Settle, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
-use super::gas_valve::{valve_end, ValveCylinder, ValveFlow};
+use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
 
 /// One valved duct end.
 #[derive(Debug, Clone)]
@@ -48,6 +48,9 @@ struct Valve {
     leg: Leg,
     cylinder: ValveCylinder,
     effective_area: f64,
+    /// The face pressure last solved and the slope there.
+    pressure: f64,
+    slope: f64,
     /// Over the last step or advance.
     mean: ValveFlow,
     crossed: ValveFlow,
@@ -81,7 +84,8 @@ struct Leg {
 
 impl Leg {
     fn solve(&mut self, gas: &Gas, reservoir: &Primitive) {
-        self.face = open_end(gas, &self.inside, reservoir, self.outward);
+        let last = -self.outward * self.face.velocity;
+        self.face = open_end(gas, &self.inside, reservoir, self.outward, last);
         self.flux = physical_flux(gas, &self.face, self.area);
     }
 
@@ -95,6 +99,10 @@ impl Leg {
 struct Joint {
     legs: [Leg; 2],
     equal_areas: bool,
+    /// The pressure last solved for an area step, and how the mass balance
+    /// changed with it there: where the next search starts.
+    pressure: f64,
+    slope: f64,
 }
 
 /// What a junction's chamber holds.
@@ -204,7 +212,12 @@ impl GasNetwork {
     pub fn join(&mut self, a: Port, b: Port) {
         let legs = [self.claim(a), self.claim(b)];
         let equal_areas = (legs[0].area - legs[1].area).abs() <= 1e-12 * legs[0].area;
-        self.joints.push(Joint { legs, equal_areas });
+        self.joints.push(Joint {
+            legs,
+            equal_areas,
+            pressure: 0.0,
+            slope: 0.0,
+        });
     }
 
     /// Connects any number of duct ends through a chamber of `volume` m^3 and
@@ -283,6 +296,8 @@ impl GasNetwork {
                 burned_fraction: 0.0,
             },
             effective_area: 0.0,
+            pressure: 0.0,
+            slope: 0.0,
             mean: ValveFlow::default(),
             crossed: ValveFlow::default(),
         });
@@ -589,7 +604,7 @@ impl GasNetwork {
             if joint.equal_areas {
                 shared_face(&gas, &mut joint.legs);
             } else {
-                solve_node(&gas, &mut joint.legs);
+                solve_node(&gas, &mut joint.legs, &mut joint.pressure, &mut joint.slope);
             }
             for leg in &joint.legs {
                 let duct = &mut self.ducts[leg.port.0];
@@ -626,13 +641,14 @@ impl GasNetwork {
             let leg = &mut valve.leg;
             let duct = &mut self.ducts[leg.port.0];
             leg.inside = duct.end_inside(leg.port.1);
-            (leg.flux, leg.face) = valve_end(
+            (leg.flux, leg.face) = valve_end_near(
                 &gas,
                 &leg.inside,
                 &valve.cylinder,
                 valve.effective_area,
                 leg.area,
                 leg.outward,
+                (&mut valve.pressure, &mut valve.slope),
             );
             duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
             if valve.effective_area > 0.0 && h > duct.end_wave_dt(leg.port.1) {
@@ -680,16 +696,13 @@ fn shared_face(gas: &Gas, legs: &mut [Leg; 2]) {
 }
 
 /// Finds the stagnation state of a node without volume, leaving each leg's face
-/// and flux solved against it.
-fn solve_node(gas: &Gas, legs: &mut [Leg]) {
+/// and flux solved against it. `last` and `slope` carry the answer from one
+/// substep to the next.
+fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
     let cp = gas.gamma * gas.gas_constant / (gas.gamma - 1.0);
-    let (mut low, mut high) = (f64::INFINITY, 0.0f64);
     let mut temperature = 0.0;
     let mut scale = 0.0;
     for leg in legs.iter() {
-        let p = gas.wall_pressure(&leg.inside, leg.outward * leg.inside.velocity);
-        low = low.min(p);
-        high = high.max(p);
         temperature += gas.temperature(leg.inside.pressure, leg.inside.density);
         scale += leg.area
             * leg.inside.density
@@ -708,8 +721,8 @@ fn solve_node(gas: &Gas, legs: &mut [Leg]) {
         };
         let (mut mass, mut energy, mut burned) = (0.0, 0.0, 0.0);
         for leg in legs.iter_mut() {
-            leg.solve(gas, &reservoir);
-            if leg.arriving() > 0.0 {
+            if leaves(gas, &leg.inside, pressure, leg.outward) {
+                leg.solve(gas, &reservoir);
                 mass += leg.arriving();
                 energy += leg.outward * leg.flux.energy;
                 burned += leg.outward * leg.flux.burned;
@@ -722,7 +735,7 @@ fn solve_node(gas: &Gas, legs: &mut [Leg]) {
         reservoir.burned_fraction = mix.1;
         let mut net = 0.0;
         for leg in legs.iter_mut() {
-            if leg.arriving() <= 0.0 {
+            if !leaves(gas, &leg.inside, pressure, leg.outward) {
                 leg.solve(gas, &reservoir);
             }
             net += leg.arriving();
@@ -730,8 +743,22 @@ fn solve_node(gas: &Gas, legs: &mut [Leg]) {
         net
     };
 
-    let pressure = bracketed_root(low, high, 1e-14 * scale, |p| balance(legs, p));
-    balance(legs, pressure);
+    let tolerance = 1e-12 * scale;
+    match secant(*last, slope, tolerance, |p| balance(legs, p)) {
+        Some(pressure) => *last = pressure,
+        None => {
+            // The first substep, or a jump too large to follow: search the whole
+            // range, from every leg arriving to every leg leaving.
+            let (mut low, mut high) = (f64::INFINITY, 0.0f64);
+            for leg in legs.iter() {
+                let p = gas.wall_pressure(&leg.inside, leg.outward * leg.inside.velocity);
+                low = low.min(p);
+                high = high.max(p);
+            }
+            *last = bracketed_root(low, high, tolerance, |p| balance(legs, p));
+            balance(legs, *last);
+        }
+    }
 
     // Close the last round-off of the root, so that what leaves is exactly what
     // arrived.
@@ -749,6 +776,48 @@ fn solve_node(gas: &Gas, legs: &mut [Leg]) {
             leg.flux.burned = leg.flux.mass * mix.1;
         }
     }
+}
+
+/// Root near `guess` of a falling function, by the secant method, starting from
+/// the slope last seen there. Leaves the function last evaluated at the root it
+/// returns. Gives up, for the caller to search properly, if the guess is no
+/// good or the root has not come in a few steps.
+pub(super) fn secant(
+    guess: f64,
+    slope: &mut f64,
+    tolerance: f64,
+    mut f: impl FnMut(f64) -> f64,
+) -> Option<f64> {
+    // A broken state falls through to the search.
+    if guess.is_nan() || guess <= 0.0 {
+        return None;
+    }
+    let (mut x, mut value) = (guess, f(guess));
+    for _ in 0..8 {
+        if value.abs() <= tolerance {
+            return Some(x);
+        }
+        if slope.is_nan() || *slope >= 0.0 {
+            // No slope to go by: measure one.
+            let probe = x * (1.0 + 1e-7);
+            *slope = (f(probe) - value) / (probe - x);
+            if slope.is_nan() || *slope >= 0.0 {
+                return None;
+            }
+        }
+        let next = x - value / *slope;
+        if !(next > 0.0 && next < 4.0 * x) {
+            break;
+        }
+        let after = f(next);
+        let seen = (after - value) / (next - x);
+        if seen < 0.0 {
+            *slope = seen;
+        }
+        (x, value) = (next, after);
+    }
+    *slope = 0.0;
+    None
 }
 
 /// Root of a function that is positive at `low` and falls through zero, by

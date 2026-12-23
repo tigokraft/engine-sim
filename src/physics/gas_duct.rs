@@ -88,6 +88,27 @@ impl Gas {
         }
     }
 
+    /// [`wave_velocity_jump`](Self::wave_velocity_jump) and its derivative in
+    /// `pressure`, with the state's sound speed `c` already known.
+    pub(super) fn wave_jump_and_slope(
+        &self,
+        state: &Primitive,
+        c: f64,
+        pressure: f64,
+    ) -> (f64, f64) {
+        let g = self.gamma;
+        if pressure > state.pressure {
+            let a = 2.0 / ((g + 1.0) * state.density);
+            let b = (g - 1.0) / (g + 1.0) * state.pressure;
+            let root = (a / (pressure + b)).sqrt();
+            let rise = pressure - state.pressure;
+            (rise * root, root * (1.0 - 0.5 * rise / (pressure + b)))
+        } else {
+            let z = (pressure / state.pressure).powf((g - 1.0) / (2.0 * g));
+            (2.0 * c / (g - 1.0) * (z - 1.0), c * z / (g * pressure))
+        }
+    }
+
     /// Density behind the acoustic wave that takes `state` to `pressure`.
     pub(super) fn density_behind_wave(&self, state: &Primitive, pressure: f64) -> f64 {
         let ratio = pressure / state.pressure;
@@ -835,7 +856,8 @@ impl GasDuct {
                     pressure,
                     burned_fraction,
                 };
-                let face = open_end(&self.gas, &inside, &reservoir, end.outward());
+                let last = -end.outward() * self.end_state[end as usize].velocity;
+                let face = open_end(&self.gas, &inside, &reservoir, end.outward(), last);
                 (physical_flux(&self.gas, &face, area), face)
             }
             Boundary::Flux(flux) => (flux, inside),
@@ -870,6 +892,8 @@ pub(super) fn closed_end(
 /// Gas state on an open end face, given the state just `inside` it, the still
 /// `reservoir` outside and the sign of the outward normal.
 ///
+/// `guess` is the speed the gas last came in at, or zero.
+///
 /// Pressure and velocity are joined to the inside state across one acoustic
 /// wave, so the entropy on the far side is free to be the reservoir's: hot gas
 /// inside does not stop cold gas being drawn in.
@@ -878,6 +902,7 @@ pub(super) fn open_end(
     inside: &Primitive,
     reservoir: &Primitive,
     outward: f64,
+    guess: f64,
 ) -> Primitive {
     let g = gas.gamma;
     let c = gas.sound_speed(inside.pressure, inside.density);
@@ -890,14 +915,8 @@ pub(super) fn open_end(
         burned_fraction,
     };
 
-    if leaving >= c {
-        // Supersonic outflow hears nothing from outside, unless the reservoir
-        // is high enough to drive a shock back up the duct.
-        let strength =
-            (g + 1.0) / (2.0 * g) * reservoir.pressure / inside.pressure + (g - 1.0) / (2.0 * g);
-        if reservoir.pressure <= inside.pressure || leaving >= c * strength.sqrt() {
-            return *inside;
-        }
+    if deaf(gas, inside, reservoir.pressure, leaving) {
+        return *inside;
     }
 
     let out = leaving - gas.wave_velocity_jump(inside, reservoir.pressure);
@@ -916,43 +935,54 @@ pub(super) fn open_end(
         return state(density, out, reservoir.pressure, inside.burned_fraction);
     }
 
-    // Inflow at speed `w`, expanded isentropically from rest.
+    // Inflow at speed `w`, expanded isentropically from rest: Newton's method
+    // on the velocity the two sides must share, held inside a bracket. The
+    // mismatch increases with `w` and is negative at rest.
     let c0 = gas.sound_speed(reservoir.pressure, reservoir.density);
-    let sound = |w: f64| (c0 * c0 - 0.5 * (g - 1.0) * w * w).sqrt();
-    let pressure = |w: f64| reservoir.pressure * (sound(w) / c0).powf(2.0 * g / (g - 1.0));
-    // Increasing in `w`, and zero where the two sides agree.
-    let mismatch = |w: f64| leaving - gas.wave_velocity_jump(inside, pressure(w)) + w;
-
     let choked = c0 * (2.0 / (g + 1.0)).sqrt();
-    let (mut low, mut at_low) = (0.0, out);
-    let (mut high, mut at_high) = (choked, mismatch(choked));
-    let mut w = choked;
-    if at_high > 0.0 {
-        // Regula falsi with the Illinois correction.
-        let mut side = 0;
-        for _ in 0..60 {
-            w = (low * at_high - high * at_low) / (at_high - at_low);
-            let value = mismatch(w);
-            if value.abs() <= 1e-12 * c0 {
-                break;
-            }
-            if value > 0.0 {
-                (high, at_high) = (w, value);
-                if side > 0 {
-                    at_low *= 0.5;
-                }
-                side = 1;
-            } else {
-                (low, at_low) = (w, value);
-                if side < 0 {
-                    at_high *= 0.5;
-                }
-                side = -1;
-            }
+    let (mut low, mut high, mut bounded) = (0.0, choked, false);
+    let mut w = guess.clamp(0.0, choked);
+    let (mut p, mut square) = (reservoir.pressure, c0 * c0);
+    for _ in 0..60 {
+        square = c0 * c0 - 0.5 * (g - 1.0) * w * w;
+        p = reservoir.pressure * (square / (c0 * c0)).powf(g / (g - 1.0));
+        let (jump, slope) = gas.wave_jump_and_slope(inside, c, p);
+        let mismatch = leaving - jump + w;
+        if mismatch.abs() <= 1e-12 * c0 || (w >= choked && mismatch <= 0.0) {
+            break;
         }
+        if mismatch > 0.0 {
+            (high, bounded) = (w, true);
+        } else {
+            low = w;
+        }
+        // The pressure falls as `dp/dw = -gamma p w / c^2`.
+        let next = w - mismatch / (1.0 + slope * g * p * w / square);
+        w = if next > low && next < high {
+            next
+        } else if next >= high && !bounded {
+            choked
+        } else {
+            0.5 * (low + high)
+        };
     }
-    let p = pressure(w);
-    state(g * p / sound(w).powi(2), -w, p, reservoir.burned_fraction)
+    state(g * p / square, -w, p, reservoir.burned_fraction)
+}
+
+/// Whether gas at `inside` would leave through an end facing a still reservoir
+/// at `pressure`, without solving for how fast.
+pub(super) fn leaves(gas: &Gas, inside: &Primitive, pressure: f64, outward: f64) -> bool {
+    let leaving = outward * inside.velocity;
+    deaf(gas, inside, pressure, leaving) || leaving > gas.wave_velocity_jump(inside, pressure)
+}
+
+/// Supersonic outflow hears nothing from outside, unless the reservoir is high
+/// enough to drive a shock back up the duct.
+fn deaf(gas: &Gas, inside: &Primitive, pressure: f64, leaving: f64) -> bool {
+    let g = gas.gamma;
+    let c = gas.sound_speed(inside.pressure, inside.density);
+    let strength = || (g + 1.0) / (2.0 * g) * pressure / inside.pressure + (g - 1.0) / (2.0 * g);
+    leaving >= c && (pressure <= inside.pressure || leaving >= c * strength().sqrt())
 }
 
 /// What a limiter is to see beyond an end whose face state is known. That state

@@ -18,7 +18,7 @@
 //! is taken to have the duct's gas properties.
 
 use super::gas_duct::{closed_end, physical_flux, Flux, Gas, Primitive};
-use super::gas_junction::bracketed_root;
+use super::gas_junction::{bracketed_root, secant};
 use super::thermodynamics::flow_function;
 
 /// The cylinder side of a valve, as the caller last set it.
@@ -43,8 +43,8 @@ pub struct ValveFlow {
     pub burned: f64,
 }
 
-/// Flux through a valved end, positive along the duct, and the state on the
-/// face, given the state just `inside` it.
+/// [`valve_end_near`] with nothing to start from.
+#[cfg(test)]
 pub(super) fn valve_end(
     gas: &Gas,
     inside: &Primitive,
@@ -53,6 +53,31 @@ pub(super) fn valve_end(
     face_area: f64,
     outward: f64,
 ) -> (Flux, Primitive) {
+    valve_end_near(
+        gas,
+        inside,
+        cylinder,
+        effective_area,
+        face_area,
+        outward,
+        (&mut 0.0, &mut 0.0),
+    )
+}
+
+/// Flux through a valved end, positive along the duct, and the state on the
+/// face, given the state just `inside` it. `near` holds the face pressure last
+/// found and the slope there, and is where the search starts; zeros search the
+/// whole range.
+pub(super) fn valve_end_near(
+    gas: &Gas,
+    inside: &Primitive,
+    cylinder: &ValveCylinder,
+    effective_area: f64,
+    face_area: f64,
+    outward: f64,
+    near: (&mut f64, &mut f64),
+) -> (Flux, Primitive) {
+    let (last, slope) = near;
     let orifice = effective_area.min(face_area);
     let leaving = outward * inside.velocity;
     let wall = gas.wall_pressure(inside, leaving);
@@ -80,7 +105,7 @@ pub(super) fn valve_end(
             }
         };
         let tolerance = 1e-14 * through(cylinder.pressure, cylinder.temperature, 0.0);
-        let pressure = bracketed_root(wall, cylinder.pressure, tolerance, |p| {
+        let pressure = find(wall, cylinder.pressure, tolerance, last, slope, |p| {
             let w = entering(p);
             through(cylinder.pressure, cylinder.temperature, p)
                 - w.density * w.velocity.abs() * face_area
@@ -106,7 +131,7 @@ pub(super) fn valve_end(
             1e-14 * through(wall, gas.temperature(inside.pressure, inside.density), 0.0);
         // Where the orifice would pass more than the duct can bring even then,
         // the root finder stays at `least`: the duct chokes, not the valve.
-        let pressure = bracketed_root(least, wall, tolerance, |p| {
+        let pressure = find(least, wall, tolerance, last, slope, |p| {
             let w = drawn(p);
             let static_temperature = gas.temperature(w.pressure, w.density);
             let temperature = static_temperature + 0.5 * w.velocity * w.velocity / cp;
@@ -117,6 +142,26 @@ pub(super) fn valve_end(
         drawn(pressure)
     };
     (physical_flux(gas, &face, face_area), face)
+}
+
+/// The root between `low` and `high`: from the last one if it is still close,
+/// otherwise by searching the range.
+fn find(
+    low: f64,
+    high: f64,
+    tolerance: f64,
+    last: &mut f64,
+    slope: &mut f64,
+    mut f: impl FnMut(f64) -> f64,
+) -> f64 {
+    let guess = if *last > low && *last < high {
+        *last
+    } else {
+        0.0
+    };
+    let found = secant(guess, slope, tolerance, &mut f).filter(|p| (low..=high).contains(p));
+    *last = found.unwrap_or_else(|| bracketed_root(low, high, tolerance, f));
+    *last
 }
 
 #[cfg(test)]
