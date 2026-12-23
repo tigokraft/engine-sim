@@ -36,9 +36,9 @@
 
 pub mod compare;
 pub mod cycles;
-pub mod scan;
 pub mod orders;
 pub mod render;
+pub mod scan;
 pub mod script;
 pub mod timbre;
 pub mod validity;
