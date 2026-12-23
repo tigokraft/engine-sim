@@ -1874,3 +1874,31 @@ fn full_load_results_do_not_depend_on_the_physics_frame_rate() {
         }
     }
 }
+
+#[test]
+fn the_exhaust_manifolds_are_fed_what_the_cylinders_let_out() {
+    for (preset, rpm) in full_load_cases() {
+        let mut block = preset.block(Environment::default());
+        let dt = 1.0 / 240.0;
+        // A whole number of engine cycles at all three speeds, so that neither
+        // side of the comparison is cut through a blowdown.
+        let frames = 576;
+        for _ in 0..frames {
+            block.update(dt, rpm);
+        }
+        let start = block.exhaust_mass_fed;
+        let mut let_out = 0.0;
+        for _ in 0..frames {
+            block.update(dt, rpm);
+            // Signed, over the whole logged cycle: backflow counts against.
+            let mean = block.ring.cycle_mean(|s| -s.exhaust_flow);
+            let_out += block.firing.len() as f64 * mean * dt;
+        }
+        let ratio = (block.exhaust_mass_fed - start) / let_out;
+        assert!(
+            (ratio - 1.0).abs() < 0.005,
+            "{}: the manifolds were fed {ratio:.4} of what left the cylinders",
+            preset.name
+        );
+    }
+}

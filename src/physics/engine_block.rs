@@ -957,7 +957,8 @@ impl AcousticPipe {
 
     /// Advances the wave field by `dt`.
     ///
-    /// `mass_flux` is the flow leaving the cylinder into the pipe [kg/s]; it is
+    /// `mass_flux` is the flow leaving the cylinder into the pipe [kg/s], negative
+    /// when the cylinder is drawing back; it is
     /// injected as a linear-acoustic source `p' = rho c u = c m_dot / A`.
     /// `valve_open_fraction` blends the valve-end boundary between a closed end
     /// (total reflection) and an open valve (mostly transmitting).
@@ -977,7 +978,8 @@ impl AcousticPipe {
             return;
         }
 
-        let source = (c * mass_flux.max(0.0) / self.area).clamp(0.0, 5e5);
+        // Signed: gas drawn back into the port launches a rarefaction.
+        let source = (c * mass_flux / self.area).clamp(-5e5, 5e5);
         let open = valve_open_fraction.clamp(0.0, 1.0);
         let valve_reflection = self.closed_end_reflection * (1.0 - open) + 0.1 * open;
 
@@ -1211,8 +1213,14 @@ impl ExhaustManifold {
         // The collector always runs: it sets the mean back pressure that the
         // acoustic model perturbs around, so it cannot be skipped in either mode.
         let outflow = turbine_outflow.unwrap_or_else(|| self.tailpipe_flow(dt));
-        self.plenum
-            .integrate(dt, bank_flux.max(0.0), bank_temperature, outflow);
+        // A cylinder drawing back takes gas at the collector's own state, which
+        // is what an outflow is.
+        self.plenum.integrate(
+            dt,
+            bank_flux.max(0.0),
+            bank_temperature,
+            outflow + (-bank_flux).max(0.0),
+        );
 
         if self.mode == ManifoldMode::Acoustic {
             self.pipe.integrate(dt, c, bank_flux, valve_open_fraction);
@@ -1275,6 +1283,17 @@ pub struct ForcedInductionUnit {
 // ---------------------------------------------------------------------------
 // The block
 // ---------------------------------------------------------------------------
+
+/// What one cylinder's ports passed, averaged over an interval.
+#[derive(Debug, Clone, Copy, Default)]
+struct PortFlows {
+    /// Signed exhaust flow, positive out of the cylinder [kg/s].
+    exhaust_net: f64,
+    /// Its outgoing part [kg/s].
+    exhaust_out: f64,
+    /// Outgoing flow times its temperature [kg K/s].
+    exhaust_enthalpy: f64,
+}
 
 /// Everything the block reports after one frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -1366,6 +1385,11 @@ pub struct EngineBlock {
     /// exactly as an atmospheric engine's. More than one unit is a per-bank
     /// turbo layout — see [`ForcedInductionUnit`] and TB5.
     pub forced_induction: Vec<ForcedInductionUnit>,
+    /// Net gas the cylinders have handed to the exhaust manifolds [kg].
+    ///
+    /// Running total, so that what the manifolds were fed can be checked against
+    /// what the cylinders let out.
+    pub exhaust_mass_fed: f64,
 }
 
 impl EngineBlock {
@@ -1454,6 +1478,7 @@ impl EngineBlock {
             idle_bypass: 0.0,
             ecu,
             forced_induction: Vec::new(),
+            exhaust_mass_fed: 0.0,
         }
     }
 
@@ -1779,6 +1804,7 @@ impl EngineBlock {
         };
         loop {
             let ports = self.port_conditions();
+            let from = self.master.cylinder.theta;
 
             // Destructured so the observer can borrow the ring while the solver
             // borrows the master; they are disjoint fields of the same struct.
@@ -1825,7 +1851,7 @@ impl EngineBlock {
                 },
             );
 
-            self.update_manifolds(step.plan.dt, rpm);
+            self.update_manifolds(step.plan.dt, rpm, from, step.advanced);
 
             report.plan.substeps += step.plan.substeps;
             report.advanced += step.advanced;
@@ -1840,6 +1866,49 @@ impl EngineBlock {
         }
         self.solver.budget.base_dtheta = base_dtheta;
         report
+    }
+
+    /// Mean port flows of one cylinder over the angle the crank just covered.
+    ///
+    /// `from` is the master's angle when the interval began. The ring is read as
+    /// piecewise constant, a cell per degree, and integrated with the partial
+    /// cells at both ends weighted by their overlap, so consecutive intervals
+    /// add up to the ring's own integral with nothing counted twice.
+    ///
+    /// The exhaust flux is replayed as logged.
+    fn port_flows(&self, cylinder: usize, from: f64, advanced: f64) -> PortFlows {
+        let offset = self
+            .firing
+            .cylinders
+            .get(cylinder)
+            .map_or(0.0, |c| c.firing_offset);
+        let mut flows = PortFlows::default();
+
+        let start = wrap_cycle(from - offset).to_degrees();
+        let span = advanced.to_degrees();
+        if !(span > 0.0) {
+            // A stopped crank moves no gas through anybody's valves.
+            return flows;
+        }
+        let end = start + span;
+        let mut cell = start.floor() as usize;
+        while (cell as f64) < end {
+            let weight = ((cell + 1) as f64).min(end) - (cell as f64).max(start);
+            let weight = weight / span;
+            let sample = self.ring.cell(cell);
+            cell += 1;
+            if weight <= 0.0 {
+                continue;
+            }
+
+            let out = -sample.exhaust_flow * weight;
+            flows.exhaust_net += out;
+            if out > 0.0 {
+                flows.exhaust_out += out;
+                flows.exhaust_enthalpy += out * sample.temperature;
+            }
+        }
+        flows
     }
 
     /// Advances the block's temperature and re-derives the chamber wall.
@@ -1955,12 +2024,15 @@ impl EngineBlock {
     }
 
     /// Pushes the summed per-bank fluxes into the manifolds.
-    fn update_manifolds(&mut self, dt: f64, rpm: f64) {
+    fn update_manifolds(&mut self, dt: f64, rpm: f64, from: f64, advanced: f64) {
         // Bank flux is gathered in its own pass, ahead of `integrate`, so a
         // fitted turbine can be given the combined exhaust state below before
         // any bank's collector is advanced this frame.
         struct BankFlux {
+            /// Signed: what left the cylinders less what they drew back.
             flux: f64,
+            /// The outgoing part alone, which is what carries enthalpy.
+            out: f64,
             temperature: f64,
             open_fraction: f64,
             interval: f64,
@@ -1978,9 +2050,13 @@ impl EngineBlock {
         // rather than diluting down with whatever the baseline flow's own
         // enthalpy happens to be.
         let anti_lag_active = self.ecu.is_anti_lag_active(self.throttle, rpm);
+        let flows: Vec<PortFlows> = (0..self.firing.len())
+            .map(|i| self.port_flows(i, from, advanced))
+            .collect();
         let bank_flux: Vec<BankFlux> = (0..self.exhaust_banks.len() as u8)
             .map(|bank| {
                 let mut flux = 0.0;
+                let mut out = 0.0;
                 let mut enthalpy_flux = 0.0;
                 let mut open_area = 0.0;
 
@@ -1988,18 +2064,15 @@ impl EngineBlock {
                     if cyl.bank != bank {
                         continue;
                     }
-                    let sample = self.sample_of(i);
-                    // Ring flux is signed into the cylinder, so leaving the
-                    // cylinder is a negative exhaust_flow.
-                    let out = (-sample.exhaust_flow).max(0.0);
-                    flux += out;
-                    enthalpy_flux += out * sample.temperature;
+                    flux += flows[i].exhaust_net;
+                    out += flows[i].exhaust_out;
+                    enthalpy_flux += flows[i].exhaust_enthalpy;
                     let theta = wrap_cycle(self.master.cylinder.theta - cyl.firing_offset);
                     open_area += self.model.valves.exhaust.effective_area(theta);
                 }
 
-                let temperature = if flux > 1e-12 {
-                    enthalpy_flux / flux
+                let temperature = if out > 1e-12 {
+                    enthalpy_flux / out
                 } else {
                     self.exhaust_banks[bank as usize].plenum.temperature
                 };
@@ -2016,6 +2089,7 @@ impl EngineBlock {
                 let interval = self.firing.mean_bank_interval(bank);
                 BankFlux {
                     flux,
+                    out,
                     temperature,
                     open_fraction,
                     interval,
@@ -2184,10 +2258,8 @@ impl EngineBlock {
                         let mut flux = 0.0;
                         let mut enthalpy_flux = 0.0;
                         for &i in group {
-                            let sample = self.sample_of(i);
-                            let out = (-sample.exhaust_flow).max(0.0);
-                            flux += out;
-                            enthalpy_flux += out * sample.temperature;
+                            flux += flows[i].exhaust_out;
+                            enthalpy_flux += flows[i].exhaust_enthalpy;
                         }
                         let temperature = if flux > 1e-12 {
                             enthalpy_flux / flux
@@ -2237,13 +2309,13 @@ impl EngineBlock {
                     .as_mut()
                     .map(|valve| valve.update(dt, rpm))
                     .unwrap_or(1.0);
-                let total: f64 = banks.iter().map(|&b| bank_flux[b as usize].flux).sum();
+                let total: f64 = banks.iter().map(|&b| bank_flux[b as usize].out).sum();
                 let (pressure, temperature) = if total > 1e-12 {
                     let pressure = banks
                         .iter()
                         .map(|&b| {
                             self.exhaust_banks[b as usize].port_pressure()
-                                * bank_flux[b as usize].flux
+                                * bank_flux[b as usize].out
                         })
                         .sum::<f64>()
                         / total;
@@ -2251,7 +2323,7 @@ impl EngineBlock {
                         .iter()
                         .map(|&b| {
                             self.exhaust_banks[b as usize].plenum.temperature
-                                * bank_flux[b as usize].flux
+                                * bank_flux[b as usize].out
                         })
                         .sum::<f64>()
                         / total;
@@ -2280,7 +2352,7 @@ impl EngineBlock {
                 );
                 for &b in &banks {
                     let share = if total > 1e-12 {
-                        bank_flux[b as usize].flux / total
+                        bank_flux[b as usize].out / total
                     } else {
                         1.0 / banks.len().max(1) as f64
                     };
@@ -2291,6 +2363,7 @@ impl EngineBlock {
         }
 
         for (bank, flux) in bank_flux.iter().enumerate() {
+            self.exhaust_mass_fed += flux.flux * dt;
             self.exhaust_banks[bank].integrate(
                 dt,
                 rpm,
