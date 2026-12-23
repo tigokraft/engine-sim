@@ -1,4 +1,5 @@
 use super::*;
+use crate::bench::EnginePreset;
 
 fn approx(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() <= tol, "expected {b}, got {a} (tol {tol})");
@@ -957,4 +958,119 @@ fn a_stopped_engine_does_not_move_the_state() {
     let solver = Rk4Solver::default();
     let st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
     assert_eq!(solver.substep(&model, &st, 0.0, deg(1.0), &ports), st);
+}
+
+/// `m u(T, x)` of the cylinder contents [J].
+fn cylinder_energy(model: &CylinderModel, st: &ThermoState) -> f64 {
+    let c = &st.cylinder;
+    c.mass
+        * model
+            .gas
+            .mixture
+            .internal_energy(c.temperature, c.burned_fraction)
+}
+
+/// One cycle of a settled preset with its ports frozen: the fuel energy
+/// trapped and what the first law fails to account for [J].
+fn first_law_residual(name: &str, rpm: f64, throttle: f64) -> (f64, f64) {
+    let preset = EnginePreset::find_by_name(name).expect("preset");
+    let mut block = preset.block(Environment::default());
+    block.throttle = throttle;
+    for _ in 0..480 {
+        block.update(1.0 / 480.0, rpm);
+    }
+    let (model, ports, env) = (block.model, block.port_conditions(), block.environment);
+    let omega = rpm_to_omega(rpm);
+    let step = deg(0.25);
+    let h = step / omega;
+    let steps = 4 * 720;
+    let mut solver = Rk4Solver::default();
+    solver.budget.base_dtheta = step;
+    let mut st = block.master;
+    let mut advance = |st: &mut ThermoState| {
+        solver.step_frame(&model, st, omega, h, &ports, &env, |_, _| {});
+    };
+    for _ in 0..6 * steps {
+        advance(&mut st);
+    }
+
+    let mixture = model.gas.mixture;
+    let start = cylinder_energy(&model, &st);
+    let (mut fuel, mut balance) = (0.0_f64, 0.0);
+    for _ in 0..steps {
+        let before = st;
+        advance(&mut st);
+        for s in [&before, &st] {
+            let flows = model.flows(s, omega, &ports);
+            let inside = mixture.enthalpy(s.cylinder.temperature, s.cylinder.burned_fraction);
+            let carried = |flow: f64, port: &PortState| {
+                flow * if flow >= 0.0 {
+                    mixture.enthalpy(port.temperature, port.burned_fraction)
+                } else {
+                    inside
+                }
+            };
+            balance += 0.5
+                * h
+                * (flows.heat_release - flows.wall_loss - flows.piston_power
+                    + carried(flows.intake_flow, &ports.intake)
+                    + carried(flows.exhaust_flow, &ports.exhaust));
+        }
+        fuel = fuel.max(st.latch.fuel_mass * model.fuel_lhv);
+    }
+    (fuel, balance - (cylinder_energy(&model, &st) - start))
+}
+
+#[test]
+fn the_first_law_closes_on_every_audited_engine() {
+    for (name, rpm) in [
+        ("Inline-4", 3500.0),
+        ("Cross-plane V8", 3500.0),
+        ("Flat-plane V8", 4500.0),
+        ("V12", 4000.0),
+        ("Turbo Inline-4", 3500.0),
+        ("Turbodiesel I4", 2500.0),
+        ("Big Single", 4000.0),
+    ] {
+        for throttle in [1.0, 0.25] {
+            let (fuel, residual) = first_law_residual(name, rpm, throttle);
+            assert!(fuel > 100.0, "{name} trapped no fuel");
+            assert!(
+                residual.abs() < 0.005 * fuel,
+                "{name} at {throttle}: {:.3} % of {fuel:.0} J unaccounted for",
+                100.0 * residual / fuel
+            );
+        }
+    }
+}
+
+#[test]
+fn motored_adiabatic_compression_conserves_energy() {
+    let model = adiabatic_model();
+    let env = Environment::default();
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    for burned in [0.0, 0.3, 1.0] {
+        let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+        st.cylinder.theta = PI;
+        st.cylinder.burned_fraction = burned;
+        st.cylinder.mass = env.pressure * model.geometry.max_volume()
+            / (model.gas.mixture.r(burned) * env.temperature);
+        let start = cylinder_energy(&model, &st);
+        let mut work = 0.0;
+        for _ in 0..720 {
+            let before = model.flows(&st, omega, &ports).piston_power;
+            st = solver.substep(&model, &st, omega, deg(0.25), &ports);
+            let after = model.flows(&st, omega, &ports).piston_power;
+            work += 0.5 * (before + after) * deg(0.25) / omega;
+        }
+        let gained = cylinder_energy(&model, &st) - start;
+        assert!(work < 0.0, "compression did no work on the gas");
+        assert!(
+            (gained + work).abs() < 2e-5 * gained,
+            "x = {burned}: gas gained {gained} J from {} J of work",
+            -work
+        );
+    }
 }

@@ -17,12 +17,14 @@
 //!
 //! ```text
 //! m c_v dT/dt = Q_dot_comb - Q_dot_wall - P dV/dt + sum_j m_dot_j (h_j - u)
+//!               - m (du/dx) dx/dt
 //! dm/dt       = sum_j m_dot_j
+//! dx/dt       = dx_wiebe/dt + sum_j m_dot_j (x_j - x) / m
 //! ```
 //!
-//! where `u = c_v T` is the specific internal energy of the cylinder contents
-//! and `h_j` the specific enthalpy of stream `j` evaluated at *its own* upstream
-//! state. Writing the flux term as `m_dot_j (h_j - u)` rather than `m_dot_j h_j`
+//! where `u(T, x)` is the sensible internal energy of the cylinder contents and
+//! `h_j` the sensible enthalpy of stream `j` evaluated at *its own* upstream
+//! state, both from the one [`GasMixture`](super::gas_mixture::GasMixture). Writing the flux term as `m_dot_j (h_j - u)` rather than `m_dot_j h_j`
 //! folds the `u dm/dt` bookkeeping in, which is what keeps a pure blowdown
 //! (no heat, no work) isentropic to round-off.
 //!
@@ -34,6 +36,7 @@ use crate::environment::Environment;
 use crate::physics::cylinder::{
     deg, wrap_cycle, CylinderGeometry, CylinderState, GasProperties, CYCLE_ANGLE,
 };
+use crate::physics::gas_mixture::{Fuel, GasMixture, DIESEL, GASOLINE};
 
 /// Lower heating value of pump gasoline [J/kg].
 pub const GASOLINE_LHV: f64 = 44.0e6;
@@ -1351,20 +1354,21 @@ struct CylinderGas {
     temperature: f64,
     gas_constant: f64,
     gamma: f64,
-    cp: f64,
+    enthalpy: f64,
     burned_fraction: f64,
 }
 
 impl CylinderGas {
-    /// Reads the blended gas state off a cylinder at its current burned fraction.
+    /// Reads the gas state off a cylinder at its current burned fraction.
     fn of(state: &CylinderState, geometry: &CylinderGeometry, gas: &GasProperties) -> Self {
         let x = state.burned_fraction;
+        let temperature = state.temperature.max(1.0);
         Self {
             pressure: state.pressure(geometry, gas),
-            temperature: state.temperature.max(1.0),
-            gas_constant: gas.r_specific(x),
-            gamma: gas.gamma(x),
-            cp: gas.cp(x),
+            temperature,
+            gas_constant: gas.mixture.r(x),
+            gamma: gas.mixture.gamma(temperature, x),
+            enthalpy: gas.mixture.enthalpy(temperature, x),
             burned_fraction: x,
         }
     }
@@ -1375,7 +1379,15 @@ impl CylinderGas {
 /// Direction falls out of the pressure difference, and the upstream state is
 /// whichever side is at the higher pressure, so backflow and reverse blowdown
 /// come out of the same expression as forward flow.
-fn port_flux(effective_area: f64, port: &PortState, cylinder: &CylinderGas) -> PortFlux {
+///
+/// Of the port only its pressure, temperature and burnt fraction are read: the
+/// properties of the gas come from `mixture`, as the cylinder's do.
+fn port_flux(
+    effective_area: f64,
+    port: &PortState,
+    cylinder: &CylinderGas,
+    mixture: &GasMixture,
+) -> PortFlux {
     if effective_area <= 0.0 {
         return PortFlux::default();
     }
@@ -1383,12 +1395,13 @@ fn port_flux(effective_area: f64, port: &PortState, cylinder: &CylinderGas) -> P
     let p_port = port.pressure.max(1.0);
 
     if p_port >= p_cyl {
-        let mass_flow = effective_area * p_port
-            / (port.gas_constant * port.temperature.max(1.0)).sqrt()
-            * flow_function(p_cyl / p_port, port.gamma);
+        let temperature = port.temperature.max(1.0);
+        let x = port.burned_fraction;
+        let mass_flow = effective_area * p_port / (mixture.r(x) * temperature).sqrt()
+            * flow_function(p_cyl / p_port, mixture.gamma(temperature, x));
         PortFlux {
             mass_flow,
-            enthalpy: port.cp() * port.temperature,
+            enthalpy: mixture.enthalpy(temperature, x),
             burned_fraction: port.burned_fraction,
         }
     } else {
@@ -1397,7 +1410,7 @@ fn port_flux(effective_area: f64, port: &PortState, cylinder: &CylinderGas) -> P
             * flow_function(p_port / p_cyl, cylinder.gamma);
         PortFlux {
             mass_flow: -mass_flow,
-            enthalpy: cylinder.cp * cylinder.temperature,
+            enthalpy: cylinder.enthalpy,
             burned_fraction: cylinder.burned_fraction,
         }
     }
@@ -1593,6 +1606,15 @@ impl Default for CylinderModel {
 }
 
 impl CylinderModel {
+    /// The fuel this cylinder burns, which its ignition system decides.
+    pub fn fuel(&self) -> &'static Fuel {
+        if self.combustion.is_spark_ignited() {
+            &GASOLINE
+        } else {
+            &DIESEL
+        }
+    }
+
     /// Evaluates every flux at the current state, without integrating.
     pub fn flows(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> ThermoFlows {
         let cyl = &st.cylinder;
@@ -1605,11 +1627,13 @@ impl CylinderModel {
             self.valves.intake.effective_area(theta),
             &ports.intake,
             &gas,
+            &self.gas.mixture,
         );
         let exhaust = port_flux(
             self.valves.exhaust.effective_area(theta),
             &ports.exhaust,
             &gas,
+            &self.gas.mixture,
         );
 
         let dxb_dt = if st.latch.fuel_mass > 0.0 {
@@ -1684,17 +1708,18 @@ impl CylinderModel {
         let temperature = cyl.temperature.max(1.0);
 
         let volume = self.geometry.safe_volume(theta);
-        let cv = self.gas.cv(cyl.burned_fraction);
+        let mixture = &self.gas.mixture;
+        let x = cyl.burned_fraction;
         // Built from the floored mass and temperature rather than read straight
         // off the state, so an RK4 stage that has driven the cylinder to
         // near-vacuum still yields a finite pressure to flow against.
         let gas = CylinderGas {
-            pressure: mass * self.gas.r_specific(cyl.burned_fraction) * temperature / volume,
+            pressure: mass * mixture.r(x) * temperature / volume,
             temperature,
-            gas_constant: self.gas.r_specific(cyl.burned_fraction),
-            gamma: self.gas.gamma(cyl.burned_fraction),
-            cp: self.gas.cp(cyl.burned_fraction),
-            burned_fraction: cyl.burned_fraction,
+            gas_constant: mixture.r(x),
+            gamma: mixture.gamma(temperature, x),
+            enthalpy: mixture.enthalpy(temperature, x),
+            burned_fraction: x,
         };
         let pressure = gas.pressure;
 
@@ -1703,11 +1728,13 @@ impl CylinderModel {
             self.valves.intake.effective_area(theta),
             &ports.intake,
             &gas,
+            &self.gas.mixture,
         );
         let exhaust = port_flux(
             self.valves.exhaust.effective_area(theta),
             &ports.exhaust,
             &gas,
+            &self.gas.mixture,
         );
         let dmass = intake.mass_flow + exhaust.mass_flow;
 
@@ -1743,22 +1770,26 @@ impl CylinderModel {
         // --- piston work -----------------------------------------------------
         let piston_power = pressure * self.geometry.dvolume_dtheta(theta) * omega;
 
-        // --- first law -------------------------------------------------------
-        // sum_j m_dot_j (h_j - u), with u = c_v T.
-        let internal_energy = cv * temperature;
-        let flux_energy = intake.mass_flow * (intake.enthalpy - internal_energy)
-            + exhaust.mass_flow * (exhaust.enthalpy - internal_energy);
-
-        let dtemperature = (heat_release - wall_loss - piston_power + flux_energy) / (mass * cv);
-
         // --- burned fraction transport ---------------------------------------
         // d(m x)/dt = m x_chem + sum_j m_dot_j x_j  =>  dx/dt = x_chem + sum_j m_dot_j (x_j - x)/m.
         // Outflow carries x_j = x and drops out; fresh charge dilutes, exhaust
         // backflow enriches.
         let dburned = dxb_chem
-            + (intake.mass_flow * (intake.burned_fraction - cyl.burned_fraction)
-                + exhaust.mass_flow * (exhaust.burned_fraction - cyl.burned_fraction))
+            + (intake.mass_flow * (intake.burned_fraction - x)
+                + exhaust.mass_flow * (exhaust.burned_fraction - x))
                 / mass;
+
+        // --- first law -------------------------------------------------------
+        // m c_v dT = Q - Q_wall - p dV + sum_j m_dot_j (h_j - u) - m (du/dx) dx.
+        // The last term is what keeps m u(T, x) the thing being conserved as
+        // the composition moves under it.
+        let internal_energy = mixture.internal_energy(temperature, x);
+        let flux_energy = intake.mass_flow * (intake.enthalpy - internal_energy)
+            + exhaust.mass_flow * (exhaust.enthalpy - internal_energy);
+        let composition = mass * mixture.du_dx(temperature) * dburned;
+
+        let dtemperature = (heat_release - wall_loss - piston_power + flux_energy - composition)
+            / (mass * mixture.cv(temperature, x));
 
         // --- autoignition -----------------------------------------------------
         // Only the unburned pocket can autoignite, and only while the cylinder

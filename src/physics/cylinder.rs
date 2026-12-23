@@ -13,6 +13,8 @@
 
 use std::f64::consts::PI;
 
+use crate::physics::gas_mixture::{Fuel, GasMixture, GASOLINE};
+
 /// One full four-stroke cycle [rad].
 pub const CYCLE_ANGLE: f64 = 4.0 * PI;
 
@@ -286,6 +288,10 @@ impl CylinderGeometry {
 }
 
 /// Working-gas properties, blended between fresh charge and burned products.
+///
+/// The cylinder solves against [`GasProperties::mixture`] alone. The four
+/// constant figures are what the manifolds, pipes, turbine and synth still
+/// assume, and they do not agree with it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GasProperties {
     /// Specific gas constant of the unburned charge [J/(kg*K)].
@@ -296,6 +302,8 @@ pub struct GasProperties {
     pub gamma_unburned: f64,
     /// Ratio of specific heats of the burned products [-].
     pub gamma_burned: f64,
+    /// Temperature-dependent properties of what is in the cylinder.
+    pub mixture: GasMixture,
 }
 
 impl Default for GasProperties {
@@ -306,6 +314,7 @@ impl Default for GasProperties {
             r_burned: 291.0,
             gamma_unburned: 1.35,
             gamma_burned: 1.26,
+            mixture: GasMixture::new(&GASOLINE, 1.0),
         }
     }
 }
@@ -325,6 +334,15 @@ impl GasProperties {
             r_burned,
             gamma_unburned: 1.35,
             gamma_burned,
+            mixture: GasMixture::new(&GASOLINE, stoich / afr),
+        }
+    }
+
+    /// [`GasProperties::for_afr`] with the cylinder mixture of a given fuel.
+    pub fn for_fuel(fuel: &Fuel, afr: f64) -> Self {
+        Self {
+            mixture: GasMixture::new(fuel, 14.7 / afr),
+            ..Self::for_afr(afr)
         }
     }
 
@@ -389,7 +407,7 @@ impl CylinderState {
         Self {
             theta: 0.0,
             temperature,
-            mass: pressure * volume / (gas.r_unburned * temperature),
+            mass: pressure * volume / (gas.mixture.r(0.0) * temperature),
             burned_fraction: 0.0,
         }
     }
@@ -418,10 +436,10 @@ impl CylinderState {
     /// P = m * R_spec(x_b) * T / V_safe(theta)
     /// ```
     ///
-    /// `R_spec` tracks the burned fraction, so the charge smoothly takes on the
+    /// `R_spec` is [`GasProperties::mixture`]'s and tracks the burned fraction, so the charge smoothly takes on the
     /// properties of its products as the flame front consumes it.
     pub fn pressure(&self, geometry: &CylinderGeometry, gas: &GasProperties) -> f64 {
-        self.mass * gas.r_specific(self.burned_fraction) * self.temperature
+        self.mass * gas.mixture.r(self.burned_fraction) * self.temperature
             / geometry.safe_volume(self.theta)
     }
 
