@@ -4,7 +4,14 @@
 //! cargo run --release --example engine_audio
 //! cargo run --release --example engine_audio -- --offline engine.wav
 //! cargo run --release --example engine_audio -- --seconds 20 --gain 0.3
+//! cargo run --release --example engine_audio -- --listen tailpipe --env garage
+//! cargo run --release --example engine_audio -- --listen 0,-6,1.7 --env street
 //! ```
+//!
+//! `--listen` takes `beside`, `tailpipe`, `chase`, `trackside`, `engine-bay`,
+//! `driver` or `x,y,z` in metres (X right, Y forward, Z up from the road under
+//! the middle of the car); `--env` takes `asphalt`, `grass`, `garage`, `dyno`,
+//! `street` or `cabin`.
 //!
 //! Live mode opens the default output device and feeds it from a 240 Hz physics
 //! loop, printing the stream's health once a second. Offline mode hands the same
@@ -28,6 +35,7 @@ use anyhow::{Context, Result};
 
 use rust_engine_sim::analysis::render::{RenderPlan, PHYSICS_HZ};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
+use rust_engine_sim::audio::listening::Listening;
 use rust_engine_sim::audio::{EngineAudio, Induction, SnapshotSource, SynthConfig};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
@@ -101,8 +109,7 @@ fn drive_cycle(seconds: f64) -> RenderScript {
 // Live playback
 // ---------------------------------------------------------------------------
 
-fn run_live(seconds: f64, gain: f64) -> Result<()> {
-    let preset = demo_preset();
+fn run_live(preset: EnginePreset, seconds: f64, gain: f64) -> Result<()> {
     let script = drive_cycle(seconds);
     let mut block = preset.block(Environment::default());
     let dt = 1.0 / PHYSICS_HZ;
@@ -114,6 +121,7 @@ fn run_live(seconds: f64, gain: f64) -> Result<()> {
     // whatever the device negotiates before building the synth.
     let mut config = SynthConfig::from_block(&block, 48_000.0).with_induction(preset.induction);
     config.master_gain *= gain;
+    config.listening = preset.listening;
 
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
     let info = audio.info().clone();
@@ -203,6 +211,7 @@ fn main() -> Result<()> {
     let mut seconds: f64 = 12.0;
     let mut gain: f64 = 1.0;
     let mut offline: Option<String> = None;
+    let mut listening = Listening::default();
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -210,8 +219,17 @@ fn main() -> Result<()> {
             "--offline" => offline = Some(args.next().unwrap_or_else(|| "engine.wav".into())),
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(seconds),
             "--gain" => gain = args.next().and_then(|v| v.parse().ok()).unwrap_or(gain),
+            "--listen" => {
+                listening.position = args.next().context("--listen needs a value")?.parse()?
+            }
+            "--env" => {
+                listening.environment = args.next().context("--env needs a value")?.parse()?
+            }
             "--help" | "-h" => {
-                println!("engine_audio [--offline FILE] [--seconds N] [--gain G]");
+                println!(
+                    "engine_audio [--offline FILE] [--seconds N] [--gain G] \
+                     [--listen NAME|x,y,z] [--env NAME]"
+                );
                 return Ok(());
             }
             other => eprintln!("ignoring unknown argument: {other}"),
@@ -220,10 +238,18 @@ fn main() -> Result<()> {
     let seconds = seconds.clamp(0.5, 600.0);
     let gain = gain.clamp(0.0, 4.0);
 
+    let mut preset = demo_preset();
+    preset.listening = listening;
+    let listener = listening.listener(&preset.aperture_positions)?;
+    let [x, y, z] = listener.position;
+    println!(
+        "listening at {} ({x:.2}, {y:.2}, {z:.2}) m in {}",
+        listening.position, listening.environment
+    );
+
     match offline {
-        None => run_live(seconds, gain),
+        None => run_live(preset, seconds, gain),
         Some(path) => {
-            let preset = demo_preset();
             let script = drive_cycle(seconds);
             let render = RenderPlan::new(&preset, &script)
                 .with_induction(preset.induction)
@@ -244,6 +270,10 @@ fn main() -> Result<()> {
                 "  render time       {:.2} s  ({:.0}x real time)",
                 render.cost.wall_seconds,
                 render.cost.realtime_multiple()
+            );
+            println!(
+                "  synth alone       {:.1} % of one core",
+                render.cost.synth_core_load() * 100.0
             );
             println!("\n== continuity ==");
             println!("  peak              {:.4}", report.peak);
