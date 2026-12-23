@@ -17,6 +17,7 @@
 //! flux and velocity in this module is positive along `x`.
 
 mod gas;
+mod isa;
 mod kernel;
 
 use std::fmt;
@@ -24,6 +25,7 @@ use std::fmt;
 pub use gas::Gas;
 #[cfg(test)]
 pub(super) use gas::Ideal;
+use isa::Isa;
 #[cfg(test)]
 use kernel::monotonised_central;
 use kernel::{Factors, Quad, Side, WallTerms};
@@ -200,6 +202,7 @@ pub(super) enum Settle {
 #[derive(Debug, Clone)]
 pub struct GasDuct {
     gas: Gas,
+    isa: Isa,
     dx: f64,
     cfl: f64,
     face_area: Vec<f64>,
@@ -282,6 +285,7 @@ impl GasDuct {
             .collect();
         let mut duct = Self {
             gas,
+            isa: Isa::detect(),
             dx: length / n as f64,
             cfl: DEFAULT_CFL,
             face_area: face_areas.to_vec(),
@@ -458,7 +462,8 @@ impl GasDuct {
     /// Longest substep the CFL limit allows in the present state [s].
     pub fn stable_dt(&self) -> f64 {
         let mut speed = self.fastest.unwrap_or_else(|| {
-            kernel::fastest_wave(&self.centre, &self.centre_factors.gamma, 1, self.cells())
+            self.isa
+                .fastest_wave(&self.centre, &self.centre_factors.gamma, 1, self.cells())
         });
         for boundary in self.boundary {
             if let Boundary::Open {
@@ -571,19 +576,25 @@ impl GasDuct {
                 self.set_ghost(end, ghost);
             }
         }
-        self.fallbacks += kernel::predict(
+        let n = self.cells();
+        for (w, slope) in self.centre.0.iter().zip(&mut self.slope.0) {
+            self.isa.slopes(w, &mut slope[..n]);
+        }
+        self.isa
+            .slopes(&self.centre_factors.energy, &mut self.energy_slope[..n]);
+        self.fallbacks += self.isa.predict(
             h / self.dx,
             &self.flare,
             &self.centre,
             &self.centre_factors,
-            &mut self.slope,
-            &mut self.energy_slope,
+            &self.slope,
+            &self.energy_slope,
             &mut self.left_face,
             &mut self.right_face,
             &mut self.left_energy,
             &mut self.right_energy,
         );
-        kernel::interior_fluxes(
+        self.isa.interior_fluxes(
             &self.face_area,
             &self.left_face,
             &self.right_face,
@@ -617,8 +628,7 @@ impl GasDuct {
             }
         }
         self.next_temperature.copy_from_slice(&self.temperature);
-        let bad = kernel::update(
-            &self.gas,
+        self.isa.update(
             h / self.dx,
             &self.inverse_area,
             &self.area_change,
@@ -629,6 +639,12 @@ impl GasDuct {
             &mut self.candidate,
             &mut self.next,
             &mut self.internal,
+        );
+        let bad = kernel::thermal(
+            self.isa,
+            &self.gas,
+            &self.internal,
+            &mut self.next,
             &mut self.next_temperature,
             &mut self.cv,
             &self.centre_factors,
@@ -690,7 +706,7 @@ impl GasDuct {
                 inverse_area: &self.inverse_area,
                 inverse_diameter: &self.inverse_diameter,
             };
-            kernel::exchange_with_wall(
+            self.isa.exchange_with_wall(
                 &terms,
                 &mut self.candidate,
                 &mut self.next,
@@ -707,12 +723,10 @@ impl GasDuct {
         std::mem::swap(&mut self.temperature, &mut self.next_temperature);
         self.centre_factors.energy[1..=n].copy_from_slice(&self.next_factors.energy);
         self.centre_factors.gamma[1..=n].copy_from_slice(&self.next_factors.gamma);
-        self.fastest = Some(kernel::fastest_wave(
-            &self.next,
-            &self.next_factors.gamma,
-            0,
-            n,
-        ));
+        self.fastest = Some(
+            self.isa
+                .fastest_wave(&self.next, &self.next_factors.gamma, 0, n),
+        );
     }
 
     /// Hands an end over to whatever it is connected to.

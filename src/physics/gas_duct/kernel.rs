@@ -11,6 +11,7 @@
 //! line, because inlined into their caller they lose the knowledge that their
 //! arrays do not overlap, and stop being vectorised.
 
+use super::isa::{cell_loop, Isa};
 use super::{Gas, Primitive, FRACTION_SLACK};
 
 /// A temperature correction this small ends the solve: the error left is of the
@@ -146,103 +147,100 @@ impl Factors {
     }
 }
 
-/// Limited slope of one variable in every cell. `w` carries a ghost at each
-/// end.
-#[inline(never)]
-fn slopes(w: &[f64], slope: &mut [f64]) {
-    let n = slope.len();
-    let (before, here, after) = (&w[..n], &w[1..n + 1], &w[2..n + 2]);
-    for i in 0..n {
-        slope[i] = monotonised_central(here[i] - before[i], after[i] - here[i]);
+cell_loop! {
+    /// Limited slope of one variable in every cell. `w` carries a ghost at each
+    /// end.
+    fn slopes(w: &[f64], slope: &mut [f64]) {
+        let n = slope.len();
+        let (before, here, after) = (&w[..n], &w[1..n + 1], &w[2..n + 2]);
+        for i in 0..n {
+            slope[i] = monotonised_central(here[i] - before[i], after[i] - here[i]);
+        }
     }
 }
 
-/// Limited slopes and the half-step evolution of every cell's face values, with
-/// `ratio = h / dx` and `flare` the area change over the mean area. Returns the
-/// cells that had to fall back to a flat profile.
-///
-/// `rho e / p` is reconstructed like the primitive variables. Along a particle
-/// path it changes only as the pressure does work on the gas, at
-/// `(1 - (gamma - 1) rho e / p)` times the divergence, which is nothing when
-/// the specific heats are constant.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn predict(
-    ratio: f64,
-    flare: &[f64],
-    centre: &Quad,
-    factors: &Factors,
-    slope: &mut Quad,
-    energy_slope: &mut [f64],
-    left: &mut Quad,
-    right: &mut Quad,
-    left_energy: &mut [f64],
-    right_energy: &mut [f64],
-) -> u64 {
-    let n = flare.len();
-    for (w, slope) in centre.0.iter().zip(&mut slope.0) {
-        slopes(w, &mut slope[..n]);
+cell_loop! {
+    /// Limited slopes and the half-step evolution of every cell's face values, with
+    /// `ratio = h / dx` and `flare` the area change over the mean area. Returns the
+    /// cells that had to fall back to a flat profile.
+    ///
+    /// `rho e / p` is reconstructed like the primitive variables. Along a particle
+    /// path it changes only as the pressure does work on the gas, at
+    /// `(1 - (gamma - 1) rho e / p)` times the divergence, which is nothing when
+    /// the specific heats are constant.
+    fn predict(
+        ratio: f64,
+        flare: &[f64],
+        centre: &Quad,
+        factors: &Factors,
+        slope: &Quad,
+        energy_slope: &[f64],
+        left: &mut Quad,
+        right: &mut Quad,
+        left_energy: &mut [f64],
+        right_energy: &mut [f64],
+    ) -> u64 {
+        let n = flare.len();
+        let here = view(centre, 1, n);
+        let (energy, gamma) = (&factors.energy[1..n + 1], &factors.gamma[1..n + 1]);
+        let energy_slope = &energy_slope[..n];
+        let (left_energy, right_energy) = (&mut left_energy[..n], &mut right_energy[..n]);
+        let slope = view(slope, 0, n);
+        let low = view_mut(left, 0, n);
+        let high = view_mut(right, 0, n);
+        let k = -0.5 * ratio;
+        let mut failed = 0;
+        for i in 0..n {
+            let w @ [rho, u, p, _] = [here[0][i], here[1][i], here[2][i], here[3][i]];
+            let s = [slope[0][i], slope[1][i], slope[2][i], slope[3][i]];
+            let flare = flare[i];
+            let g = gamma[i];
+            // Primitive form of the equations, with the area's share of the
+            // divergence.
+            let spread = k * (s[1] + u * flare);
+            let change = [
+                k * (u * s[0]) + rho * spread,
+                k * (u * s[1] + s[2] / rho),
+                k * (u * s[2]) + g * p * spread,
+                k * u * s[3],
+            ];
+            let e = energy[i];
+            let middle = e + k * u * energy_slope[i] + (1.0 - (g - 1.0) * e) * spread;
+            let l = [
+                w[0] + change[0] - 0.5 * s[0],
+                w[1] + change[1] - 0.5 * s[1],
+                w[2] + change[2] - 0.5 * s[2],
+                w[3] + change[3] - 0.5 * s[3],
+            ];
+            let r = [
+                w[0] + change[0] + 0.5 * s[0],
+                w[1] + change[1] + 0.5 * s[1],
+                w[2] + change[2] + 0.5 * s[2],
+                w[3] + change[3] + 0.5 * s[3],
+            ];
+            let good = physical(l[0], l[1], l[2]) & physical(r[0], r[1], r[2]);
+            low[0][i] = if good { l[0] } else { w[0] };
+            low[1][i] = if good { l[1] } else { w[1] };
+            low[2][i] = if good { l[2] } else { w[2] };
+            low[3][i] = if good { l[3] } else { w[3] };
+            high[0][i] = if good { r[0] } else { w[0] };
+            high[1][i] = if good { r[1] } else { w[1] };
+            high[2][i] = if good { r[2] } else { w[2] };
+            high[3][i] = if good { r[3] } else { w[3] };
+            left_energy[i] = if good {
+                middle - 0.5 * energy_slope[i]
+            } else {
+                e
+            };
+            right_energy[i] = if good {
+                middle + 0.5 * energy_slope[i]
+            } else {
+                e
+            };
+            failed += u64::from(!good);
+        }
+        failed
     }
-    slopes(&factors.energy, &mut energy_slope[..n]);
-    let here = view(centre, 1, n);
-    let (energy, gamma) = (&factors.energy[1..n + 1], &factors.gamma[1..n + 1]);
-    let energy_slope = &energy_slope[..n];
-    let (left_energy, right_energy) = (&mut left_energy[..n], &mut right_energy[..n]);
-    let slope = view(slope, 0, n);
-    let low = view_mut(left, 0, n);
-    let high = view_mut(right, 0, n);
-    let k = -0.5 * ratio;
-    let mut failed = 0;
-    for i in 0..n {
-        let w @ [rho, u, p, _] = [here[0][i], here[1][i], here[2][i], here[3][i]];
-        let s = [slope[0][i], slope[1][i], slope[2][i], slope[3][i]];
-        let flare = flare[i];
-        let g = gamma[i];
-        // Primitive form of the equations, with the area's share of the
-        // divergence.
-        let spread = k * (s[1] + u * flare);
-        let change = [
-            k * (u * s[0]) + rho * spread,
-            k * (u * s[1] + s[2] / rho),
-            k * (u * s[2]) + g * p * spread,
-            k * u * s[3],
-        ];
-        let e = energy[i];
-        let middle = e + k * u * energy_slope[i] + (1.0 - (g - 1.0) * e) * spread;
-        let l = [
-            w[0] + change[0] - 0.5 * s[0],
-            w[1] + change[1] - 0.5 * s[1],
-            w[2] + change[2] - 0.5 * s[2],
-            w[3] + change[3] - 0.5 * s[3],
-        ];
-        let r = [
-            w[0] + change[0] + 0.5 * s[0],
-            w[1] + change[1] + 0.5 * s[1],
-            w[2] + change[2] + 0.5 * s[2],
-            w[3] + change[3] + 0.5 * s[3],
-        ];
-        let good = physical(l[0], l[1], l[2]) & physical(r[0], r[1], r[2]);
-        low[0][i] = if good { l[0] } else { w[0] };
-        low[1][i] = if good { l[1] } else { w[1] };
-        low[2][i] = if good { l[2] } else { w[2] };
-        low[3][i] = if good { l[3] } else { w[3] };
-        high[0][i] = if good { r[0] } else { w[0] };
-        high[1][i] = if good { r[1] } else { w[1] };
-        high[2][i] = if good { r[2] } else { w[2] };
-        high[3][i] = if good { r[3] } else { w[3] };
-        left_energy[i] = if good {
-            middle - 0.5 * energy_slope[i]
-        } else {
-            e
-        };
-        right_energy[i] = if good {
-            middle + 0.5 * energy_slope[i]
-        } else {
-            e
-        };
-        failed += u64::from(!good);
-    }
-    failed
 }
 
 /// One side of a face: its primitive state, `rho e / p` and `gamma`.
@@ -334,50 +332,50 @@ pub(super) fn hllc(l: Side, r: Side, area: f64) -> [f64; 4] {
     resolve(l, r, wave_speeds(l, r), area)
 }
 
-/// Fluxes through every face between two cells. `slow` and `fast` are scratch,
-/// one entry per such face.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn interior_fluxes(
-    face_area: &[f64],
-    left: &Quad,
-    right: &Quad,
-    left_energy: &[f64],
-    right_energy: &[f64],
-    factors: &Factors,
-    slow: &mut [f64],
-    fast: &mut [f64],
-    flux: &mut Quad,
-) {
-    let n = left.len() - 1;
-    // Face `i + 1` lies between cell `i` and cell `i + 1`.
-    let l = view(right, 0, n);
-    let r = view(left, 1, n);
-    let (le, re) = (&right_energy[..n], &left_energy[1..n + 1]);
-    // The ratio of specific heats only bounds the waves: the cell's will do.
-    let (lg, rg) = (&factors.gamma[1..n + 1], &factors.gamma[2..n + 2]);
-    let side = |w: &[&[f64]; 4], e: &[f64], g: &[f64], i: usize| Side {
-        w: [w[0][i], w[1][i], w[2][i], w[3][i]],
-        energy: e[i],
-        gamma: g[i],
-    };
-    let (slow, fast) = (&mut slow[..n], &mut fast[..n]);
-    for i in 0..n {
-        (slow[i], fast[i]) = wave_speeds(side(&l, le, lg, i), side(&r, re, rg, i));
-    }
-    let area = &face_area[1..n + 1];
-    let out = view_mut(flux, 1, n);
-    for i in 0..n {
-        let through = resolve(
-            side(&l, le, lg, i),
-            side(&r, re, rg, i),
-            (slow[i], fast[i]),
-            area[i],
-        );
-        out[0][i] = through[0];
-        out[1][i] = through[1];
-        out[2][i] = through[2];
-        out[3][i] = through[3];
+cell_loop! {
+    /// Fluxes through every face between two cells. `slow` and `fast` are scratch,
+    /// one entry per such face.
+    fn interior_fluxes(
+        face_area: &[f64],
+        left: &Quad,
+        right: &Quad,
+        left_energy: &[f64],
+        right_energy: &[f64],
+        factors: &Factors,
+        slow: &mut [f64],
+        fast: &mut [f64],
+        flux: &mut Quad,
+    ) {
+        let n = left.len() - 1;
+        // Face `i + 1` lies between cell `i` and cell `i + 1`.
+        let l = view(right, 0, n);
+        let r = view(left, 1, n);
+        let (le, re) = (&right_energy[..n], &left_energy[1..n + 1]);
+        // The ratio of specific heats only bounds the waves: the cell's will do.
+        let (lg, rg) = (&factors.gamma[1..n + 1], &factors.gamma[2..n + 2]);
+        let side = |w: &[&[f64]; 4], e: &[f64], g: &[f64], i: usize| Side {
+            w: [w[0][i], w[1][i], w[2][i], w[3][i]],
+            energy: e[i],
+            gamma: g[i],
+        };
+        let (slow, fast) = (&mut slow[..n], &mut fast[..n]);
+        for i in 0..n {
+            (slow[i], fast[i]) = wave_speeds(side(&l, le, lg, i), side(&r, re, rg, i));
+        }
+        let area = &face_area[1..n + 1];
+        let out = view_mut(flux, 1, n);
+        for i in 0..n {
+            let through = resolve(
+                side(&l, le, lg, i),
+                side(&r, re, rg, i),
+                (slow[i], fast[i]),
+                area[i],
+            );
+            out[0][i] = through[0];
+            out[1][i] = through[1];
+            out[2][i] = through[2];
+            out[3][i] = through[3];
+        }
     }
 }
 
@@ -388,129 +386,143 @@ pub(super) fn acceptable([rho, u, p, y]: [f64; 4]) -> bool {
     physical(rho, u, p) & (y >= -FRACTION_SLACK) & (y <= 1.0 + FRACTION_SLACK)
 }
 
-/// A first guess at each cell's temperature from the last one and the change in
-/// its energy, at the last heat capacity: no polynomial, and in smooth flow
-/// close enough that one Newton pass settles it.
-#[inline(never)]
-fn guess(gas: &Gas, e: &[f64], y: &[f64], last: &Factors, t: &mut [f64]) {
-    let n = t.len();
-    let (e, y) = (&e[..n], &y[..n]);
-    let (energy, gamma) = (&last.energy[1..n + 1], &last.gamma[1..n + 1]);
-    for i in 0..n {
-        let r = gas.r(y[i]);
-        t[i] += (e[i] - energy[i] * r * t[i]) * (gamma[i] - 1.0) / r;
+cell_loop! {
+    /// A first guess at each cell's temperature from the last one and the change in
+    /// its energy, at the last heat capacity: no polynomial, and in smooth flow
+    /// close enough that one Newton pass settles it.
+    fn guess(gas: &Gas, e: &[f64], y: &[f64], last: &Factors, t: &mut [f64]) {
+        let n = t.len();
+        let (e, y) = (&e[..n], &y[..n]);
+        let (energy, gamma) = (&last.energy[1..n + 1], &last.gamma[1..n + 1]);
+        for i in 0..n {
+            let r = gas.r(y[i]);
+            t[i] += (e[i] - energy[i] * r * t[i]) * (gamma[i] - 1.0) / r;
+        }
     }
 }
 
-/// One Newton step of every cell's temperature towards the internal energy
-/// `e`. Leaves `cv` at the temperature it started from and returns how many
-/// cells moved more than [`SETTLED`].
-#[inline(never)]
-fn newton(gas: &Gas, e: &[f64], y: &[f64], t: &mut [f64], cv: &mut [f64]) -> u64 {
-    let n = t.len();
-    let (e, y, cv) = (&e[..n], &y[..n], &mut cv[..n]);
-    let mut moving = 0;
-    for i in 0..n {
-        let (r, cp, h) = gas.properties(t[i], y[i]);
-        cv[i] = cp - r;
-        let step = (h - r * t[i] - e[i]) / (cp - r);
-        t[i] -= step;
-        moving += u64::from(step.abs() > SETTLED);
+cell_loop! {
+    /// One Newton step of every cell's temperature towards the internal energy
+    /// `e`. Leaves `cv` at the temperature it started from and returns how many
+    /// cells moved more than [`SETTLED`].
+    fn newton(gas: &Gas, e: &[f64], y: &[f64], t: &mut [f64], cv: &mut [f64]) -> u64 {
+        let n = t.len();
+        let (e, y, cv) = (&e[..n], &y[..n], &mut cv[..n]);
+        let mut moving = 0;
+        for i in 0..n {
+            let (r, cp, h) = gas.properties(t[i], y[i]);
+            cv[i] = cp - r;
+            let step = (h - r * t[i] - e[i]) / (cp - r);
+            t[i] -= step;
+            moving += u64::from(step.abs() > SETTLED);
+        }
+        moving
     }
-    moving
 }
 
-/// Pressure, `rho e / p` and `gamma` from each cell's solved temperature.
-/// Returns how many cells came out unphysical.
-#[inline(never)]
-fn close(
-    gas: &Gas,
-    e: &[f64],
-    t: &[f64],
-    cv: &[f64],
-    w: &mut Quad,
-    energy: &mut [f64],
-    gamma: &mut [f64],
-) -> u64 {
-    let n = t.len();
-    let (e, cv) = (&e[..n], &cv[..n]);
-    let (energy, gamma) = (&mut energy[..n], &mut gamma[..n]);
-    let [rho, u, p, y] = view_mut(w, 0, n);
-    let mut bad = 0;
-    for i in 0..n {
-        let r = gas.r(y[i]);
-        let rt = r * t[i];
-        p[i] = rho[i] * rt;
-        energy[i] = e[i] / rt;
-        gamma[i] = 1.0 + r / cv[i];
-        bad += u64::from(!acceptable([rho[i], u[i], p[i], y[i]]));
+cell_loop! {
+    /// Pressure, `rho e / p` and `gamma` from each cell's solved temperature.
+    /// Returns how many cells came out unphysical.
+    fn close(
+        gas: &Gas,
+        e: &[f64],
+        t: &[f64],
+        cv: &[f64],
+        w: &mut Quad,
+        energy: &mut [f64],
+        gamma: &mut [f64],
+    ) -> u64 {
+        let n = t.len();
+        let (e, cv) = (&e[..n], &cv[..n]);
+        let (energy, gamma) = (&mut energy[..n], &mut gamma[..n]);
+        let [rho, u, p, y] = view_mut(w, 0, n);
+        let mut bad = 0;
+        for i in 0..n {
+            let r = gas.r(y[i]);
+            let rt = r * t[i];
+            p[i] = rho[i] * rt;
+            energy[i] = e[i] / rt;
+            gamma[i] = 1.0 + r / cv[i];
+            bad += u64::from(!acceptable([rho[i], u[i], p[i], y[i]]));
+        }
+        bad
     }
-    bad
 }
 
-/// The finite volume update of every cell, into `candidate` and, converted,
-/// into `next`. `area_change` is from each cell's left face to its right.
-/// `temperature` comes in as the guess of each cell's and leaves solved.
+cell_loop! {
+    /// The finite volume update of every cell, into `candidate`, and into
+    /// `next` all of the primitive state that needs no temperature, with the
+    /// specific internal energy left for [`thermal`]. `area_change` is from
+    /// each cell's left face to its right.
+    fn update(
+        ratio: f64,
+        inverse_area: &[f64],
+        area_change: &[f64],
+        state: &Quad,
+        flux: &Quad,
+        left: &Quad,
+        right: &Quad,
+        candidate: &mut Quad,
+        next: &mut Quad,
+        internal: &mut [f64],
+    ) {
+        let n = state.len();
+        let old = view(state, 0, n);
+        let into = view(flux, 0, n);
+        let out = view(flux, 1, n);
+        let (inverse_area, area_change) = (&inverse_area[..n], &area_change[..n]);
+        let (left_pressure, right_pressure) = (&left.0[2][..n], &right.0[2][..n]);
+        let new = view_mut(candidate, 0, n);
+        let w = view_mut(next, 0, n);
+        let internal = &mut internal[..n];
+        for i in 0..n {
+            let mut u = [
+                old[0][i] + ratio * (into[0][i] - out[0][i]),
+                old[1][i] + ratio * (into[1][i] - out[1][i]),
+                old[2][i] + ratio * (into[2][i] - out[2][i]),
+                old[3][i] + ratio * (into[3][i] - out[3][i]),
+            ];
+            // The wall of a tapered duct pushes on the gas. Using the same pressure
+            // as the faces do at rest is what makes the scheme balance.
+            let p = 0.5 * (left_pressure[i] + right_pressure[i]);
+            u[1] += ratio * p * area_change[i];
+            let velocity = u[1] / u[0];
+            new[0][i] = u[0];
+            new[1][i] = u[1];
+            new[2][i] = u[2];
+            new[3][i] = u[3];
+            w[0][i] = u[0] * inverse_area[i];
+            w[1][i] = velocity;
+            w[3][i] = u[3] / u[0];
+            internal[i] = u[2] / u[0] - 0.5 * velocity * velocity;
+        }
+    }
+}
+
+/// The temperature, pressure and gas factors of each updated cell from its
+/// internal energy. `temperature` comes in as the last one's and leaves solved.
 /// Returns how many cells came out unphysical.
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn update(
+pub(super) fn thermal(
+    isa: Isa,
     gas: &Gas,
-    ratio: f64,
-    inverse_area: &[f64],
-    area_change: &[f64],
-    state: &Quad,
-    flux: &Quad,
-    left: &Quad,
-    right: &Quad,
-    candidate: &mut Quad,
+    internal: &[f64],
     next: &mut Quad,
-    internal: &mut [f64],
     temperature: &mut [f64],
     cv: &mut [f64],
     last: &Factors,
     factors: &mut Factors,
 ) -> u64 {
-    let n = state.len();
-    let old = view(state, 0, n);
-    let into = view(flux, 0, n);
-    let out = view(flux, 1, n);
-    let (inverse_area, area_change) = (&inverse_area[..n], &area_change[..n]);
-    let (left_pressure, right_pressure) = (&left.0[2][..n], &right.0[2][..n]);
-    let new = view_mut(candidate, 0, n);
-    let w = view_mut(next, 0, n);
-    let internal = &mut internal[..n];
-    for i in 0..n {
-        let mut u = [
-            old[0][i] + ratio * (into[0][i] - out[0][i]),
-            old[1][i] + ratio * (into[1][i] - out[1][i]),
-            old[2][i] + ratio * (into[2][i] - out[2][i]),
-            old[3][i] + ratio * (into[3][i] - out[3][i]),
-        ];
-        // The wall of a tapered duct pushes on the gas. Using the same pressure
-        // as the faces do at rest is what makes the scheme balance.
-        let p = 0.5 * (left_pressure[i] + right_pressure[i]);
-        u[1] += ratio * p * area_change[i];
-        let velocity = u[1] / u[0];
-        new[0][i] = u[0];
-        new[1][i] = u[1];
-        new[2][i] = u[2];
-        new[3][i] = u[3];
-        w[0][i] = u[0] * inverse_area[i];
-        w[1][i] = velocity;
-        w[3][i] = u[3] / u[0];
-        internal[i] = u[2] / u[0] - 0.5 * velocity * velocity;
-    }
-    let temperature = &mut temperature[..n];
-    guess(gas, internal, &next.0[3], last, temperature);
+    let n = temperature.len();
+    isa.guess(gas, internal, &next.0[3], last, temperature);
     for _ in 0..MAX_PASSES {
-        if newton(gas, internal, &next.0[3], temperature, cv) == 0 {
+        if isa.newton(gas, internal, &next.0[3], temperature, cv) == 0 {
             break;
         }
     }
-    close(
+    isa.close(
         gas,
-        internal,
+        &internal[..n],
         temperature,
         cv,
         next,
@@ -519,25 +531,27 @@ pub(super) fn update(
     )
 }
 
-/// Largest `|u| + c` among the `count` states in `w` from `first` on.
-pub(super) fn fastest_wave(w: &Quad, gamma: &[f64], first: usize, count: usize) -> f64 {
-    // A float maximum is not reordered by the compiler; spelling it out over a
-    // few lanes lets it take them together.
-    const LANES: usize = 4;
-    let [rho, u, p, _] = view(w, first, count);
-    let gamma = &gamma[first..first + count];
-    let speed = |i: usize| u[i].abs() + (gamma[i] * p[i] / rho[i]).sqrt();
-    let mut fastest = [0.0; LANES];
-    let whole = count - count % LANES;
-    for at in (0..whole).step_by(LANES) {
-        for (j, lane) in fastest.iter_mut().enumerate() {
-            *lane = greater(speed(at + j), *lane);
+cell_loop! {
+    /// Largest `|u| + c` among the `count` states in `w` from `first` on.
+    fn fastest_wave(w: &Quad, gamma: &[f64], first: usize, count: usize) -> f64 {
+        // A float maximum is not reordered by the compiler; spelling it out over a
+        // few lanes lets it take them together.
+        const LANES: usize = 4;
+        let [rho, u, p, _] = view(w, first, count);
+        let gamma = &gamma[first..first + count];
+        let speed = |i: usize| u[i].abs() + (gamma[i] * p[i] / rho[i]).sqrt();
+        let mut fastest = [0.0; LANES];
+        let whole = count - count % LANES;
+        for at in (0..whole).step_by(LANES) {
+            for (j, lane) in fastest.iter_mut().enumerate() {
+                *lane = greater(speed(at + j), *lane);
+            }
         }
+        for i in whole..count {
+            fastest[0] = greater(speed(i), fastest[0]);
+        }
+        fastest.into_iter().fold(0.0, greater)
     }
-    for i in whole..count {
-        fastest[0] = greater(speed(i), fastest[0]);
-    }
-    fastest.into_iter().fold(0.0, greater)
 }
 
 /// Constants of one exchange with the wall.
@@ -565,31 +579,32 @@ fn one_minus_exp<const EXACT: bool>(x: f64) -> f64 {
     }
 }
 
-/// Friction and heat transfer on the conserved states `u` and their primitive
-/// forms `w`, each solved exactly with the other terms frozen, so that no
-/// coefficient is too stiff for the step. The specific heat is that at the
-/// start of the exchange.
-#[inline(never)]
-pub(super) fn exchange_with_wall(
-    c: &WallTerms,
-    u: &mut Quad,
-    w: &mut Quad,
-    temperature: &mut [f64],
-    cv: &[f64],
-    factors: &mut Factors,
-) {
-    let thinnest = w.0[0].iter().copied().fold(f64::INFINITY, lesser);
-    let narrowest = c.inverse_diameter.iter().copied().fold(0.0, greater);
-    // No mixture's `cv` is below this [J/(kg K)].
-    const LEAST_CV: f64 = 600.0;
-    if c.heat * narrowest / (thinnest * LEAST_CV) < SERIES_LIMIT {
-        wall_loop::<false>(c, u, w, temperature, cv, factors);
-    } else {
-        wall_loop::<true>(c, u, w, temperature, cv, factors);
+cell_loop! {
+    /// Friction and heat transfer on the conserved states `u` and their primitive
+    /// forms `w`, each solved exactly with the other terms frozen, so that no
+    /// coefficient is too stiff for the step. The specific heat is that at the
+    /// start of the exchange.
+    fn exchange_with_wall(
+        c: &WallTerms,
+        u: &mut Quad,
+        w: &mut Quad,
+        temperature: &mut [f64],
+        cv: &[f64],
+        factors: &mut Factors,
+    ) {
+        let thinnest = w.0[0].iter().copied().fold(f64::INFINITY, lesser);
+        let narrowest = c.inverse_diameter.iter().copied().fold(0.0, greater);
+        // No mixture's `cv` is below this [J/(kg K)].
+        const LEAST_CV: f64 = 600.0;
+        if c.heat * narrowest / (thinnest * LEAST_CV) < SERIES_LIMIT {
+            wall_loop::<false>(c, u, w, temperature, cv, factors);
+        } else {
+            wall_loop::<true>(c, u, w, temperature, cv, factors);
+        }
     }
 }
 
-#[inline(never)]
+#[inline(always)]
 fn wall_loop<const EXACT: bool>(
     c: &WallTerms,
     u: &mut Quad,
