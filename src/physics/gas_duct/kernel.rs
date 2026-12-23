@@ -440,9 +440,11 @@ cell_loop! {
         for i in 0..n {
             let r = gas.r(y[i]);
             let rt = r * t[i];
+            // One division stands for two.
+            let inverse = 1.0 / (rt * cv[i]);
             p[i] = rho[i] * rt;
-            energy[i] = e[i] / rt;
-            gamma[i] = 1.0 + r / cv[i];
+            energy[i] = e[i] * (cv[i] * inverse);
+            gamma[i] = 1.0 + r * (rt * inverse);
             bad += u64::from(!acceptable([rho[i], u[i], p[i], y[i]]));
         }
         bad
@@ -486,7 +488,8 @@ cell_loop! {
             // as the faces do at rest is what makes the scheme balance.
             let p = 0.5 * (left_pressure[i] + right_pressure[i]);
             u[1] += ratio * p * area_change[i];
-            let velocity = u[1] / u[0];
+            let inverse_mass = 1.0 / u[0];
+            let velocity = u[1] * inverse_mass;
             new[0][i] = u[0];
             new[1][i] = u[1];
             new[2][i] = u[2];
@@ -494,7 +497,7 @@ cell_loop! {
             w[0][i] = u[0] * inverse_area[i];
             w[1][i] = velocity;
             w[3][i] = u[3] / u[0];
-            internal[i] = u[2] / u[0] - 0.5 * velocity * velocity;
+            internal[i] = u[2] * inverse_mass - 0.5 * velocity * velocity;
         }
     }
 }
@@ -624,7 +627,9 @@ fn wall_loop<const EXACT: bool>(
         let rho = density[i];
         let r = c.gas.r(fraction[i]);
         let cv = cv[i];
-        let inverse_cv = 1.0 / cv;
+        // One division stands for two: 1 / (rho cv).
+        let inverse_capacity = 1.0 / (rho * cv);
+        let inverse_cv = rho * inverse_capacity;
         // du/dt = -f u |u| / (2 D)
         let drag = 1.0 / (1.0 + c.friction * velocity[i].abs() * inverse_diameter[i]);
         momentum[i] *= drag;
@@ -633,8 +638,8 @@ fn wall_loop<const EXACT: bool>(
         let warmed =
             temperature[i] + 0.5 * (velocity[i] * velocity[i] - speed * speed) * inverse_cv;
         // rho cv dT/dt = 4 h_w (T_wall - T) / D
-        let inverse_rho = 1.0 / rho;
-        let rate = c.heat * inverse_diameter[i] * inverse_rho * inverse_cv;
+        let inverse_rho = cv * inverse_capacity;
+        let rate = c.heat * inverse_diameter[i] * inverse_capacity;
         let gained = (c.wall_temperature - warmed) * one_minus_exp::<EXACT>(rate);
         energy[i] += mass[i] * cv * gained;
         let held = warmed + gained;
