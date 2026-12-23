@@ -611,11 +611,7 @@ impl GasDuct {
                 velocity: -w.velocity,
                 ..w
             },
-            // The last face state is half a cell out, so mirroring the cell
-            // through it gives a second-order slope right up to the end.
-            Boundary::Open { .. } => {
-                Primitive::zip(&self.end_state[end as usize], &w, |face, a| 2.0 * face - a)
-            }
+            Boundary::Open { .. } => mirrored_through_face(&self.end_state[end as usize], &w),
             // Nothing is known beyond an imposed flux: no slope.
             Boundary::Flux(_) => w,
         }
@@ -834,6 +830,17 @@ fn open_end(gas: &Gas, inside: &Primitive, reservoir: &Primitive, outward: f64) 
     }
     let p = pressure(w);
     state(g * p / sound(w).powi(2), -w, p, reservoir.burned_fraction)
+}
+
+/// What a limiter is to see beyond an end whose face state is known. That state
+/// is half a cell out, so mirroring the cell through it gives a second-order
+/// slope right up to the end. The burnt fraction takes the face value itself:
+/// mirrored, it could carry the reconstruction outside `0..=1`.
+fn mirrored_through_face(face: &Primitive, cell: &Primitive) -> Primitive {
+    Primitive {
+        burned_fraction: face.burned_fraction,
+        ..Primitive::zip(face, cell, |face, a| 2.0 * face - a)
+    }
 }
 
 /// Monotonised-central limiter: the central difference unless that would make a

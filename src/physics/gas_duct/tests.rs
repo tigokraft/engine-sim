@@ -672,3 +672,23 @@ fn report_dissipation_and_cost() {
         );
     }
 }
+
+#[test]
+fn the_ghost_beyond_a_face_cannot_carry_burnt_fraction_out_of_range() {
+    let cell = Primitive {
+        burned_fraction: 0.9,
+        ..still(AIR, P0, 300.0)
+    };
+    let face = Primitive {
+        burned_fraction: 1.0,
+        ..still(AIR, 1.1 * P0, 300.0)
+    };
+    let ghost = mirrored_through_face(&face, &cell);
+    assert_eq!(ghost.burned_fraction, 1.0);
+    assert_close(ghost.pressure, 1.2 * P0, 1e-12, "mirrored pressure");
+    // Whatever lies on the other side, the value reconstructed on this face
+    // stays between the cell's and the face's.
+    let slope = monotonised_central(0.9 - ghost.burned_fraction, 0.5 - 0.9);
+    let reconstructed = 0.9 - 0.5 * slope;
+    assert!((0.9..=1.0).contains(&reconstructed), "{reconstructed}");
+}
