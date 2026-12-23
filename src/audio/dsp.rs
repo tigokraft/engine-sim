@@ -1480,6 +1480,41 @@ impl CycleTables {
         }
     }
 
+    /// Moves every table and scalar `blend` of the way to `target`.
+    ///
+    /// This is the one place that lists what a cycle is made of for the fade.
+    /// The destructuring has no `..`, so a field added to the struct does not
+    /// compile until it is carried here: one left out would restart from its
+    /// default at every hand-over and never reach its value.
+    fn glide_to(&mut self, target: &Self, blend: f32) {
+        let Self {
+            exhaust,
+            launch_flux,
+            intake,
+            pressure_slope,
+            intake_slope,
+            exhaust_valve_area,
+            intake_valve_area,
+            exhaust_flow,
+            cylinder_volume,
+        } = target;
+        for (table, target) in [
+            (&mut self.exhaust, exhaust),
+            (&mut self.intake, intake),
+            (&mut self.pressure_slope, pressure_slope),
+            (&mut self.intake_slope, intake_slope),
+            (&mut self.exhaust_valve_area, exhaust_valve_area),
+            (&mut self.intake_valve_area, intake_valve_area),
+            (&mut self.exhaust_flow, exhaust_flow),
+            (&mut self.cylinder_volume, cylinder_volume),
+        ] {
+            for (value, target) in table.iter_mut().zip(target) {
+                *value += (target - *value) * blend;
+            }
+        }
+        self.launch_flux += (launch_flux - self.launch_flux) * blend;
+    }
+
     /// Reads a table at a cycle phase, `0..1` from EVO.
     ///
     /// Linearly interpolated between the two points either side, and offset by
@@ -1587,15 +1622,7 @@ impl CyclePlayer {
 
     /// Takes a new cycle, starting the fade from wherever the last one got to.
     fn accept(&mut self, snapshot: &EngineSnapshot) {
-        let blend = self.blend.value();
-        for k in 0..CYCLE_TABLE {
-            let p = &mut self.previous;
-            let c = &self.current;
-            p.exhaust[k] += (c.exhaust[k] - p.exhaust[k]) * blend;
-            p.intake[k] += (c.intake[k] - p.intake[k]) * blend;
-            p.pressure_slope[k] += (c.pressure_slope[k] - p.pressure_slope[k]) * blend;
-        }
-        self.previous.launch_flux += (self.current.launch_flux - self.previous.launch_flux) * blend;
+        self.previous.glide_to(&self.current, self.blend.value());
         self.current = CycleTables::from_snapshot(snapshot);
         self.blend.snap(0.0);
         self.blend.set_target(1.0);

@@ -715,6 +715,77 @@ fn a_new_cycle_fades_in_rather_than_stepping() {
 }
 
 #[test]
+fn a_repeated_cycle_settles_to_itself_in_every_table() {
+    // Handing over the same cycle again is not news, so once the player has
+    // had time to settle it has to read back exactly what it was given. A
+    // table that is not carried into `previous` at the hand-over restarts its
+    // fade from the default every physics frame and never arrives.
+    type Read = fn(&CyclePlayer, f32, f32) -> f32;
+    type Truth = fn(&CycleTables, f32) -> f32;
+    // Each at a phase where the synthetic cycle is well clear of the default.
+    let fields: [(&str, f32, Read, Truth); 5] = [
+        (
+            "intake slope",
+            0.34,
+            CyclePlayer::intake_slope_at,
+            CycleTables::intake_slope_at,
+        ),
+        (
+            "exhaust valve area",
+            0.16,
+            CyclePlayer::exhaust_valve_area_at,
+            CycleTables::exhaust_valve_area_at,
+        ),
+        (
+            "intake valve area",
+            0.45,
+            CyclePlayer::intake_valve_area_at,
+            CycleTables::intake_valve_area_at,
+        ),
+        (
+            "exhaust flow",
+            0.16,
+            CyclePlayer::exhaust_flow_at,
+            CycleTables::exhaust_flow_at,
+        ),
+        (
+            "cylinder volume",
+            0.02,
+            CyclePlayer::cylinder_volume_at,
+            CycleTables::cylinder_volume_at,
+        ),
+    ];
+    let snapshot = loaded_snapshot();
+    let truth = CycleTables::from_snapshot(&snapshot);
+    let default = CycleTables::default();
+    // The offline render's physics rate and the live one.
+    for rate in [240.0, 480.0] {
+        let mut player = CyclePlayer::new(FS);
+        for _ in 0..100 {
+            player.accept(&snapshot);
+            for _ in 0..(FS / rate) as usize {
+                player.advance();
+            }
+        }
+        // One more frame, read as the synth reads it: from the first sample
+        // after the hand-over to the last before the next.
+        player.accept(&snapshot);
+        for sample in 0..(FS / rate) as usize {
+            let blend = player.advance();
+            for (name, phase, read, value) in fields {
+                let want = value(&truth, phase);
+                let rest = value(&default, phase);
+                let reached = (read(&player, phase, blend) - rest) / (want - rest);
+                assert!(
+                    (reached - 1.0).abs() < 1e-3,
+                    "{name} at {rate} Hz, sample {sample}: reached {reached} of its value"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn no_discontinuity_when_state_jumps() {
     // A snapshot that steps hard: idle to full load in one frame. Nothing in
     // the output may step with it.
