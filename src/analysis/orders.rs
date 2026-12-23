@@ -937,7 +937,12 @@ pub struct AverageSpectrum {
 impl AverageSpectrum {
     /// Averages every whole window in `samples`.
     pub fn of(samples: &[f32], sample_rate: f64) -> Self {
-        let mut stft = Stft::new(WINDOW, sample_rate);
+        Self::windowed(samples, sample_rate, WINDOW)
+    }
+
+    /// [`Self::of`] through a window of `window` samples, a power of two.
+    pub fn windowed(samples: &[f32], sample_rate: f64, window: usize) -> Self {
+        let mut stft = Stft::new(window, sample_rate);
         let hop = stft.hop();
         let mut power = vec![0.0f64; stft.size() / 2 + 1];
         let mut frames = 0usize;
