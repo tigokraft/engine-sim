@@ -1927,7 +1927,7 @@ impl EngineBlock {
 
         let start = wrap_cycle(from - offset).to_degrees();
         let span = advanced.to_degrees();
-        if !(span > 0.0) {
+        if span <= 0.0 {
             // A stopped crank moves no gas through anybody's valves.
             return flows;
         }
