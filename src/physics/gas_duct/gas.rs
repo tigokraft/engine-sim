@@ -395,3 +395,6 @@ impl Ideal {
         Gas::from(*self).density_behind_wave(state, self.gamma, pressure)
     }
 }
+
+#[cfg(test)]
+mod tests;
