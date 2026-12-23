@@ -36,8 +36,8 @@ use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveD
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 use crate::physics::thermal::{EngineThermal, OilViscosity};
 use crate::physics::thermodynamics::{
-    CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan, StepReport,
-    ThermoState, STOICH_AFR,
+    flow_function, CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan,
+    StepReport, ThermoState, STOICH_AFR,
 };
 
 /// One cell per crank degree over the full four-stroke cycle.
@@ -154,6 +154,8 @@ pub struct PhaseRing {
     cells: Vec<PhaseSample>,
     written: Vec<bool>,
     filled: usize,
+    /// Intake plenum pressure each cell was solved against [Pa], zero if never.
+    intake_pressure: Vec<f64>,
 }
 
 impl Default for PhaseRing {
@@ -169,6 +171,7 @@ impl PhaseRing {
             cells: vec![PhaseSample::default(); PHASE_CELLS],
             written: vec![false; PHASE_CELLS],
             filled: 0,
+            intake_pressure: vec![0.0; PHASE_CELLS],
         }
     }
 
@@ -243,6 +246,20 @@ impl PhaseRing {
             }
             self.cells[cell] = sample;
         }
+    }
+
+    /// Notes the plenum pressure behind a substep, over the cells it wrote.
+    fn record_intake_pressure(&mut self, previous_theta: f64, theta: f64, pressure: f64) {
+        let to = Self::cell_of(theta);
+        let span = (to + PHASE_CELLS - Self::cell_of(previous_theta)) % PHASE_CELLS;
+        for k in 0..span.max(1) {
+            self.intake_pressure[(to + PHASE_CELLS - k) % PHASE_CELLS] = pressure;
+        }
+    }
+
+    /// Plenum pressure a cell was solved against [Pa], if it was.
+    fn intake_pressure(&self, index: usize) -> Option<f64> {
+        Some(self.intake_pressure[index % PHASE_CELLS]).filter(|&p| p > 0.0)
     }
 
     /// Reads the cell covering a crank angle.
@@ -1293,6 +1310,12 @@ struct PortFlows {
     exhaust_out: f64,
     /// Outgoing flow times its temperature [kg K/s].
     exhaust_enthalpy: f64,
+    /// Intake flow into the cylinder [kg/s].
+    intake_forward: f64,
+    /// Intake flow back into the plenum, negative [kg/s].
+    intake_reversion: f64,
+    /// Backflow times its temperature [kg K/s].
+    reversion_enthalpy: f64,
 }
 
 /// Everything the block reports after one frame.
@@ -1848,6 +1871,7 @@ impl EngineBlock {
                         wall_loss: flows.wall_loss,
                     };
                     ring.record_span(previous_theta, theta, sample);
+                    ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
                 },
             );
 
@@ -1875,13 +1899,30 @@ impl EngineBlock {
     /// cells at both ends weighted by their overlap, so consecutive intervals
     /// add up to the ring's own integral with nothing counted twice.
     ///
-    /// The exhaust flux is replayed as logged.
+    /// # The intake correction, and its limits
+    ///
+    /// Only the master is integrated. Every other cylinder's flux was solved
+    /// when the master passed that angle, against the plenum pressure of that
+    /// moment, and replaying it unchanged gives a draw that cannot feel the
+    /// manifold it is emptying. So each cell is moved to the present pressure
+    /// with the orifice relation `m_dot = C_d A p_up / sqrt(R T_up) Phi(p_dn / p_up)`:
+    ///
+    /// - Inflow assumes the cylinder follows the manifold, which holds the
+    ///   pressure ratio and so leaves `m_dot` proportional to `p_up`.
+    /// - Backflow keeps the cylinder as upstream and re-evaluates `Phi` against
+    ///   the new manifold pressure.
+    ///
+    /// Neither re-solves the cylinder: its pressure, temperature and residual
+    /// stay as logged, so a manifold that moves a long way within one cycle is
+    /// followed to first order only. The exhaust flux is replayed as logged.
     fn port_flows(&self, cylinder: usize, from: f64, advanced: f64) -> PortFlows {
         let offset = self
             .firing
             .cylinders
             .get(cylinder)
             .map_or(0.0, |c| c.firing_offset);
+        let plenum = self.intake.pressure();
+        let gamma = self.model.gas.gamma_burned;
         let mut flows = PortFlows::default();
 
         let start = wrap_cycle(from - offset).to_degrees();
@@ -1906,6 +1947,22 @@ impl EngineBlock {
             if out > 0.0 {
                 flows.exhaust_out += out;
                 flows.exhaust_enthalpy += out * sample.temperature;
+            }
+
+            let then = self.ring.intake_pressure(cell - 1).unwrap_or(plenum);
+            if sample.intake_flow >= 0.0 {
+                flows.intake_forward += sample.intake_flow * (plenum / then) * weight;
+            } else {
+                let cylinder = sample.pressure.max(1.0);
+                let logged = flow_function(then / cylinder, gamma);
+                let ratio = if logged > 0.05 {
+                    (flow_function(plenum / cylinder, gamma) / logged).min(2.0)
+                } else {
+                    1.0
+                };
+                let back = sample.intake_flow * ratio * weight;
+                flows.intake_reversion += back;
+                flows.reversion_enthalpy += back * sample.temperature;
             }
         }
         flows
@@ -2098,23 +2155,11 @@ impl EngineBlock {
             .collect();
 
         // The intake plenum is shared, so every cylinder's draw is collected
-        // once, whatever bank it lives on. Reversion lasts a handful of crank
-        // degrees round overlap — far narrower than a wall-clock frame is
-        // wide in crank angle at real rpm — so it is read off the ring's own
-        // cycle mean rather than one instantaneous per-cylinder sample: the
-        // same smoothing the forward draw already gets for free by summing N
-        // phase-offset cylinders, applied in time instead of space. Every
-        // cylinder shares one waveform just phase-shifted, so one cylinder's
-        // cycle mean is every cylinder's.
-        let cylinders = self.firing.len() as f64;
-        let forward_flow = cylinders * self.ring.cycle_mean(|s| s.intake_flow.max(0.0));
-        let reversion_flow = cylinders * self.ring.cycle_mean(|s| s.intake_flow.min(0.0));
-        let reversion_enthalpy = cylinders
-            * self
-                .ring
-                .cycle_mean(|s| s.intake_flow.min(0.0) * s.temperature);
+        // once, whatever bank it lives on.
+        let forward_flow: f64 = flows.iter().map(|f| f.intake_forward).sum();
+        let reversion_flow: f64 = flows.iter().map(|f| f.intake_reversion).sum();
         let reversion_temperature = if reversion_flow.abs() > 1e-9 {
-            reversion_enthalpy / reversion_flow
+            flows.iter().map(|f| f.reversion_enthalpy).sum::<f64>() / reversion_flow
         } else {
             self.environment.temperature
         };

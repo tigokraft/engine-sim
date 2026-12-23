@@ -1902,3 +1902,33 @@ fn the_exhaust_manifolds_are_fed_what_the_cylinders_let_out() {
         );
     }
 }
+
+#[test]
+fn a_pinned_idle_has_a_steady_manifold_pressure() {
+    use crate::bench::EnginePreset;
+    // A shut plate at 900 rpm, on the two engines with the most overlap. The
+    // bound comes from a run with the manifold interval at one degree, where
+    // the plenum moves by at most 1.6 kPa peak to peak.
+    for preset in [
+        EnginePreset::big_cam_chopping_v8(),
+        EnginePreset::two_rotor_wankel(),
+    ] {
+        for hz in [240.0, 1_920.0] {
+            let mut block = preset.block(Environment::default());
+            block.throttle = 0.0;
+            let (mut low, mut high) = (f64::MAX, 0.0f64);
+            for k in 0..(3.0 * hz) as usize {
+                block.update(1.0 / hz, 900.0);
+                if k >= (2.0 * hz) as usize {
+                    low = low.min(block.intake.pressure());
+                    high = high.max(block.intake.pressure());
+                }
+            }
+            assert!(
+                high - low < 5_000.0,
+                "{} at {hz} Hz: MAP swings from {low:.0} to {high:.0} Pa",
+                preset.name
+            );
+        }
+    }
+}
