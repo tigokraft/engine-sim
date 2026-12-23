@@ -1074,3 +1074,31 @@ fn motored_adiabatic_compression_conserves_energy() {
         );
     }
 }
+
+#[test]
+fn burnt_fraction_reaches_the_fresh_charge_without_clamping() {
+    let model = adiabatic_model();
+    let env = Environment::default();
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let wiebe = *model.combustion.spark().expect("spark engine");
+    let residual = 0.2;
+
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = wiebe.spark_angle;
+    st.cylinder.burned_fraction = residual;
+    st.latch.fuel_mass = 3e-5;
+    st.latch.dilution = residual;
+    let burn = wiebe.diluted(residual);
+    let mut highest = 0.0_f64;
+    for _ in 0..(burn.duration.to_degrees() / 0.25).ceil() as usize + 40 {
+        st = solver.substep(&model, &st, omega, deg(0.25), &ports);
+        highest = highest.max(st.cylinder.burned_fraction);
+    }
+    let expected = 1.0 - (1.0 - residual) * (-burn.efficiency_parameter).exp();
+    // The Wiebe rate stops dead at the end of the burn, so the last step is
+    // only first-order accurate.
+    approx(st.cylinder.burned_fraction, expected, 5e-4);
+    assert!(highest < 1.0, "the burnt fraction hit its clamp");
+}

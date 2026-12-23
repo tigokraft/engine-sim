@@ -19,12 +19,13 @@
 //! m c_v dT/dt = Q_dot_comb - Q_dot_wall - P dV/dt + sum_j m_dot_j (h_j - u)
 //!               - m (du/dx) dx/dt
 //! dm/dt       = sum_j m_dot_j
-//! dx/dt       = dx_wiebe/dt + sum_j m_dot_j (x_j - x) / m
+//! dx/dt       = (1 - x_res) dx_wiebe/dt + sum_j m_dot_j (x_j - x) / m
 //! ```
 //!
 //! where `u(T, x)` is the sensible internal energy of the cylinder contents and
 //! `h_j` the sensible enthalpy of stream `j` evaluated at *its own* upstream
-//! state, both from the one [`GasMixture`](super::gas_mixture::GasMixture). Writing the flux term as `m_dot_j (h_j - u)` rather than `m_dot_j h_j`
+//! state, both from the one [`GasMixture`](super::gas_mixture::GasMixture), and
+//! `x_res` the residual burnt fraction trapped at intake valve close. Writing the flux term as `m_dot_j (h_j - u)` rather than `m_dot_j h_j`
 //! folds the `u dm/dt` bookkeeping in, which is what keeps a pure blowdown
 //! (no heat, no work) isentropic to round-off.
 //!
@@ -1771,10 +1772,12 @@ impl CylinderModel {
         let piston_power = pressure * self.geometry.dvolume_dtheta(theta) * omega;
 
         // --- burned fraction transport ---------------------------------------
-        // d(m x)/dt = m x_chem + sum_j m_dot_j x_j  =>  dx/dt = x_chem + sum_j m_dot_j (x_j - x)/m.
-        // Outflow carries x_j = x and drops out; fresh charge dilutes, exhaust
-        // backflow enriches.
-        let dburned = dxb_chem
+        // d(m x)/dt = m (1 - x_res) x_wiebe + sum_j m_dot_j x_j, so
+        // dx/dt = (1 - x_res) x_wiebe + sum_j m_dot_j (x_j - x)/m. The flame
+        // only has the fresh part of the trapped charge to burn. Outflow
+        // carries x_j = x and drops out; fresh charge dilutes, exhaust backflow
+        // enriches.
+        let dburned = (1.0 - st.latch.dilution) * dxb_chem
             + (intake.mass_flow * (intake.burned_fraction - x)
                 + exhaust.mass_flow * (exhaust.burned_fraction - x))
                 / mass;
