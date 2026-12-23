@@ -1,5 +1,6 @@
 use super::*;
 use crate::physics::gas_duct::{Boundary, Wall};
+use crate::physics::gas_outlet::OutletResampler;
 
 const AIR: Gas = Gas {
     gamma: 1.4,
@@ -361,14 +362,9 @@ fn junction_at_rest_stays_at_rest() {
     }
 }
 
-/// A four-into-one exhaust with its valves opening in turn at 6000 rpm, run for
-/// `seconds` one 48 kHz sample at a time. Returns cells, substeps used, and
-/// the substeps rejected and cells dropped to first order on the way.
-fn run_manifold(
-    dx: f64,
-    seconds: f64,
-    mut observe: impl FnMut(usize, &GasNetwork),
-) -> (usize, usize, u64, u64) {
+/// A four-into-one exhaust: four 0.45 m primaries, a 0.3 m collector and a 2 m
+/// tailpipe on a grid of `dx`. Returns it with its valves and cell count.
+fn manifold(dx: f64) -> (GasNetwork, Vec<usize>, usize) {
     let gas = Gas {
         gamma: 1.35,
         gas_constant: 287.0,
@@ -413,29 +409,45 @@ fn run_manifold(
         },
     );
 
+    (network, valves, cells)
+}
+
+/// Sets the manifold's valves as they stand at `time`: each open for a third of
+/// the cycle at 6000 rpm, in turn, blowing down as it goes.
+fn set_valves(network: &mut GasNetwork, valves: &[usize], time: f64) {
     let cycle = 120.0 / 6000.0;
+    for (k, &valve) in valves.iter().enumerate() {
+        let phase = (time / cycle + 0.25 * k as f64).fract() * 3.0;
+        let (area, pressure) = if phase < 1.0 {
+            let lift = (std::f64::consts::PI * phase).sin();
+            (6e-4 * lift * lift, P0 * (1.1 + 3.0 * (-5.0 * phase).exp()))
+        } else {
+            (0.0, P0)
+        };
+        network.set_valve_area(valve, area);
+        network.set_cylinder(
+            valve,
+            ValveCylinder {
+                pressure,
+                temperature: 1100.0,
+                burned_fraction: 1.0,
+            },
+        );
+    }
+}
+
+/// The manifold run for `seconds` one 48 kHz sample at a time. Returns cells,
+/// substeps used, and the substeps rejected and cells dropped to first order on
+/// the way.
+fn run_manifold(
+    dx: f64,
+    seconds: f64,
+    mut observe: impl FnMut(usize, &GasNetwork),
+) -> (usize, usize, u64, u64) {
+    let (mut network, valves, cells) = manifold(dx);
     let mut substeps = 0;
     for sample in 0..(seconds * 48_000.0) as usize {
-        let time = sample as f64 / 48_000.0;
-        for (k, &valve) in valves.iter().enumerate() {
-            // Open for a third of the cycle, blowing down as it goes.
-            let phase = (time / cycle + 0.25 * k as f64).fract() * 3.0;
-            let (area, pressure) = if phase < 1.0 {
-                let lift = (std::f64::consts::PI * phase).sin();
-                (6e-4 * lift * lift, P0 * (1.1 + 3.0 * (-5.0 * phase).exp()))
-            } else {
-                (0.0, P0)
-            };
-            network.set_valve_area(valve, area);
-            network.set_cylinder(
-                valve,
-                ValveCylinder {
-                    pressure,
-                    temperature: 1100.0,
-                    burned_fraction: 1.0,
-                },
-            );
-        }
+        set_valves(&mut network, &valves, sample as f64 / 48_000.0);
         substeps += network.step(1.0 / 48_000.0).unwrap();
         observe(sample + 1, &network);
     }
@@ -443,6 +455,81 @@ fn run_manifold(
         .map(|d| network.duct(d).first_order_fallbacks())
         .sum();
     (cells, substeps, network.rejected_substeps(), fallbacks)
+}
+
+/// The same run at the network's own substep, handing `observe` each one's
+/// length. The valves are set before every substep.
+fn run_manifold_free(
+    dx: f64,
+    seconds: f64,
+    mut observe: impl FnMut(f64, &GasNetwork),
+) -> (usize, usize) {
+    let (mut network, valves, cells) = manifold(dx);
+    let (mut time, mut substeps) = (0.0, 0);
+    while time < seconds {
+        set_valves(&mut network, &valves, time);
+        let h = network.advance(f64::INFINITY).unwrap();
+        time += h;
+        substeps += 1;
+        observe(h, &network);
+    }
+    (cells, substeps)
+}
+
+/// How the free-running tailpipe exit flow divides between bands: the level of
+/// everything from each frequency up to 100 kHz, in decibels below everything
+/// from zero up.
+#[test]
+#[ignore = "a measurement, not a check: run with --ignored --nocapture"]
+fn report_outlet_spectrum() {
+    let mut substeps = Vec::new();
+    run_manifold_free(0.01, 0.06, |h, network| {
+        substeps.push((h, network.end_flux((5, End::Right)).mass));
+    });
+    // Two engine cycles after one to settle, interpolated between substep
+    // middles (the staircase of averages has steps of its own) onto 1 MHz.
+    let mut middles = Vec::new();
+    let mut time = 0.0;
+    for &(h, value) in &substeps {
+        middles.push((time + 0.5 * h, value));
+        time += h;
+    }
+    let (from, span, rate) = (0.02, 0.0399, 1e6);
+    let count = (span * rate) as usize;
+    let mut at = 0;
+    let signal: Vec<f64> = (0..count)
+        .map(|i| {
+            let t = from + i as f64 / rate;
+            while middles[at + 1].0 < t {
+                at += 1;
+            }
+            let ((t0, v0), (t1, v1)) = (middles[at], middles[at + 1]);
+            // Blackman and Harris's window, against the ends not meeting.
+            let x = std::f64::consts::TAU * i as f64 / count as f64;
+            let window =
+                0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos();
+            window * (v0 + (v1 - v0) * (t - t0) / (t1 - t0))
+        })
+        .collect();
+    let mut power = Vec::new();
+    for harmonic in 0..4000 {
+        let frequency = f64::from(harmonic) / span;
+        // Goertzel's recurrence.
+        let turn = 2.0 * (std::f64::consts::TAU * frequency / rate).cos();
+        let (mut one, mut two) = (0.0, 0.0);
+        for x in &signal {
+            (one, two) = (x + turn * one - two, one);
+        }
+        power.push((frequency, one * one + two * two - turn * one * two));
+    }
+    let total: f64 = power.iter().map(|p| p.1).sum();
+    for from in [5e3, 1e4, 2e4, 2.4e4, 4e4] {
+        let above: f64 = power.iter().filter(|p| p.0 >= from).map(|p| p.1).sum();
+        println!(
+            "tailpipe exit flow above {from:.0} Hz: {:.1} dB",
+            10.0 * (above / total).log10()
+        );
+    }
 }
 
 /// Seconds this thread has spent on a processor, where Linux will say, so that
@@ -458,6 +545,23 @@ fn processor_seconds(since: std::time::Instant) -> f64 {
 #[ignore = "a measurement, not a check: run with --ignored --nocapture"]
 fn report_manifold_cost() {
     for dx in [0.01, 0.02] {
+        let seconds = 0.5;
+        let clock = std::time::Instant::now();
+        let start = processor_seconds(clock);
+        let mut resampler = OutletResampler::new(48_000.0);
+        let mut peak: f64 = 0.0;
+        let (cells, substeps) = run_manifold_free(dx, seconds, |h, network| {
+            let flow = network.end_flux((5, End::Right)).mass;
+            resampler.push(h, flow, |y| peak = peak.max(y.abs()));
+        });
+        let busy = processor_seconds(clock) - start;
+        println!(
+            "4-into-1 free-running at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz (outlet peak {peak:.3} kg/s)",
+            dx * 1e3,
+            substeps as f64 / (seconds * 48_000.0),
+            1e9 * busy / (cells * substeps) as f64,
+            busy / seconds
+        );
         let seconds = 0.5;
         let clock = std::time::Instant::now();
         let start = processor_seconds(clock);
