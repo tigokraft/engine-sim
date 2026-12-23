@@ -364,7 +364,11 @@ fn junction_at_rest_stays_at_rest() {
 /// A four-into-one exhaust with its valves opening in turn at 6000 rpm, run for
 /// `seconds` one 48 kHz sample at a time. Returns cells, substeps used, and
 /// the substeps rejected and cells dropped to first order on the way.
-fn run_manifold(dx: f64, seconds: f64) -> (usize, usize, u64, u64) {
+fn run_manifold(
+    dx: f64,
+    seconds: f64,
+    mut observe: impl FnMut(usize, &GasNetwork),
+) -> (usize, usize, u64, u64) {
     let gas = Gas {
         gamma: 1.35,
         gas_constant: 287.0,
@@ -433,6 +437,7 @@ fn run_manifold(dx: f64, seconds: f64) -> (usize, usize, u64, u64) {
             );
         }
         substeps += network.step(1.0 / 48_000.0).unwrap();
+        observe(sample + 1, &network);
     }
     let fallbacks = (0..6)
         .map(|d| network.duct(d).first_order_fallbacks())
@@ -456,7 +461,7 @@ fn report_manifold_cost() {
         let seconds = 0.5;
         let clock = std::time::Instant::now();
         let start = processor_seconds(clock);
-        let (cells, substeps, rejected, fallbacks) = run_manifold(dx, seconds);
+        let (cells, substeps, rejected, fallbacks) = run_manifold(dx, seconds, |_, _| {});
         let busy = processor_seconds(clock) - start;
         println!(
             "4-into-1 at {} mm: {cells} cells, {:.2} substeps per sample, {:.0} ns per cell-step, {:.2} of a core at 48 kHz, {rejected} rejected substeps, {fallbacks} first-order cells",
@@ -465,5 +470,147 @@ fn report_manifold_cost() {
             1e9 * busy / (cells * substeps) as f64,
             busy / seconds
         );
+    }
+}
+
+/// One cycle of the manifold at 20 mm: what is in the network and a few
+/// pressures, every five milliseconds.
+fn manifold_trace() -> Vec<f64> {
+    let mut trace = Vec::new();
+    run_manifold(0.02, 0.02, |sample, network| {
+        if sample % 240 == 0 {
+            trace.extend([
+                network.total_mass(),
+                network.total_energy(),
+                network.duct(0).cell(11).pressure,
+                network.duct(4).cell(7).pressure,
+                network.duct(5).cell(50).pressure,
+                network.junction_state(0).pressure,
+            ]);
+        }
+    });
+    trace
+}
+
+/// A 0.5 L cylinder at 6 bar blowing down into a 0.45 m pipe on 90 cells: the
+/// cylinder, two pressures and the gas left in the pipe, every millisecond.
+fn blowdown_trace() -> Vec<f64> {
+    let gas = Gas {
+        gamma: 1.35,
+        gas_constant: 287.0,
+    };
+    let (volume, area) = (0.5e-3, 1.134e-3);
+    let cv = gas.gas_constant / (gas.gamma - 1.0);
+    let mut network = GasNetwork::new(gas);
+    let pipe = network.add_duct(GasDuct::new(0.45, &[area; 91], gas));
+    network.duct_mut(pipe).set_boundary(
+        End::Right,
+        Boundary::Open {
+            pressure: P0,
+            temperature: 300.0,
+            burned_fraction: 0.0,
+        },
+    );
+    let valve = network.add_valve((pipe, End::Left));
+    let mut mass = 6.0 * P0 * volume / (gas.gas_constant * 1900.0);
+    let mut energy = mass * cv * 1900.0;
+    let dt = 1.0 / 48_000.0;
+    let mut trace = Vec::new();
+    for sample in 1..=240 {
+        let temperature = energy / (mass * cv);
+        let pressure = mass * gas.gas_constant * temperature / volume;
+        network.set_cylinder(
+            valve,
+            ValveCylinder {
+                pressure,
+                temperature,
+                burned_fraction: 1.0,
+            },
+        );
+        let time = f64::from(sample - 1) * dt;
+        let lift = (std::f64::consts::FRAC_PI_2 * (time / 3e-3).min(1.0)).sin();
+        network.set_valve_area(valve, 5e-4 * lift * lift);
+        network.step(dt).unwrap();
+        let flow = network.valve_flow(valve);
+        mass -= flow.mass * dt;
+        energy -= flow.energy * dt;
+        if sample % 48 == 0 {
+            trace.extend([
+                pressure,
+                network.duct(pipe).cell(20).pressure,
+                network.duct(pipe).cell(84).pressure,
+                network.total_mass(),
+            ]);
+        }
+    }
+    trace
+}
+
+/// [`blowdown_trace`] and [`manifold_trace`] as the plain scalar solver of
+/// commit a32c97b produced them.
+const BLOWDOWN_REFERENCE: [f64; 20] = [
+    576531.9981506539,
+    166001.6778074064,
+    101325.0,
+    0.0006233481292870668,
+    419158.98749968637,
+    246739.77971119626,
+    152920.11716703523,
+    0.0005529360404512956,
+    251410.7177422273,
+    185306.31523921655,
+    104639.82238383216,
+    0.0001942106476577432,
+    148121.47770718968,
+    88567.9306908112,
+    98034.96290000038,
+    0.00012593086477770648,
+    86457.97723508133,
+    73539.72398108839,
+    99268.26451826422,
+    0.00011874785012098087,
+];
+const MANIFOLD_REFERENCE: [f64; 24] = [
+    0.00410132561920269,
+    2793.887993954358,
+    111049.78230241743,
+    116411.5302845123,
+    112564.979383068,
+    116061.11142750937,
+    0.0038245654631315486,
+    2622.685065768382,
+    117036.16596525205,
+    111420.46538607359,
+    99125.63578008523,
+    114122.88639894365,
+    0.003544002219717862,
+    2439.5121604460646,
+    103026.29340941797,
+    100438.24571544275,
+    96670.06068907332,
+    102072.99580172024,
+    0.003507166441862599,
+    2473.6505395236363,
+    103615.15996065184,
+    101672.65938715082,
+    100204.54737696912,
+    101847.57990169476,
+];
+
+/// A rearranged solver does the same arithmetic in another order, so it may
+/// differ by round-off and by where each root search stops (1e-12 or better).
+/// Over a few thousand substeps with shocks that stays far below 1e-8; a change
+/// to the numerics (a limiter, a wave speed, a dropped term) shows at 1e-4 or
+/// more.
+#[test]
+fn solver_matches_the_scalar_reference_on_blowdown_and_manifold() {
+    for (trace, reference) in [
+        (blowdown_trace(), &BLOWDOWN_REFERENCE[..]),
+        (manifold_trace(), &MANIFOLD_REFERENCE[..]),
+    ] {
+        assert_eq!(trace.len(), reference.len());
+        for (now, then) in trace.iter().zip(reference) {
+            assert_close(*now, *then, 1e-8, "trace");
+        }
     }
 }
