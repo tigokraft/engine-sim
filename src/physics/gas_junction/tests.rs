@@ -1,5 +1,6 @@
 use super::*;
 use crate::physics::gas_duct::{Boundary, Ideal, Wall};
+use crate::physics::gas_mixture::{GasMixture, GASOLINE};
 use crate::physics::gas_outlet::OutletResampler;
 
 const AIR: Ideal = Ideal {
@@ -362,13 +363,22 @@ fn junction_at_rest_stays_at_rest() {
     }
 }
 
-/// A four-into-one exhaust: four 0.45 m primaries, a 0.3 m collector and a 2 m
-/// tailpipe on a grid of `dx`. Returns it with its valves and cell count.
-fn manifold(dx: f64) -> (GasNetwork, Vec<usize>, usize) {
-    let gas = Ideal {
+/// The cylinder's mixture for stoichiometric petrol.
+fn petrol() -> Gas {
+    Gas::from(GasMixture::new(&GASOLINE, 1.0))
+}
+
+/// The constant-property exhaust gas the first reference traces were made on.
+fn perfect_exhaust() -> Gas {
+    Gas::from(Ideal {
         gamma: 1.35,
         gas_constant: 287.0,
-    };
+    })
+}
+
+/// A four-into-one exhaust: four 0.45 m primaries, a 0.3 m collector and a 2 m
+/// tailpipe on a grid of `dx`. Returns it with its valves and cell count.
+fn manifold(dx: f64, gas: Gas) -> (GasNetwork, Vec<usize>, usize) {
     let mut network = GasNetwork::new(gas);
     let mut cells = 0;
     let mut pipe = |network: &mut GasNetwork, length: f64, diameter: f64| {
@@ -377,7 +387,7 @@ fn manifold(dx: f64) -> (GasNetwork, Vec<usize>, usize) {
         let area = std::f64::consts::FRAC_PI_4 * diameter * diameter;
         let mut duct = GasDuct::new(length, &vec![area; n + 1], gas);
         duct.fill(Primitive {
-            density: gas.density(P0, 800.0),
+            density: gas.density(P0, 800.0, 1.0),
             velocity: 0.0,
             pressure: P0,
             burned_fraction: 1.0,
@@ -440,11 +450,12 @@ fn set_valves(network: &mut GasNetwork, valves: &[usize], time: f64) {
 /// substeps used, and the substeps rejected and cells dropped to first order on
 /// the way.
 fn run_manifold(
+    gas: Gas,
     dx: f64,
     seconds: f64,
     mut observe: impl FnMut(usize, &GasNetwork),
 ) -> (usize, usize, u64, u64) {
-    let (mut network, valves, cells) = manifold(dx);
+    let (mut network, valves, cells) = manifold(dx, gas);
     let mut substeps = 0;
     for sample in 0..(seconds * 48_000.0) as usize {
         set_valves(&mut network, &valves, sample as f64 / 48_000.0);
@@ -464,7 +475,7 @@ fn run_manifold_free(
     seconds: f64,
     mut observe: impl FnMut(f64, &GasNetwork),
 ) -> (usize, usize) {
-    let (mut network, valves, cells) = manifold(dx);
+    let (mut network, valves, cells) = manifold(dx, petrol());
     let (mut time, mut substeps) = (0.0, 0);
     while time < seconds {
         set_valves(&mut network, &valves, time);
@@ -566,7 +577,7 @@ fn report_manifold_cost() {
         let seconds = 0.5;
         let clock = std::time::Instant::now();
         let start = processor_seconds(clock);
-        let (cells, substeps, rejected, fallbacks) = run_manifold(dx, seconds, |_, _| {});
+        let (cells, substeps, rejected, fallbacks) = run_manifold(petrol(), dx, seconds, |_, _| {});
         let busy = processor_seconds(clock) - start;
         let wall = clock.elapsed().as_secs_f64() / seconds;
         println!(
@@ -581,9 +592,9 @@ fn report_manifold_cost() {
 
 /// One cycle of the manifold at 20 mm: what is in the network and a few
 /// pressures, every five milliseconds.
-fn manifold_trace() -> Vec<f64> {
+fn manifold_trace(gas: Gas) -> Vec<f64> {
     let mut trace = Vec::new();
-    run_manifold(0.02, 0.02, |sample, network| {
+    run_manifold(gas, 0.02, 0.02, |sample, network| {
         if sample % 240 == 0 {
             trace.extend([
                 network.total_mass(),
@@ -600,13 +611,8 @@ fn manifold_trace() -> Vec<f64> {
 
 /// A 0.5 L cylinder at 6 bar blowing down into a 0.45 m pipe on 90 cells: the
 /// cylinder, two pressures and the gas left in the pipe, every millisecond.
-fn blowdown_trace() -> Vec<f64> {
-    let gas = Ideal {
-        gamma: 1.35,
-        gas_constant: 287.0,
-    };
+fn blowdown_trace(gas: Gas) -> Vec<f64> {
     let (volume, area) = (0.5e-3, 1.134e-3);
-    let cv = gas.gas_constant / (gas.gamma - 1.0);
     let mut network = GasNetwork::new(gas);
     let pipe = network.add_duct(GasDuct::new(0.45, &[area; 91], gas));
     network.duct_mut(pipe).set_boundary(
@@ -618,13 +624,13 @@ fn blowdown_trace() -> Vec<f64> {
         },
     );
     let valve = network.add_valve((pipe, End::Left));
-    let mut mass = 6.0 * P0 * volume / (gas.gas_constant * 1900.0);
-    let mut energy = mass * cv * 1900.0;
+    let mut mass = 6.0 * P0 * volume / (gas.r(1.0) * 1900.0);
+    let mut energy = mass * gas.internal_energy(1900.0, 1.0);
     let dt = 1.0 / 48_000.0;
     let mut trace = Vec::new();
     for sample in 1..=240 {
-        let temperature = energy / (mass * cv);
-        let pressure = mass * gas.gas_constant * temperature / volume;
+        let temperature = gas.temperature_from_u(energy / mass, 1.0);
+        let pressure = mass * gas.r(1.0) * temperature / volume;
         network.set_cylinder(
             valve,
             ValveCylinder {
@@ -652,8 +658,8 @@ fn blowdown_trace() -> Vec<f64> {
     trace
 }
 
-/// [`blowdown_trace`] and [`manifold_trace`] as the plain scalar solver of
-/// commit a32c97b produced them.
+/// [`blowdown_trace`] and [`manifold_trace`] on [`perfect_exhaust`], as the
+/// plain scalar solver of commit a32c97b produced them.
 const BLOWDOWN_REFERENCE: [f64; 20] = [
     576531.9981506539,
     166001.6778074064,
@@ -703,6 +709,57 @@ const MANIFOLD_REFERENCE: [f64; 24] = [
     101847.57990169476,
 ];
 
+/// The same two runs on the cylinder's mixture, as recorded when the solver
+/// took it up: not checked against anything else, only against itself.
+const MIXTURE_BLOWDOWN_REFERENCE: [f64; 20] = [
+    579214.489441088,
+    165548.96265811348,
+    101325.0,
+    0.0006517728787711944,
+    431942.94257465244,
+    250368.1483024149,
+    154391.18452883043,
+    0.0005859459815961829,
+    266114.4532575434,
+    199667.29716191476,
+    116463.43501593973,
+    0.00019562680804457544,
+    160769.18343213794,
+    98899.70953348944,
+    97601.85255623767,
+    0.00012199899910115155,
+    94979.53028481724,
+    70977.8731665203,
+    99267.92031104842,
+    0.00010663101962341357,
+];
+const MIXTURE_MANIFOLD_REFERENCE: [f64; 24] = [
+    0.004065234221069559,
+    1493.1360874398802,
+    111273.1591462056,
+    116407.44555809695,
+    112207.23185269123,
+    116059.46873761958,
+    0.003787903236919022,
+    1420.9517478026928,
+    116877.80064786276,
+    112012.4412223417,
+    98813.64786060012,
+    114564.38523795942,
+    0.0034986581261808756,
+    1332.310102439776,
+    102794.59454194512,
+    100531.39004474404,
+    96604.93944612343,
+    101766.77425139277,
+    0.003449814831231517,
+    1383.1210818095647,
+    103100.46776159093,
+    101092.0566121718,
+    99709.19128222048,
+    101676.03187334325,
+];
+
 /// A rearranged solver does the same arithmetic in another order, so it may
 /// differ by round-off and by where each root search stops (1e-12 or better).
 /// Over a few thousand substeps with shocks that stays far below 1e-8; a change
@@ -711,8 +768,10 @@ const MANIFOLD_REFERENCE: [f64; 24] = [
 #[test]
 fn solver_matches_the_scalar_reference_on_blowdown_and_manifold() {
     for (trace, reference) in [
-        (blowdown_trace(), &BLOWDOWN_REFERENCE[..]),
-        (manifold_trace(), &MANIFOLD_REFERENCE[..]),
+        (blowdown_trace(perfect_exhaust()), &BLOWDOWN_REFERENCE[..]),
+        (manifold_trace(perfect_exhaust()), &MANIFOLD_REFERENCE[..]),
+        (blowdown_trace(petrol()), &MIXTURE_BLOWDOWN_REFERENCE[..]),
+        (manifold_trace(petrol()), &MIXTURE_MANIFOLD_REFERENCE[..]),
     ] {
         assert_eq!(trace.len(), reference.len());
         for (now, then) in trace.iter().zip(reference) {
