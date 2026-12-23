@@ -601,7 +601,7 @@ fn report(name: &str, recording: &Recording, found: &Scan) {
     }
     match found.cylinders {
         Some(g) => println!(
-            "- cylinders {} (confidence {:.2}) if {:.0} Hz at {:.1}-{:.1} s is the firing frequency",
+            "- cylinders {}? (confidence {:.2}, not reliable on real exhausts) if {:.0} Hz at {:.1}-{:.1} s is the firing frequency",
             g.cylinders, g.confidence, g.firing_hz, g.span.from, g.span.to
         ),
         None => println!("- cylinders: unknown"),
