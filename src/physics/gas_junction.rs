@@ -20,10 +20,25 @@
 //! without loss. So a contraction is nearly lossless and an expansion dumps the
 //! jet, and mass, total enthalpy and burnt gas cross exactly. Momentum is not
 //! balanced: the step's wall takes the difference.
+//!
+//! # Junctions
+//!
+//! An N-way junction is the same node given a volume: a well-stirred chamber
+//! holding mass, internal energy and burnt gas, which every leg sees as a still
+//! reservoir. **It holds no momentum.** A stream entering it is stopped, so its
+//! whole velocity head is lost whatever the angle between the pipes, and gas
+//! leaves it along each leg from rest with no memory of where it came from: a
+//! straight run through a junction loses a head that a real collector would
+//! partly keep, and no pulse is steered towards one branch over another.
+//! Acoustically, at low frequency, the legs meet at one pressure; the volume
+//! adds the compliance `V / (rho c^2)` across them.
+//!
+//! The chamber is advanced explicitly, so it limits the substep to about
+//! `V / sum(A c)`: a very small volume makes the whole network slow.
 
 use super::gas_duct::{
     hllc, mirrored_through_face, open_end, physical_flux, DuctError, End, Flux, Gas, GasDuct,
-    Primitive, Settle, MAX_REJECTIONS, MAX_SUBSTEPS,
+    Primitive, Settle, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
 
 /// One end of one duct, named by the duct's index in its network.
@@ -59,12 +74,63 @@ struct Joint {
     equal_areas: bool,
 }
 
+/// What a junction's chamber holds.
+#[derive(Debug, Clone, Copy, Default)]
+struct Charge {
+    mass: f64,
+    /// Internal energy [J].
+    energy: f64,
+    burned: f64,
+}
+
+#[derive(Debug, Clone)]
+struct Junction {
+    legs: Vec<Leg>,
+    volume: f64,
+    charge: Charge,
+    candidate: Charge,
+}
+
+impl Junction {
+    /// The chamber as the still reservoir its legs see.
+    fn reservoir(&self, gas: &Gas) -> Primitive {
+        let pressure = (gas.gamma - 1.0) * self.charge.energy / self.volume;
+        Primitive {
+            density: self.charge.mass / self.volume,
+            velocity: 0.0,
+            pressure,
+            burned_fraction: self.charge.burned / self.charge.mass,
+        }
+    }
+
+    fn set(&mut self, gas: &Gas, state: JunctionState) {
+        let mass = gas.density(state.pressure, state.temperature) * self.volume;
+        self.charge = Charge {
+            mass,
+            energy: state.pressure * self.volume / (gas.gamma - 1.0),
+            burned: mass * state.burned_fraction,
+        };
+    }
+}
+
+/// Gas in a junction's chamber.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JunctionState {
+    /// Pressure [Pa].
+    pub pressure: f64,
+    /// Temperature [K].
+    pub temperature: f64,
+    /// Burnt-gas mass fraction [-].
+    pub burned_fraction: f64,
+}
+
 /// Ducts, what connects them, and the lockstep that advances them all.
 #[derive(Debug, Clone)]
 pub struct GasNetwork {
     gas: Gas,
     ducts: Vec<GasDuct>,
     joints: Vec<Joint>,
+    junctions: Vec<Junction>,
     /// Flux integrated through each duct's ends over the running step.
     crossed: Vec<[Flux; 2]>,
     rejections: u64,
@@ -76,6 +142,7 @@ impl GasNetwork {
             gas,
             ducts: Vec::new(),
             joints: Vec::new(),
+            junctions: Vec::new(),
             crossed: Vec::new(),
             rejections: 0,
         }
@@ -115,6 +182,66 @@ impl GasNetwork {
         self.joints.push(Joint { legs, equal_areas });
     }
 
+    /// Connects any number of duct ends through a chamber of `volume` m^3 and
+    /// returns the junction's index. The chamber starts at the mean state of
+    /// the cells around it.
+    ///
+    /// # Panics
+    ///
+    /// If the volume is not positive, fewer than two ends are given, or one is
+    /// already connected.
+    pub fn add_junction(&mut self, volume: f64, ports: &[Port]) -> usize {
+        assert!(volume > 0.0, "a junction needs a volume");
+        assert!(ports.len() >= 2, "a junction joins at least two ends");
+        let legs: Vec<Leg> = ports.iter().map(|&port| self.claim(port)).collect();
+        let mut mean = [0.0; 3];
+        for &(id, end) in ports {
+            let duct = &self.ducts[id];
+            let w = duct.cell(match end {
+                End::Left => 0,
+                End::Right => duct.cells() - 1,
+            });
+            mean[0] += w.pressure;
+            mean[1] += self.gas.temperature(w.pressure, w.density);
+            mean[2] += w.burned_fraction;
+        }
+        let [pressure, temperature, burned_fraction] = mean.map(|v| v / ports.len() as f64);
+        let mut junction = Junction {
+            legs,
+            volume,
+            charge: Charge::default(),
+            candidate: Charge::default(),
+        };
+        junction.set(
+            &self.gas,
+            JunctionState {
+                pressure,
+                temperature,
+                burned_fraction,
+            },
+        );
+        self.junctions.push(junction);
+        self.junctions.len() - 1
+    }
+
+    pub fn set_junction_state(&mut self, id: usize, state: JunctionState) {
+        self.junctions[id].set(&self.gas, state);
+    }
+
+    pub fn junction_state(&self, id: usize) -> JunctionState {
+        let w = self.junctions[id].reservoir(&self.gas);
+        JunctionState {
+            pressure: w.pressure,
+            temperature: self.gas.temperature(w.pressure, w.density),
+            burned_fraction: w.burned_fraction,
+        }
+    }
+
+    /// Volume of a junction's chamber [m^3].
+    pub fn junction_volume(&self, id: usize) -> f64 {
+        self.junctions[id].volume
+    }
+
     fn claim(&mut self, port: Port) -> Leg {
         let (id, end) = port;
         let duct = &mut self.ducts[id];
@@ -138,17 +265,24 @@ impl GasNetwork {
 
     /// Gas mass in the network [kg].
     pub fn total_mass(&self) -> f64 {
-        self.ducts.iter().map(GasDuct::total_mass).sum()
+        let held: f64 = self.junctions.iter().map(|j| j.charge.mass).sum();
+        self.ducts.iter().map(GasDuct::total_mass).sum::<f64>() + held
     }
 
     /// Internal plus kinetic energy in the network [J].
     pub fn total_energy(&self) -> f64 {
-        self.ducts.iter().map(GasDuct::total_energy).sum()
+        let held: f64 = self.junctions.iter().map(|j| j.charge.energy).sum();
+        self.ducts.iter().map(GasDuct::total_energy).sum::<f64>() + held
     }
 
     /// Burnt-gas mass in the network [kg].
     pub fn total_burned_mass(&self) -> f64 {
-        self.ducts.iter().map(GasDuct::total_burned_mass).sum()
+        let held: f64 = self.junctions.iter().map(|j| j.charge.burned).sum();
+        self.ducts
+            .iter()
+            .map(GasDuct::total_burned_mass)
+            .sum::<f64>()
+            + held
     }
 
     /// Substeps thrown away and retried at half length, since construction.
@@ -166,6 +300,17 @@ impl GasNetwork {
             for leg in &joint.legs {
                 dt = dt.min(self.ducts[leg.port.0].end_stable_dt(leg.port.1));
             }
+        }
+        for junction in &self.junctions {
+            let w = junction.reservoir(&self.gas);
+            let sound = self.gas.sound_speed(w.pressure, w.density);
+            let mut sweep = 0.0;
+            for leg in &junction.legs {
+                let duct = &self.ducts[leg.port.0];
+                sweep += leg.area * (sound + duct.end_state(leg.port.1).velocity.abs());
+                dt = dt.min(duct.end_stable_dt(leg.port.1));
+            }
+            dt = dt.min(DEFAULT_CFL * junction.volume / sweep);
         }
         dt
     }
@@ -262,6 +407,9 @@ impl GasNetwork {
         for duct in &mut self.ducts {
             duct.commit(h);
         }
+        for junction in &mut self.junctions {
+            junction.charge = junction.candidate;
+        }
         true
     }
 
@@ -276,6 +424,15 @@ impl GasNetwork {
                 .any(|l| ducts[l.port.0].end_dropped(l.port.1))
             {
                 for leg in &joint.legs {
+                    ducts[leg.port.0].drop_end(leg.port.1);
+                }
+            }
+        }
+        for junction in &self.junctions {
+            let ducts = &mut self.ducts;
+            let legs = &junction.legs;
+            if legs.iter().any(|l| ducts[l.port.0].end_dropped(l.port.1)) {
+                for leg in legs {
                     ducts[leg.port.0].drop_end(leg.port.1);
                 }
             }
@@ -312,6 +469,14 @@ impl GasNetwork {
                 self.ducts[id].set_ghost(end, ghost);
             }
         }
+        for junction in &self.junctions {
+            for leg in &junction.legs {
+                let (id, end) = leg.port;
+                let duct = &self.ducts[id];
+                let ghost = mirrored_through_face(&duct.end_state(end), &duct.end_centre(end));
+                self.ducts[id].set_ghost(end, ghost);
+            }
+        }
     }
 
     /// Solves everything that joins duct ends, from the half-step face states.
@@ -334,6 +499,29 @@ impl GasNetwork {
                     return false;
                 }
             }
+        }
+        for junction in &mut self.junctions {
+            let reservoir = junction.reservoir(&gas);
+            let mut charge = junction.charge;
+            for leg in &mut junction.legs {
+                let duct = &mut self.ducts[leg.port.0];
+                leg.inside = duct.end_inside(leg.port.1);
+                leg.solve(&gas, &reservoir);
+                duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
+                if h > duct.end_wave_dt(leg.port.1) {
+                    return false;
+                }
+                charge.mass += h * leg.arriving();
+                charge.energy += h * leg.outward * leg.flux.energy;
+                charge.burned += h * leg.outward * leg.flux.burned;
+            }
+            let physical = charge.mass > 0.0
+                && charge.energy > 0.0
+                && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned);
+            if !physical {
+                return false;
+            }
+            junction.candidate = charge;
         }
         true
     }

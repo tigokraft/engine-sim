@@ -165,7 +165,9 @@ fn reflection(junction: &Junction, frequency: f64, dx: f64, onward_dx: f64) -> f
     }
     match junction.volume {
         None => case.join(legs[0], legs[1]),
-        Some(_) => unreachable!(),
+        Some(volume) => {
+            case.add_junction(volume, &legs);
+        }
     }
 
     let mut endless = duct(2.0 * length, 2 * incident, PIPE);
@@ -175,18 +177,21 @@ fn reflection(junction: &Junction, frequency: f64, dx: f64, onward_dx: f64) -> f
     // The cell as far past the joint as `before` is short of it.
     let beyond = 2 * incident - 1 - before;
     let time = (gap + cycles * wavelength + 2.0 * back + 0.5 * wavelength) / c;
-    let steps = (time / (0.6 * dx.min(onward_dx) / c)).ceil() as usize;
-    let dt = time / steps as f64;
+    let limit = 0.6 * dx.min(onward_dx) / c;
     let omega = std::f64::consts::TAU * frequency;
     let (mut reflected, mut passing) = ([0.0, 0.0], [0.0, 0.0]);
-    for step in 1..=steps {
-        case.step(dt).unwrap();
-        endless.step(dt).unwrap();
-        let (sin, cos) = (omega * step as f64 * dt).sin_cos();
+    let mut now = 0.0;
+    while now < time {
+        // The reference takes the very substeps the network does: the scheme's
+        // damping depends on the CFL number, and a small chamber lowers it.
+        let h = case.advance(limit).unwrap();
+        assert_eq!(endless.step(h), Ok(1));
+        now += h;
+        let (sin, cos) = (omega * now).sin_cos();
         let echo = case.duct(first).cell(before).pressure - endless.cell(before).pressure;
         let wave = endless.cell(beyond).pressure - P0;
-        reflected = [reflected[0] + echo * cos, reflected[1] + echo * sin];
-        passing = [passing[0] + wave * cos, passing[1] + wave * sin];
+        reflected = [reflected[0] + h * echo * cos, reflected[1] + h * echo * sin];
+        passing = [passing[0] + h * wave * cos, passing[1] + h * wave * sin];
     }
     reflected[0].hypot(reflected[1]) / passing[0].hypot(passing[1])
 }
@@ -209,26 +214,18 @@ fn area_reflection(onward: &[f64]) -> f64 {
     ((PIPE - sum) / (PIPE + sum)).abs()
 }
 
+const WIDER: &[f64] = &[3.0 * PIPE];
+const NARROWER: &[f64] = &[0.4 * PIPE];
+
 #[test]
 fn area_step_reflects_by_the_area_ratio() {
-    const WIDER: &[f64] = &[0.003];
-    const NARROWER: &[f64] = &[0.0004];
     for onward in [WIDER, NARROWER] {
         let joint = Junction {
             onward,
             volume: None,
         };
-        let ideal = area_reflection(onward);
-        for frequency in [250.0, 1000.0, 2000.0, 4000.0] {
-            let measured = reflection(&joint, frequency, 0.01, 0.01);
-            println!(
-                "area {} -> {} at {frequency} Hz: reflects {measured:.4}, ideal {ideal:.4}",
-                PIPE, onward[0]
-            );
-            if frequency == 250.0 {
-                assert_close(measured, ideal, 0.02, "reflection");
-            }
-        }
+        let measured = reflection(&joint, 250.0, 0.01, 0.01);
+        assert_close(measured, area_reflection(onward), 0.01, "reflection");
     }
 }
 
@@ -259,6 +256,102 @@ fn joined_ducts_at_rest_stay_at_rest() {
         network.step(2e-5).unwrap();
     }
     for id in [a, b] {
+        for i in 0..network.duct(id).cells() {
+            let w = network.duct(id).cell(i);
+            assert!(w.velocity.abs() < 1e-9, "{}", w.velocity);
+            assert_close(w.pressure, P0, 1e-11, "pressure");
+        }
+    }
+}
+
+/// Reflection from a junction by linear acoustics: the legs share one pressure,
+/// and the chamber's compliance `V / (rho c^2)` shunts them.
+fn chamber_reflection(onward: &[f64], volume: f64, frequency: f64) -> f64 {
+    let c = AIR.sound_speed(P0, still(P0, 300.0).density);
+    let sum: f64 = onward.iter().sum();
+    let shunt = std::f64::consts::TAU * frequency * volume / c;
+    (PIPE - sum).hypot(shunt) / (PIPE + sum).hypot(shunt)
+}
+
+const TWO: &[f64] = &[PIPE, PIPE];
+const FOUR: &[f64] = &[PIPE, PIPE, PIPE, PIPE];
+
+#[test]
+fn junction_reflects_by_the_area_balance_at_low_frequency() {
+    for onward in [TWO, FOUR] {
+        for volume in [1e-5, 1e-4, 5e-4] {
+            let joint = Junction {
+                onward,
+                volume: Some(volume),
+            };
+            let measured = reflection(&joint, 250.0, 0.01, 0.01);
+            let lumped = chamber_reflection(onward, volume, 250.0);
+            assert_close(measured, lumped, 0.01, "reflection");
+            if volume == 1e-5 {
+                assert_close(measured, area_reflection(onward), 0.01, "area balance");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "a measurement, not a check: run with --ignored --nocapture"]
+fn report_reflection_against_frequency_and_volume() {
+    let cases = [(WIDER, None), (NARROWER, None)].into_iter().chain(
+        [TWO, FOUR]
+            .into_iter()
+            .flat_map(|o| [1e-5, 1e-4, 5e-4].map(|v| (o, Some(v)))),
+    );
+    for (onward, volume) in cases {
+        for frequency in [250.0, 1000.0, 2000.0, 4000.0] {
+            let joint = Junction { onward, volume };
+            println!(
+                "onward areas {onward:?}, volume {volume:?} m^3, {frequency} Hz: {:.4} on 10 mm, {:.4} on 2.5 mm, lumped {:.4}",
+                reflection(&joint, frequency, 0.01, 0.01),
+                reflection(&joint, frequency, 0.0025, 0.0025),
+                chamber_reflection(onward, volume.unwrap_or(0.0), frequency)
+            );
+        }
+    }
+}
+
+/// Four ducts meeting at a chamber, with both orientations among them.
+fn star() -> (GasNetwork, [usize; 4]) {
+    let mut network = GasNetwork::new(AIR);
+    let a = network.add_duct(duct(0.4, 40, PIPE));
+    let b = network.add_duct(duct(0.3, 37, PIPE));
+    let c = network.add_duct(duct(0.5, 30, 3.0 * PIPE));
+    let d = network.add_duct(duct(0.2, 20, 0.5 * PIPE));
+    network.add_junction(
+        1e-4,
+        &[
+            (a, End::Right),
+            (b, End::Right),
+            (c, End::Left),
+            (d, End::Left),
+        ],
+    );
+    (network, [a, b, c, d])
+}
+
+#[test]
+fn closed_network_with_a_junction_conserves_everything() {
+    let (mut network, ids) = star();
+    for (id, seed) in ids.into_iter().zip([0.0, 0.4, 0.7, 0.9]) {
+        churn(&mut network, id, seed);
+    }
+    assert_conserves(&mut network, 500);
+    let state = network.junction_state(0);
+    assert!((0.0..=1.0).contains(&state.burned_fraction), "{state:?}");
+}
+
+#[test]
+fn junction_at_rest_stays_at_rest() {
+    let (mut network, ids) = star();
+    for _ in 0..500 {
+        network.step(2e-5).unwrap();
+    }
+    for id in ids {
         for i in 0..network.duct(id).cells() {
             let w = network.duct(id).cell(i);
             assert!(w.velocity.abs() < 1e-9, "{}", w.velocity);
