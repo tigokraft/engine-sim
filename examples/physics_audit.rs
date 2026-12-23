@@ -712,6 +712,31 @@ fn knock_report(preset: &EnginePreset, rpm: f64) -> String {
     o
 }
 
+/// Wall time of one RK4 substep over whole breathing, burning cycles.
+fn cost(preset: &EnginePreset) -> String {
+    let mut b = preset.block(Environment::default());
+    for _ in 0..480 {
+        b.update(1.0 / 480.0, 3000.0);
+    }
+    let (model, ports, omega) = (b.model, b.port_conditions(), 3000.0 * PI / 30.0);
+    let solver = Rk4Solver::default();
+    let (mut best, steps) = (f64::MAX, 720 * 200);
+    for _ in 0..7 {
+        let mut st = b.master;
+        let start = std::time::Instant::now();
+        for _ in 0..steps {
+            st = solver.substep(&model, std::hint::black_box(&st), omega, deg(1.0), &ports);
+        }
+        std::hint::black_box(st);
+        best = best.min(start.elapsed().as_secs_f64() / steps as f64);
+    }
+    format!(
+        "cost {:<16} {:.0} ns per substep\n",
+        preset.name,
+        best * 1e9
+    )
+}
+
 fn main() {
     let named = |name: &str| EnginePreset::find_by_name(name).expect("preset");
     let engines: [(&str, Kind, [f64; 3]); 7] = [
@@ -763,6 +788,12 @@ fn main() {
         ] {
             let p = named(name);
             jobs.push(Box::new(move || convergence(&p, rpm, thr)));
+        }
+    }
+
+    if std::env::args().any(|a| a == "cost") {
+        for name in ["Inline-4", "Turbodiesel I4"] {
+            print!("{}", cost(&named(name)));
         }
     }
 
