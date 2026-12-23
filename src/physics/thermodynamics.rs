@@ -650,6 +650,49 @@ impl Default for HeatRelease {
 }
 
 impl HeatRelease {
+    /// The Wiebes this cycle burns through, each with its share of the charge.
+    ///
+    /// Their weighted rates sum to [`Self::dburned_dtheta`]; the integrator
+    /// needs them apart to find where each one starts and ends.
+    fn burn_stages(&self, latch: &CycleLatch) -> [Option<(f64, WiebeProfile)>; 2] {
+        match self {
+            Self::Spark(wiebe) => [Some((1.0, wiebe.diluted(latch.dilution))), None],
+            Self::TwoPlug(two_plug) => [
+                Some((
+                    1.0 - two_plug.trailing_share,
+                    two_plug.leading.diluted(latch.dilution),
+                )),
+                Some((
+                    two_plug.trailing_share,
+                    two_plug.trailing.diluted(latch.dilution),
+                )),
+            ],
+            Self::Compression(diesel) => match &latch.autoignition {
+                Some(ignition) => {
+                    let stage = |duration: f64, form_factor: f64| WiebeProfile {
+                        spark_angle: ignition.angle,
+                        duration: duration.max(1e-9),
+                        efficiency_parameter: diesel.efficiency_parameter,
+                        form_factor,
+                        combustion_efficiency: diesel.combustion_efficiency,
+                    };
+                    let f = ignition.premixed_fraction;
+                    [
+                        Some((
+                            f,
+                            stage(diesel.premixed_duration, diesel.premixed_form_factor),
+                        )),
+                        Some((
+                            1.0 - f,
+                            stage(diesel.diffusion_duration, diesel.diffusion_form_factor),
+                        )),
+                    ]
+                }
+                None => [None, None],
+            },
+        }
+    }
+
     /// Burn rate with respect to crank angle [1/rad].
     ///
     /// A compression-ignition cycle whose charge never autoignited releases no
@@ -1704,6 +1747,24 @@ impl CylinderModel {
 
     /// The right-hand side of the ODE system at a given state.
     pub fn derivatives(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> Derivatives {
+        // No fuel, no flame: a motored or fuel-cut cylinder must keep unburned
+        // gas properties, not just skip the heat release.
+        let dxb_chem = if st.latch.fuel_mass > 0.0 {
+            self.combustion.dburned_dtheta(st.cylinder.theta, &st.latch) * omega
+        } else {
+            0.0
+        };
+        self.derivatives_burning(st, omega, ports, dxb_chem)
+    }
+
+    /// [`Self::derivatives`] with the burn rate [1/s] chosen by the caller.
+    fn derivatives_burning(
+        &self,
+        st: &ThermoState,
+        omega: f64,
+        ports: &PortConditions,
+        dxb_chem: f64,
+    ) -> Derivatives {
         let cyl = &st.cylinder;
         let theta = cyl.theta;
         let mass = cyl.mass.max(MASS_FLOOR);
@@ -1741,13 +1802,6 @@ impl CylinderModel {
         let dmass = intake.mass_flow + exhaust.mass_flow;
 
         // --- heat release ---------------------------------------------------
-        // No fuel, no flame: a motored or fuel-cut cylinder must keep unburned
-        // gas properties, not just skip the heat release.
-        let dxb_chem = if st.latch.fuel_mass > 0.0 {
-            self.combustion.dburned_dtheta(theta, &st.latch) * omega
-        } else {
-            0.0
-        };
         let phi = STOICH_AFR / self.air_fuel_ratio.max(1e-3);
         let richness_efficiency = if phi > 1.0 {
             (1.0 / phi) * (1.0 - 0.15 * (phi - 1.0)).max(0.7)
@@ -1814,6 +1868,35 @@ impl CylinderModel {
             dburned,
             dknock,
         }
+    }
+
+    /// How far into a step of `dtheta` from `from` the first corner of the
+    /// right-hand side lies [rad]: a valve leaving or meeting its seat, or a
+    /// burn stage starting or ending. `None` if the step is smooth inside.
+    fn next_corner(&self, latch: &CycleLatch, from: f64, dtheta: f64) -> Option<f64> {
+        let mut first: Option<f64> = None;
+        let mut consider = |angle: f64| {
+            let distance = wrap_cycle(angle - from);
+            if distance > CORNER_TOLERANCE
+                && distance < dtheta - CORNER_TOLERANCE
+                && first.map_or(true, |nearest| distance < nearest)
+            {
+                first = Some(distance);
+            }
+        };
+        for valve in [&self.valves.intake, &self.valves.exhaust] {
+            if valve.duration > 0.0 {
+                consider(valve.open_angle);
+                consider(valve.close_angle());
+            }
+        }
+        if latch.fuel_mass > 0.0 {
+            for (_, stage) in self.combustion.burn_stages(latch).into_iter().flatten() {
+                consider(stage.spark_angle);
+                consider(stage.spark_angle + stage.duration);
+            }
+        }
+        first
     }
 
     /// The per-cycle references implied by the charge trapped in `cylinder`.
@@ -2021,6 +2104,12 @@ impl AdaptiveBudget {
     }
 }
 
+/// Corners closer than this to either end of a step count as on it [rad].
+const CORNER_TOLERANCE: f64 = 1e-7;
+
+/// How far inside a step its end stages are evaluated [rad].
+const CORNER_NUDGE: f64 = 1e-9;
+
 // ---------------------------------------------------------------------------
 // The RK4 solver
 // ---------------------------------------------------------------------------
@@ -2074,7 +2163,12 @@ impl Rk4Solver {
         }
     }
 
-    /// Advances one RK4 substep of `dtheta` at shaft speed `omega`.
+    /// Advances `dtheta` at shaft speed `omega`.
+    ///
+    /// The step is cut at every corner of the right-hand side inside it (see
+    /// [`CylinderModel`]'s valve events and burn stages), so that no RK4 step
+    /// straddles one. The latch is not re-read here; [`Self::step_frame`]
+    /// does that at intake valve close.
     ///
     /// The crank angle is carried analytically, so this only integrates the four
     /// genuinely dynamic components.
@@ -2089,28 +2183,63 @@ impl Rk4Solver {
         if omega.abs() < 1e-9 || dtheta == 0.0 {
             return *st;
         }
+        let mut state = *st;
+        let mut remaining = dtheta;
+        while let Some(piece) = model.next_corner(&state.latch, state.cylinder.theta, remaining) {
+            state = self.rk4_step(model, &state, omega, piece, ports);
+            remaining -= piece;
+        }
+        self.rk4_step(model, &state, omega, remaining, ports)
+    }
+
+    /// One RK4 step over an interval with no corner inside it.
+    fn rk4_step(
+        &self,
+        model: &CylinderModel,
+        st: &ThermoState,
+        omega: f64,
+        dtheta: f64,
+        ports: &PortConditions,
+    ) -> ThermoState {
         let h = dtheta / omega;
+        // The end stages are taken a hair inside the step, so that each reads
+        // its own side of a corner the step starts or ends on.
+        let nudge = CORNER_NUDGE.copysign(dtheta);
+        let from = st.cylinder.theta;
+        let angles = [
+            wrap_cycle(from + nudge),
+            wrap_cycle(from + 0.5 * dtheta),
+            wrap_cycle(from + dtheta - nudge),
+        ];
+        let burn = angles.map(|theta| {
+            if st.latch.fuel_mass > 0.0 {
+                model.combustion.dburned_dtheta(theta, &st.latch) * omega
+            } else {
+                0.0
+            }
+        });
 
-        let stage =
-            |base: &ThermoState, k: &Derivatives, frac: f64, angle_frac: f64| -> ThermoState {
-                let mut next = *base;
-                next.cylinder.theta = wrap_cycle(st.cylinder.theta + dtheta * angle_frac);
-                next.cylinder.temperature =
-                    (base.cylinder.temperature + frac * h * k.dtemperature).max(1.0);
-                next.cylinder.mass = (base.cylinder.mass + frac * h * k.dmass).max(MASS_FLOOR);
-                next.cylinder.burned_fraction =
-                    (base.cylinder.burned_fraction + frac * h * k.dburned).clamp(0.0, 1.0);
-                next.knock_integral = (base.knock_integral + frac * h * k.dknock).max(0.0);
-                next
-            };
+        let stage = |base: &ThermoState, k: &Derivatives, frac: f64, theta: f64| -> ThermoState {
+            let mut next = *base;
+            next.cylinder.theta = theta;
+            next.cylinder.temperature =
+                (base.cylinder.temperature + frac * h * k.dtemperature).max(1.0);
+            next.cylinder.mass = (base.cylinder.mass + frac * h * k.dmass).max(MASS_FLOOR);
+            next.cylinder.burned_fraction =
+                (base.cylinder.burned_fraction + frac * h * k.dburned).clamp(0.0, 1.0);
+            next.knock_integral = (base.knock_integral + frac * h * k.dknock).max(0.0);
+            next
+        };
 
-        let k1 = model.derivatives(st, omega, ports);
-        let s2 = stage(st, &k1, 0.5, 0.5);
-        let k2 = model.derivatives(&s2, omega, ports);
-        let s3 = stage(st, &k2, 0.5, 0.5);
-        let k3 = model.derivatives(&s3, omega, ports);
-        let s4 = stage(st, &k3, 1.0, 1.0);
-        let k4 = model.derivatives(&s4, omega, ports);
+        let mut first = *st;
+        first.cylinder.theta = angles[0];
+        let k1 = model.derivatives_burning(&first, omega, ports, burn[0]);
+        let s2 = stage(st, &k1, 0.5, angles[1]);
+        let k2 = model.derivatives_burning(&s2, omega, ports, burn[1]);
+        let s3 = stage(st, &k2, 0.5, angles[1]);
+        let k3 = model.derivatives_burning(&s3, omega, ports, burn[1]);
+        let s4 = stage(st, &k3, 1.0, angles[2]);
+        let k4 = model.derivatives_burning(&s4, omega, ports, burn[2]);
 
         let weight = |a: f64, b: f64, c: f64, d: f64| h / 6.0 * (a + 2.0 * b + 2.0 * c + d);
 

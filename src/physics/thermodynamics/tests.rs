@@ -1134,3 +1134,39 @@ fn burnt_fraction_reaches_the_fresh_charge_without_clamping() {
     approx(st.cylinder.burned_fraction, expected, 5e-4);
     assert!(highest < 1.0, "the burnt fraction hit its clamp");
 }
+
+#[test]
+fn a_substep_ends_exactly_on_every_corner_inside_it() {
+    let mut model = adiabatic_model();
+    // Intake closes 0.2 degrees past the wrap; exhaust opens 0.4 before it.
+    model.valves.intake = ValveEvent::new(deg(500.0), deg(220.2), 0.010, 0.037, 0.65);
+    model.valves.exhaust = ValveEvent::new(deg(719.6), deg(240.0), 0.009, 0.031, 0.60);
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = deg(719.0);
+
+    let first = model
+        .next_corner(&st.latch, st.cylinder.theta, deg(2.0))
+        .expect("exhaust valve opening is inside the step");
+    approx(first, deg(0.6), 1e-12);
+    let second = model
+        .next_corner(&st.latch, deg(719.6), deg(1.4))
+        .expect("intake valve closing is inside what is left");
+    approx(second, deg(0.6), 1e-12);
+    assert_eq!(model.next_corner(&st.latch, deg(0.2), deg(0.8)), None);
+
+    let whole = solver.substep(&model, &st, omega, deg(2.0), &ports);
+    let mut pieces = st;
+    for piece in [first, second, deg(2.0) - first - second] {
+        pieces = solver.substep(&model, &pieces, omega, piece, &ports);
+    }
+    approx(
+        whole.cylinder.temperature,
+        pieces.cylinder.temperature,
+        1e-9,
+    );
+    approx(whole.cylinder.mass, pieces.cylinder.mass, 1e-15);
+}
