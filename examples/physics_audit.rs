@@ -10,7 +10,7 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::cylinder::{deg, wrap_cycle};
 use rust_engine_sim::physics::engine_block::{EngineBlock, PHASE_CELLS};
-use rust_engine_sim::physics::thermodynamics::{crossed, Rk4Solver, ThermoState};
+use rust_engine_sim::physics::thermodynamics::{crossed, PortState, Rk4Solver, ThermoState};
 
 const CYCLE: f64 = 4.0 * PI;
 
@@ -155,10 +155,10 @@ fn ring_metrics(b: &EngineBlock, rpm: f64) -> M {
         ind += c.intake_flow.max(0.0);
         rev += (-c.intake_flow).max(0.0);
         if o > 0.0 {
-            let gas = &b.model.gas;
+            let mix = &b.model.gas.mixture;
             let (r, gm) = (
-                gas.r_specific(c.burned_fraction),
-                gas.gamma(c.burned_fraction),
+                mix.r(c.burned_fraction),
+                mix.gamma(c.temperature, c.burned_fraction),
             );
             let rho = p_port / (r * c.temperature);
             let a = (gm * r * c.temperature).sqrt();
@@ -293,7 +293,6 @@ struct Ledger {
     h_int: f64,
     h_exh: f64,
     du: f64,
-    cv_term: f64,
     mass_res: f64,
     imep: f64,
     m_ivc: f64,
@@ -320,8 +319,10 @@ fn ledger(b: &EngineBlock, rpm: f64, step_deg: f64) -> Ledger {
         advance(&mut st);
     }
     let mut l = Ledger::default();
+    let mix = model.gas.mixture;
     let u = |s: &ThermoState| {
-        s.cylinder.mass * model.gas.cv(s.cylinder.burned_fraction) * s.cylinder.temperature
+        let c = &s.cylinder;
+        c.mass * mix.internal_energy(c.temperature, c.burned_fraction)
     };
     let start = st;
     let ivc = model.valves.intake.close_angle();
@@ -333,17 +334,16 @@ fn ledger(b: &EngineBlock, rpm: f64, step_deg: f64) -> Ledger {
         let s1 = st;
         for (s, w) in [(&s0, 0.5 * h), (&s1, 0.5 * h)] {
             let f = model.flows(s, omega, &ports);
-            let cyl_h = model.gas.cp(s.cylinder.burned_fraction) * s.cylinder.temperature;
-            let hi = if f.intake_flow >= 0.0 {
-                ports.intake.cp() * ports.intake.temperature
-            } else {
-                cyl_h
+            let cyl_h = mix.enthalpy(s.cylinder.temperature, s.cylinder.burned_fraction);
+            let carried = |flow: f64, port: &PortState| {
+                if flow >= 0.0 {
+                    mix.enthalpy(port.temperature, port.burned_fraction)
+                } else {
+                    cyl_h
+                }
             };
-            let he = if f.exhaust_flow >= 0.0 {
-                ports.exhaust.cp() * ports.exhaust.temperature
-            } else {
-                cyl_h
-            };
+            let hi = carried(f.intake_flow, &ports.intake);
+            let he = carried(f.exhaust_flow, &ports.exhaust);
             l.released += f.heat_release * w;
             l.wall += f.wall_loss * w;
             l.work += f.piston_power * w;
@@ -352,9 +352,6 @@ fn ledger(b: &EngineBlock, rpm: f64, step_deg: f64) -> Ledger {
             mdot_int += (f.intake_flow + f.exhaust_flow) * w;
         }
         let (c0, c1) = (&s0.cylinder, &s1.cylinder);
-        l.cv_term += 0.5
-            * (c0.mass * c0.temperature + c1.mass * c1.temperature)
-            * (model.gas.cv(c1.burned_fraction) - model.gas.cv(c0.burned_fraction));
         if crossed(c0.theta, deg(step_deg), ivc) {
             l.m_ivc = c1.mass * 1e6;
             l.fuel = s1.latch.fuel_mass * model.fuel_lhv;
@@ -511,9 +508,9 @@ fn conservation(preset: &EnginePreset, rpm: f64) -> String {
         let pc = |v: f64| 100.0 * v / l.fuel;
         let _ = writeln!(
             o,
-            "{:<16} {rpm:>4.0} thr {thr:.2}: fuel {:.0}J work {:.1}% wall {:.1}% netExhOut {:.1}% netIntIn {:.1}% unburnt {:.1}% | residual {:.1}% (cv(x) term {:.1}%) mass {:.4}%",
+            "{:<16} {rpm:>4.0} thr {thr:.2}: fuel {:.0}J work {:.1}% wall {:.1}% netExhOut {:.1}% netIntIn {:.1}% unburnt {:.1}% | residual {:.3}% mass {:.4}%",
             preset.name, l.fuel, pc(l.work), pc(l.wall), pc(-l.h_exh), pc(l.h_int),
-            pc(l.fuel - l.released), pc(res), pc(-l.cv_term), 100.0 * l.mass_res
+            pc(l.fuel - l.released), pc(res), 100.0 * l.mass_res
         );
     }
     o
