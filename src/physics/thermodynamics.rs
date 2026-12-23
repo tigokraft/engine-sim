@@ -1764,6 +1764,12 @@ impl CylinderModel {
         }
     }
 
+    /// Cylinder pressure under the mixture the cylinder is running on [Pa].
+    pub fn pressure(&self, st: &ThermoState) -> f64 {
+        let burn = self.combustion_of(&st.latch);
+        pressure_of(&st.cylinder, &self.geometry, &burn.mixture)
+    }
+
     /// Evaluates every flux at the current state, without integrating.
     pub fn flows(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> ThermoFlows {
         let cyl = &st.cylinder;
@@ -2392,11 +2398,7 @@ impl Rk4Solver {
     {
         let plan = self.budget.plan(frame_dt, omega);
         let mut knocked = false;
-        let pressure_at = |st: &ThermoState| {
-            let burn = model.combustion_of(&st.latch);
-            pressure_of(&st.cylinder, &model.geometry, &burn.mixture)
-        };
-        let mut peak_pressure = pressure_at(st);
+        let mut peak_pressure = model.pressure(st);
         let mut tripped = false;
 
         for _ in 0..plan.substeps {
@@ -2428,7 +2430,7 @@ impl Rk4Solver {
                 tripped = true;
             }
 
-            let pressure = pressure_at(st);
+            let pressure = model.pressure(st);
             if pressure > peak_pressure {
                 peak_pressure = pressure;
             }

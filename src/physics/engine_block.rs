@@ -1859,7 +1859,7 @@ impl EngineBlock {
                     let flows = model.flows(st, omega, &ports);
                     let theta = st.cylinder.theta;
                     let sample = PhaseSample {
-                        pressure: st.cylinder.pressure(&model.geometry, &model.gas),
+                        pressure: model.pressure(st),
                         temperature: st.cylinder.temperature,
                         mass: st.cylinder.mass,
                         volume: model.geometry.safe_volume(theta),
