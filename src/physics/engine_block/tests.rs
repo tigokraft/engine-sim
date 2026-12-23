@@ -2003,3 +2003,103 @@ fn knock_control_settles_the_same_at_every_physics_frame_rate() {
         }
     }
 }
+
+/// Charge the V8's master holds at firing TDC, against a full ambient charge.
+fn sealed_load(block: &mut EngineBlock, rpm: f64) -> f64 {
+    let one_degree = 1.0 / (6.0 * rpm);
+    while (block.master.cylinder.theta - deg(360.0)).abs() > deg(1.0) {
+        block.update(one_degree, rpm);
+    }
+    let air = block.environment.pressure / (287.058 * block.environment.temperature);
+    block.master.cylinder.mass / (air * block.model.geometry.displacement())
+}
+
+#[test]
+fn load_is_the_charge_trapped_at_the_last_intake_close_all_cycle() {
+    let rpm = 3_000.0;
+    let mut block = settled_at_throttle(rpm, 1.0);
+    let sealed = sealed_load(&mut block, rpm);
+    for degree in 0..720 {
+        block.update(1.0 / (6.0 * rpm), rpm);
+        let load = block.load_fraction();
+        assert!(
+            (load - sealed).abs() < 5e-3,
+            "load {load:.3} at {degree} deg past TDC, sealed charge {sealed:.3}"
+        );
+    }
+}
+
+#[test]
+fn the_latched_spark_matches_the_schedule_at_every_physics_frame_rate() {
+    use crate::bench::EnginePreset;
+    use crate::physics::thermodynamics::HeatRelease;
+
+    let rpm = 5_500.0;
+    let settled = |hz: f64| {
+        let mut block = EnginePreset::cross_plane_v8().block(Environment::default());
+        block.throttle = 1.0;
+        block.ecu.knock_step = 0.0;
+        for _ in 0..(3.0 * hz) as usize {
+            block.update(1.0 / hz, rpm);
+        }
+        block
+    };
+    let mut reference = settled(1_920.0);
+    let load = sealed_load(&mut reference, rpm);
+    let scheduled = reference
+        .ecu
+        .schedule_spark_advance_with_throttle(load, rpm, 1.0);
+
+    for hz in [60.0, 240.0, 480.0, 960.0] {
+        let mut block = settled(hz);
+        let intake_close = block.model.valves.intake.close_angle();
+        let travel = rpm * 2.0 * PI / 60.0 / hz;
+        let mut latches = 0;
+        for _ in 0..hz as usize {
+            let before = block.master.cylinder.theta;
+            block.update(1.0 / hz, rpm);
+            if crossed(before, travel, intake_close) {
+                let HeatRelease::Spark(wiebe) = block.model.combustion else {
+                    panic!("the V8 is spark ignited");
+                };
+                let advance = 360.0 - wiebe.spark_angle.to_degrees().rem_euclid(720.0);
+                // 20 deg of spark per unit of load: 0.2 deg is 1 % of charge.
+                assert!(
+                    (advance - scheduled).abs() < 0.2,
+                    "latched {advance:.2} deg BTDC at {hz} Hz, schedule says {scheduled:.2}"
+                );
+                latches += 1;
+            }
+        }
+        assert!(latches > 30, "only {latches} intake closes at {hz} Hz");
+    }
+}
+
+#[test]
+fn load_is_full_before_the_first_intake_close_and_holds_on_a_stopped_crank() {
+    let mut block = EngineBlock::cross_plane_v8(Environment::default());
+    block.throttle = 0.2;
+    assert_eq!(block.load_fraction(), 1.0);
+
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 3_000.0);
+    }
+    let running = block.load_fraction();
+    assert!(
+        running < 0.9,
+        "part throttle should trap less: {running:.3}"
+    );
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, 0.0);
+    }
+    assert_eq!(block.load_fraction(), running);
+
+    // A fuel cut still pumps air, and the load still follows what it traps.
+    block.ecu.motoring = true;
+    block.throttle = 1.0;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 3_000.0);
+    }
+    assert!(block.model.fuel_cut);
+    assert!(block.load_fraction() > running);
+}

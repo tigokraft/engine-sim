@@ -1417,6 +1417,9 @@ pub struct EngineBlock {
     pub exhaust_mass_fed: f64,
     /// Whether the master's present cycle has already been counted as knocking.
     knock_counted: bool,
+    /// The master's charge at its last intake valve close [kg]; `None` until
+    /// a valve has closed.
+    trapped_mass: Option<f64>,
 }
 
 impl EngineBlock {
@@ -1508,6 +1511,7 @@ impl EngineBlock {
             forced_induction: Vec::new(),
             exhaust_mass_fed: 0.0,
             knock_counted: false,
+            trapped_mass: None,
         }
     }
 
@@ -1848,6 +1852,7 @@ impl EngineBlock {
                 ring,
                 environment,
                 knock_counted,
+                trapped_mass,
                 ..
             } = self;
             // A stopped crank has no substeps to share out, but its plenums
@@ -1884,6 +1889,7 @@ impl EngineBlock {
                     let travelled = (theta - previous_theta).rem_euclid(CYCLE_ANGLE);
                     if crossed(previous_theta, travelled, model.valves.intake.close_angle()) {
                         *knock_counted = false;
+                        *trapped_mass = Some(st.cylinder.mass);
                     }
                     if st.is_knocking() && !*knock_counted {
                         *knock_counted = true;
@@ -2596,10 +2602,13 @@ impl EngineBlock {
         }
     }
 
-    /// Trapped mass against the atmospheric reference at the master
-    /// cylinder's current displacement [-]: `m_trapped / (rho_amb * V_disp)`,
-    /// where `rho_amb` is what the ideal gas law gives for ambient pressure
-    /// and temperature. Unclamped — see [`EngineBlock::load_fraction`] and
+    /// Trapped mass against the atmospheric reference [-]:
+    /// `m_ivc / (rho_amb * V_disp)`, where `m_ivc` is what the master cylinder
+    /// held when its intake valve last closed and `rho_amb` is what the ideal
+    /// gas law gives for ambient pressure and temperature. Held for the whole
+    /// cycle, so it does not depend on where in the cycle it is asked for.
+    /// Before the first intake closes it is 1, a full charge. Unclamped — see
+    /// [`EngineBlock::load_fraction`] and
     /// [`EngineBlock::volumetric_efficiency`], which are this ratio clamped to
     /// the range each of them is actually used over.
     fn trapped_mass_ratio(&self) -> f64 {
@@ -2608,8 +2617,8 @@ impl EngineBlock {
         let p_amb = self.environment.pressure.max(50_000.0);
         let rho_amb = p_amb / (r_air * t_amb);
         let cyl_disp = self.model.geometry.displacement().max(1e-6);
-        let trapped = self.master.cylinder.mass.max(0.0);
-        trapped / (rho_amb * cyl_disp)
+        self.trapped_mass
+            .map_or(1.0, |mass| mass.max(0.0) / (rho_amb * cyl_disp))
     }
 
     /// Load fraction: normalised trapped mass against what the cylinder would
