@@ -1,7 +1,7 @@
 //! The solver on the cylinder's mixture, against [`GasMixture`] itself.
 
 use super::*;
-use crate::physics::gas_duct::{Boundary, End, GasDuct};
+use crate::physics::gas_duct::{open_end, physical_flux, Boundary, End, GasDuct, State};
 use crate::physics::gas_junction::GasNetwork;
 use crate::physics::gas_mixture::{Fuel, DIESEL, GASOLINE};
 use crate::physics::gas_valve::{valve_end_near, ValveCylinder};
@@ -440,7 +440,7 @@ fn a_valve_passes_the_variable_property_nozzle_flow() {
         let (energy, gamma) = gas.factors(&inside);
         valve_end_near(
             &gas,
-            &crate::physics::gas_duct::State {
+            &State {
                 w: inside,
                 energy,
                 gamma,
@@ -490,5 +490,116 @@ fn a_valve_passes_the_variable_property_nozzle_flow() {
         assert_eq!(is_choked, choked);
         assert_close(-flux.mass, area * mass, 1e-9, "mass flow into the cylinder");
         assert_close(flux.energy, flux.mass * total, 1e-12, "enthalpy");
+    }
+}
+
+/// The exit of the expansion fan that takes burnt gas at `pressure`,
+/// `temperature` and outward speed `speed` down to the sonic point or to `back`,
+/// whichever comes first: `u + integral of dp / (rho c)` is carried through it,
+/// along the isentrope. Returns pressure, temperature, speed and whether it
+/// choked.
+fn reference_fan(pressure: f64, temperature: f64, speed: f64, back: f64) -> (f64, f64, f64, bool) {
+    let mixture = mixture();
+    let sound = |t: f64| (mixture.gamma(t, 1.0) * mixture.r(1.0) * t).sqrt();
+    // In `ln p`, `du = -R T / c`; Simpson's rule down to `p`.
+    let fan = |p: f64| {
+        let steps = 64;
+        let h = (pressure / p).ln() / f64::from(steps);
+        let mut t = temperature;
+        let mut u = speed;
+        let mut at = pressure;
+        for _ in 0..steps {
+            let next = at * (-h).exp();
+            let middle = integrated(1.0, at, t, at * (-0.5 * h).exp());
+            let end = integrated(1.0, at, t, next);
+            let rate = |t: f64| mixture.r(1.0) * t / sound(t);
+            u += h / 6.0 * (rate(t) + 4.0 * rate(middle) + rate(end));
+            (t, at) = (end, next);
+        }
+        (t, u)
+    };
+    let (t, u) = fan(back);
+    if u <= sound(t) {
+        return (back, t, u, false);
+    }
+    let (mut low, mut high) = (back, pressure);
+    for _ in 0..40 {
+        let p = 0.5 * (low + high);
+        let (t, u) = fan(p);
+        if u > sound(t) {
+            low = p;
+        } else {
+            high = p;
+        }
+    }
+    let (t, u) = fan(low);
+    (low, t, u, true)
+}
+
+/// Pressure and mass flux of the same fan in a perfect gas of `gamma`.
+fn perfect_fan(gamma: f64, inside: &Primitive, back: f64) -> (f64, f64) {
+    let c = (gamma * inside.pressure / inside.density).sqrt();
+    let sonic = (2.0 * c + (gamma - 1.0) * inside.velocity) / (gamma + 1.0);
+    let choke = inside.pressure * (sonic / c).powf(2.0 * gamma / (gamma - 1.0));
+    let pressure = choke.max(back);
+    let ratio = (pressure / inside.pressure).powf((gamma - 1.0) / (2.0 * gamma));
+    let speed = inside.velocity + 2.0 * c / (gamma - 1.0) * (1.0 - ratio);
+    let density = inside.density * (pressure / inside.pressure).powf(1.0 / gamma);
+    (pressure, density * speed)
+}
+
+/// The open end holds `gamma` through its fan, at the value inside. The gas
+/// cools through the fan and `gamma` rises, so the variable-property answer
+/// lies between the perfect-gas fans of the two ends' `gamma`; the solver's is
+/// the first of those.
+#[test]
+fn a_choked_open_end_differs_from_the_variable_property_fan_by_the_change_in_gamma() {
+    let mixture = mixture();
+    let gas = Gas::from(&mixture);
+    for (ratio, temperature, speed, choked) in [
+        (6.0, 1200.0, 100.0, true),
+        (3.0, 1200.0, 100.0, true),
+        (6.0, 700.0, 100.0, true),
+        (1.3, 1200.0, 50.0, false),
+    ] {
+        let inside = state(ratio * P0, temperature, 1.0, speed);
+        let (energy, gamma) = gas.factors(&inside);
+        let face = open_end(
+            &gas,
+            &State {
+                w: inside,
+                energy,
+                gamma,
+            },
+            &state(P0, 300.0, 0.0, 0.0),
+            1.0,
+            0.0,
+        );
+        let flux = physical_flux(&gas, &face, PIPE);
+        let (p, t, u, is_choked) = reference_fan(ratio * P0, temperature, speed, P0);
+        assert_eq!(is_choked, choked);
+        let mass = p / (mixture.r(1.0) * t) * u * PIPE;
+        let power = mass * (mixture.enthalpy(t, 1.0) + 0.5 * u * u);
+        let off = |a: f64, b: f64| 100.0 * (a / b - 1.0);
+        println!(
+            "{ratio} bar ratio, {temperature} K: pressure {:+.3}%, mass {:+.3}%, energy {:+.3}%, speed {:+.3}%",
+            off(face.pressure, p),
+            off(flux.mass, mass),
+            off(flux.energy, power),
+            off(face.velocity, u)
+        );
+        let held = perfect_fan(gamma, &inside, P0);
+        let cooled = perfect_fan(mixture.gamma(t, 1.0), &inside, P0);
+        for (got, held, cooled, exact) in [
+            (face.pressure, held.0, cooled.0, p),
+            (flux.mass, held.1 * PIPE, cooled.1 * PIPE, mass),
+        ] {
+            assert_close(got, held, 1e-10, "the perfect-gas fan of the inside gamma");
+            let slack = 1e-9 * exact;
+            assert!(
+                exact >= held.min(cooled) - slack && exact <= held.max(cooled) + slack,
+                "{exact} outside {held} to {cooled}"
+            );
+        }
     }
 }
