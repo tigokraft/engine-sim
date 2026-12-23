@@ -91,7 +91,8 @@ use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
 use crate::audio::intake_voice::IntakeNetwork;
-use crate::audio::propagation::{Aperture, AperturePositions, Listener, PropagationModel};
+use crate::audio::listening::Listening;
+use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
 use crate::audio::structure::{combustion_drive, shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
@@ -971,6 +972,8 @@ pub struct SynthConfig {
     pub master_gain: f64,
     /// Physical radiating aperture locations on the vehicle chassis [m].
     pub aperture_positions: AperturePositions,
+    /// Where the listener stands and what surrounds them.
+    pub listening: Listening,
 }
 
 impl Default for SynthConfig {
@@ -1056,6 +1059,7 @@ impl SynthConfig {
             } else {
                 AperturePositions::front_engine_single()
             },
+            listening: Listening::default(),
         }
     }
 
@@ -3526,6 +3530,11 @@ pub struct EngineSynth {
 
 impl EngineSynth {
     /// Builds a synth for the given plumbing.
+    ///
+    /// # Panics
+    ///
+    /// If `config.listening` asks for a place that cannot exist. Ask
+    /// [`Listening::listener`] first where that is a user's choice.
     pub fn new(config: SynthConfig) -> Self {
         let fs = config.sample_rate.max(8_000.0);
         let mut config = config;
@@ -3651,13 +3660,18 @@ impl EngineSynth {
             [0.0, 0.0, 1.0],
         );
 
+        let listener = config
+            .listening
+            .listener(&config.aperture_positions)
+            .unwrap_or_else(|error| panic!("{error}"));
         let propagation = PropagationModel::new(
-            Listener::default(),
+            listener,
             tailpipes,
             intake_aperture,
             block_aperture,
             fs,
-        );
+        )
+        .with_environment(config.listening.environment);
 
         let mut synth = Self {
             network,
