@@ -422,8 +422,7 @@ impl GasDuct {
         let mut result = Ok(());
         while remaining > 0.0 {
             let needed = (remaining / (self.stable_dt() * shrink)).ceil().max(1.0);
-            // `needed` is NaN-safe here: a NaN fails the comparison.
-            if !(needed <= (MAX_SUBSTEPS - used) as f64) {
+            if needed > (MAX_SUBSTEPS - used) as f64 {
                 result = Err(DuctError::TooManySubsteps);
                 break;
             }
