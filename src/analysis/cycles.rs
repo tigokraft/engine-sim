@@ -25,6 +25,10 @@ const AGREEMENT: f64 = 0.03;
 /// How far one cycle's length may differ from the last [-].
 const CYCLE_SEARCH: f64 = 0.07;
 
+/// How far the lengths may drift from where they started before the tracker is
+/// held back [-].
+const CYCLE_DRIFT: f64 = 0.3;
+
 /// Cycles the template being matched averages over.
 const TEMPLATE_MEMORY: usize = 8;
 
@@ -160,12 +164,13 @@ impl Cycles {
         }
     }
 
-    /// Standard deviation of the cycle length over its mean [-].
+    /// Scatter of the cycle length from one cycle to the next over its mean
+    /// [-]; see [`variation`].
     pub fn period_variation(&self) -> f64 {
         variation(&self.periods())
     }
 
-    /// Standard deviation of the cycles' RMS level over its mean [-].
+    /// The same for the cycles' RMS level [-].
     pub fn level_variation(&self, mono: &[f32], sample_rate: f64) -> f64 {
         let levels: Vec<f64> = self
             .starts
@@ -184,22 +189,27 @@ impl Cycles {
     }
 }
 
+/// The RMS step from each value to the next, over `sqrt(2)` and over the mean.
+///
+/// For values scattered independently this is their standard deviation over
+/// their mean. Unlike that it does not count a steady change, so an engine
+/// being revved is not reported as uneven for getting faster and louder.
 fn variation(values: &[f64]) -> f64 {
-    let n = values.len() as f64;
-    if n < 2.0 {
+    let n = values.len();
+    if n < 2 {
         return 0.0;
     }
-    let mean = values.iter().sum::<f64>() / n;
+    let mean = values.iter().sum::<f64>() / n as f64;
     if mean == 0.0 {
         return 0.0;
     }
-    let square: f64 = values.iter().map(|v| (v - mean).powi(2)).sum();
-    (square / (n - 1.0)).sqrt() / mean
+    let steps: f64 = values.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+    (0.5 * steps / (n - 1) as f64).sqrt() / mean
 }
 
 /// Follows the engine from cycle to cycle, starting from a speed of `rpm`.
 ///
-/// Each cycle's length is the lag, within [`CYCLE_SEARCH`] of the nominal one,
+/// Each cycle's length is the lag, within [`CYCLE_SEARCH`] of the one before,
 /// at which the signal best matches the mean of the last [`TEMPLATE_MEMORY`]
 /// cycles, to a fraction of a sample. Matching the last cycle alone would let
 /// each error in alignment carry into all that follow.
@@ -207,8 +217,8 @@ pub fn track_cycles(mono: &[f32], sample_rate: f64, rpm: f64) -> Cycles {
     let (x, rate) = reduce(mono, sample_rate);
     let nominal = rate * 120.0 / rpm.max(1.0);
     let length = nominal.round() as usize;
-    let shortest = (nominal * (1.0 - CYCLE_SEARCH)).floor() as usize;
-    let longest = (nominal * (1.0 + CYCLE_SEARCH)).ceil() as usize;
+    let limit = (nominal * (1.0 + CYCLE_DRIFT)).ceil() as usize;
+    let mut previous = nominal;
     let at = |t: f64| {
         let i = t as usize;
         let f = t - i as f64;
@@ -219,7 +229,9 @@ pub fn track_cycles(mono: &[f32], sample_rate: f64, rpm: f64) -> Cycles {
     let mut starts = vec![0.0];
     let mut correlations = Vec::new();
     let mut template = vec![0.0f64; length];
-    while length > 8 && (start as usize) + longest + length + 3 < x.len() {
+    while length > 8 && (start as usize) + limit + length + 3 < x.len() {
+        let shortest = (previous * (1.0 - CYCLE_SEARCH)).floor() as usize;
+        let longest = (previous * (1.0 + CYCLE_SEARCH)).ceil() as usize;
         let weight = 1.0 / starts.len().min(TEMPLATE_MEMORY) as f64;
         for (n, t) in template.iter_mut().enumerate() {
             *t += weight * (at(start + n as f64) - *t);
@@ -239,6 +251,7 @@ pub fn track_cycles(mono: &[f32], sample_rate: f64, rpm: f64) -> Cycles {
         let lag =
             (shortest - 1 + best) as f64 + vertex(scores[best - 1], scores[best], scores[best + 1]);
         correlations.push(scores[best]);
+        previous = lag.clamp(nominal * (1.0 - CYCLE_DRIFT), limit as f64 - 2.0);
         // The template starts at `start`, between samples, and `lag` is
         // counted from the sample below it.
         start = first as f64 + lag;
@@ -290,9 +303,11 @@ fn interpolate(mono: &[f32], at: f64) -> f64 {
 /// harmonics of the engine cycle, and what does not.
 ///
 /// Every cycle is stretched to the same number of points, so that a wandering
-/// speed does not count against it. The mean cycle's spectrum is the harmonic
-/// part, and the scatter of the cycles about it the rest; the mean of `n`
-/// cycles still holds `1/n` of that scatter, which is taken off.
+/// speed does not count against it. Half the mean squared difference between
+/// each cycle's spectrum and the next one's is what does not repeat; the rest
+/// of the mean cycle's energy does. Differencing neighbours, rather than
+/// measuring the scatter about one mean cycle, lets the sound change slowly, as
+/// it does when an engine is revved, without that counting as noise.
 pub fn periodic_shares(
     mono: &[f32],
     sample_rate: f64,
@@ -320,8 +335,9 @@ pub fn periodic_shares(
         })
         .collect();
 
-    let mut mean = vec![(0.0f64, 0.0f64); size / 2];
     let mut square = vec![0.0f64; size / 2];
+    let mut step = vec![0.0f64; size / 2];
+    let mut before: Option<(Vec<f64>, Vec<f64>)> = None;
     for w in cycles.starts.windows(2) {
         let (from, to) = (w[0] * sample_rate, w[1] * sample_rate);
         let mut re: Vec<f64> = (0..size)
@@ -330,30 +346,31 @@ pub fn periodic_shares(
         let mut im = vec![0.0; size];
         fft(&mut re, &mut im, &twiddle);
         for k in 0..size / 2 {
-            mean[k].0 += re[k] / count as f64;
-            mean[k].1 += im[k] / count as f64;
             square[k] += (re[k] * re[k] + im[k] * im[k]) / count as f64;
+            if let Some((last_re, last_im)) = &before {
+                let change = (re[k] - last_re[k]).powi(2) + (im[k] - last_im[k]).powi(2);
+                step[k] += 0.5 * change / (count - 1) as f64;
+            }
         }
+        before = Some((re, im));
     }
 
     bands
         .iter()
         .map(|&(low_hz, high_hz)| {
-            let (mut repeating, mut total) = (0.0, 0.0);
+            let (mut scatter, mut total) = (0.0, 0.0);
             for k in 1..size / 2 {
                 let hz = k as f64 * fundamental;
                 if hz < low_hz || hz >= high_hz {
                     continue;
                 }
-                let power = mean[k].0.powi(2) + mean[k].1.powi(2);
-                let scatter = (square[k] - power).max(0.0) * count as f64 / (count - 1) as f64;
-                repeating += power - scatter / count as f64;
+                scatter += step[k];
                 total += square[k];
             }
             Periodic {
                 low_hz,
                 high_hz,
-                share: (total > 0.0).then(|| (repeating / total).clamp(0.0, 1.0)),
+                share: (total > 0.0).then(|| (1.0 - scatter / total).clamp(0.0, 1.0)),
             }
         })
         .collect()
@@ -515,5 +532,28 @@ mod tests {
             .share
             .expect("a share");
         assert!((share - 0.25).abs() < 0.04, "{share}");
+    }
+
+    #[test]
+    fn a_rev_is_not_read_as_unevenness() {
+        // From 1200 to 1800 rpm in ten seconds, one pulse per cycle.
+        let mut times = vec![0.0];
+        while *times.last().expect("a start") < 10.0 {
+            let t: f64 = *times.last().expect("a start");
+            times.push(t + 120.0 / (1_200.0 + 60.0 * t));
+        }
+        let signal = pulses(&times, &[0.5], 10.0, FS);
+        let cycles = track_cycles(&signal, FS, 1_200.0);
+        assert!(cycles.count() > 100, "{}", cycles.count());
+        assert!(cycles.rpm() > 1_400.0, "{}", cycles.rpm());
+        assert!(
+            cycles.period_variation() < 0.003,
+            "{}",
+            cycles.period_variation()
+        );
+        let share = periodic_shares(&signal, FS, &cycles, &[(20.0, 2_000.0)])[0]
+            .share
+            .expect("a share");
+        assert!(share > 0.98, "{share}");
     }
 }
