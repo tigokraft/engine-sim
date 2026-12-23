@@ -304,9 +304,9 @@ fn main() -> Result<()> {
     let measurements: Vec<Measurement> = others.into_iter().map(|(_, m)| m).collect();
     let common = common_octaves(std::iter::once(&recorded).chain(&measurements));
     println!("\n  octave shares are of the {common:?} Hz octaves\n");
+    println!("an order marked * holds no line: the value is what else is in its band\n");
     println!("| measure | recording | other | other - recording | verdict |");
     println!("|---|---|---|---|---|");
-    println!("an order marked * holds no line: the value is what else is in its band\n");
     for row in compare(&recorded, &measurements) {
         let verdict = match row.verdict {
             Verdict::Higher => "HIGHER",
