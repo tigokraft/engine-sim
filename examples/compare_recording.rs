@@ -12,6 +12,11 @@
 //!     --listen above:0.15 --env asphalt --throttle 0.3 --throttle 1.0
 //! ```
 //!
+//! `compare_recording --scan DIR` instead reads every WAV in a folder and lists
+//! what can be told of it with nothing known: clipping, what repeats and how
+//! often, rises that look like pulls, pass-bys, rumble and, where the
+//! harmonics support it, a cylinder count.
+//!
 //! Options:
 //!
 //! - `--from S`, `--to S`: the window of the recording [s], all of it by default
@@ -34,7 +39,8 @@
 
 use std::env;
 use std::fmt;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
@@ -42,6 +48,7 @@ use rust_engine_sim::analysis::compare::{
     common_octaves, compare, measure, Difference, Engine, Measurement, Verdict,
 };
 use rust_engine_sim::analysis::render::{read_wav, Recording, RenderPlan};
+use rust_engine_sim::analysis::scan::{scan, Scan, Span, HOP_SECONDS, TONAL};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use rust_engine_sim::audio::Induction;
@@ -519,7 +526,127 @@ fn span(range: Option<(f64, f64)>) -> String {
     }
 }
 
+fn spans(spans: &[Span]) -> String {
+    if spans.is_empty() {
+        return "none".to_string();
+    }
+    spans
+        .iter()
+        .map(|s| format!("{:.1}-{:.1}", s.from, s.to))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The track once a second, with `-` where no tone was found.
+fn track_line(found: &Scan) -> String {
+    let second = (1.0 / HOP_SECONDS).round() as usize;
+    found
+        .track
+        .chunks(second)
+        .map(|points| {
+            let mut tonal: Vec<(f64, f64)> = points
+                .iter()
+                .filter(|p| p.confidence >= TONAL)
+                .map(|p| (p.hz, p.confidence))
+                .collect();
+            tonal.sort_by(|a, b| a.0.total_cmp(&b.0));
+            match tonal.get(tonal.len() / 2) {
+                Some((hz, confidence)) if 2 * tonal.len() >= points.len() => {
+                    format!("{hz:.0}({confidence:.1})")
+                }
+                _ => "-".to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn report(name: &str, recording: &Recording, found: &Scan) {
+    println!(
+        "## {name}: {:.1} s, {} Hz, {} channel(s)",
+        found.seconds, recording.sample_rate, recording.channels
+    );
+    let clipped: Vec<String> = found
+        .clipped
+        .iter()
+        .map(|s| format!("{:.3}", 100.0 * s))
+        .collect();
+    println!("- clipped per channel [%]: {}", clipped.join(", "));
+    println!("- clipped or limited windows [s]: {}", spans(&found.dirty));
+    println!("- rumble windows [s]: {}", spans(&found.rumble));
+    let tonal = found.track.iter().filter(|p| p.confidence >= TONAL).count();
+    let levels = found.track.iter().map(|p| p.level_dbfs);
+    println!(
+        "- level {:.0} to {:.0} dBFS; a tone in {:.0} % of the file",
+        levels.clone().fold(f64::INFINITY, f64::min),
+        levels.fold(f64::NEG_INFINITY, f64::max),
+        100.0 * tonal as f64 / found.track.len().max(1) as f64
+    );
+    println!(
+        "- repeats at [Hz(confidence)], each second: {}",
+        track_line(found)
+    );
+    for p in &found.pulls {
+        println!(
+            "- rise {:.1}-{:.1} s: {:.0} to {:.0} Hz, confidence {:.2}, level {:.0} dBFS",
+            p.span.from, p.span.to, p.from_hz, p.to_hz, p.confidence, p.level_dbfs
+        );
+    }
+    if let Some(p) = found.pass_by {
+        let shift = p.shift.map_or("unknown".to_string(), |s| format!("{s:.2}"));
+        println!(
+            "- level peak at {:.1} s ({:.0} dB up, {:.0} dB down), frequency after/before {shift}",
+            p.at, p.rise_db, p.fall_db
+        );
+    }
+    match found.cylinders {
+        Some(g) => println!(
+            "- cylinders {} (confidence {:.2}) if {:.0} Hz at {:.1}-{:.1} s is the firing frequency",
+            g.cylinders, g.confidence, g.firing_hz, g.span.from, g.span.to
+        ),
+        None => println!("- cylinders: unknown"),
+    }
+    println!();
+}
+
+/// Every WAV under `folder`, in name order.
+fn wavs(folder: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            wavs(&path, out)?;
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+        {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(())
+}
+
+fn scan_folder(folder: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    wavs(folder, &mut files)?;
+    for path in files {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        match read_wav(&path) {
+            Ok(recording) => report(&name, &recording, &scan(&recording)),
+            Err(error) => println!("## {name}: unreadable, {error:#}\n"),
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() == Some("--scan") {
+        let folder = args.next().context("--scan needs a folder")?;
+        return scan_folder(Path::new(&folder));
+    }
     let options = parse()?;
     let recording = read_wav(Path::new(&options.recording))?;
     let preset = options.preset.as_deref().map(preset_named).transpose()?;

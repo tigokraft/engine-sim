@@ -59,6 +59,75 @@ fn vertex(before: f64, at: f64, after: f64) -> f64 {
     }
 }
 
+/// The difference of `block` from itself `lag` samples on, for every lag up to
+/// `longest + 1`, each over its mean at all shorter lags (de Cheveigne and
+/// Kawahara's cumulative mean normalised difference): zero where the block
+/// repeats exactly, about one where it does not.
+fn differences(block: &[f64], width: usize, longest: usize) -> Vec<f64> {
+    let mut difference = vec![1.0f64; longest + 2];
+    let mut running = 0.0;
+    for lag in 1..=longest + 1 {
+        let d: f64 = (0..width)
+            .map(|n| (block[n] - block[n + lag]).powi(2))
+            .sum();
+        running += d;
+        if running > 0.0 {
+            difference[lag] = d * lag as f64 / running;
+        }
+    }
+    difference
+}
+
+/// A period a frame might be repeating with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Candidate {
+    /// How often it repeats [Hz].
+    pub hz: f64,
+    /// Difference left after that period, zero for an exact repeat.
+    pub difference: f64,
+}
+
+/// The likeliest periods of each frame of `frame_seconds`, every `hop_seconds`,
+/// between `range` Hz. A frame's candidates are the dips of its difference
+/// function, deepest first.
+pub fn period_candidates(
+    mono: &[f32],
+    sample_rate: f64,
+    range: (f64, f64),
+    frame_seconds: f64,
+    hop_seconds: f64,
+) -> Vec<Vec<Candidate>> {
+    /// Dips kept per frame.
+    const KEPT: usize = 8;
+    let (x, rate) = reduce(mono, sample_rate);
+    let shortest = ((rate / range.1).floor() as usize).max(2);
+    let longest = (rate / range.0).ceil() as usize;
+    let frame = ((frame_seconds * rate) as usize).max(3 * longest);
+    let hop = ((hop_seconds * rate) as usize).max(1);
+    let width = frame - longest - 1;
+
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start + frame <= x.len() {
+        let difference = differences(&x[start..start + frame], width, longest);
+        let mut dips: Vec<Candidate> = (shortest..=longest)
+            .filter(|&l| difference[l] <= difference[l - 1] && difference[l] <= difference[l + 1])
+            .map(|l| {
+                let lag = l as f64 + vertex(difference[l - 1], difference[l], difference[l + 1]);
+                Candidate {
+                    hz: rate / lag,
+                    difference: difference[l],
+                }
+            })
+            .collect();
+        dips.sort_by(|a, b| a.difference.total_cmp(&b.difference));
+        dips.truncate(KEPT);
+        out.push(dips);
+        start += hop;
+    }
+    out
+}
+
 /// A speed read from the sound.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RpmEstimate {
@@ -93,19 +162,7 @@ pub fn estimate_rpm(
     let mut start = 0;
     while start + frame <= x.len() {
         let block = &x[start..start + frame];
-        let mut difference = vec![0.0f64; longest + 2];
-        let mut running = 0.0;
-        for lag in 1..=longest + 1 {
-            let d: f64 = (0..width)
-                .map(|n| (block[n] - block[n + lag]).powi(2))
-                .sum();
-            running += d;
-            difference[lag] = if running > 0.0 {
-                d * lag as f64 / running
-            } else {
-                1.0
-            };
-        }
+        let difference = differences(block, width, longest);
         let dips = |lag: usize| {
             difference[lag] <= difference[lag - 1] && difference[lag] <= difference[lag + 1]
         };
