@@ -647,3 +647,18 @@ fn a_sequential_valve_opens_and_shuts_with_hysteresis_and_a_bounded_ramp() {
     }
     assert!(valve.fraction() < 0.01, "valve did not settle shut");
 }
+
+#[test]
+fn knock_recovery_runs_through_a_knocking_cycle() {
+    let mut ecu = EngineControlUnit {
+        knock_retard: 10.0,
+        ..EngineControlUnit::default()
+    };
+    // Half a second with one knocking cycle in it: recovery, then the step.
+    ecu.update_knock_retard(true, 0.5);
+    let expected = 10.0 - 0.5 * ecu.knock_decay + ecu.knock_step;
+    assert!((ecu.knock_retard - expected).abs() < 1e-12);
+    // Several cycles at once take a step each, up to the limit.
+    ecu.update_knock_retard(3_u32, 0.0);
+    assert_eq!(ecu.knock_retard, ecu.max_knock_retard);
+}
