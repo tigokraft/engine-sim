@@ -85,9 +85,7 @@ had a number.
 
 This removes what the modelled places explain, and no more. Not covered: the
 microphone's and recorder's response, weather and wind, other sources, the body
-of the car, and error in the models of ground and room themselves. In
-particular the ground reflection is currently scaled by one over the direct
-distance rather than the reflected one, which overstates it close to the pipe.
+of the car, and error in the models of ground and room themselves.
 
 A render whose cycles are followed more than 5 % from the speed it was made at
 is left out of the comparison, and in a ramp out of that window.
