@@ -234,6 +234,8 @@ pub struct Starter {
     pub engaged: bool,
     /// How long the engine has been continuously outrunning the pinion [s].
     pub overrun_time: f64,
+    /// Whether the engine has fired since the starter went in.
+    pub caught: bool,
 }
 
 impl Default for Starter {
@@ -244,6 +246,7 @@ impl Default for Starter {
             whine_order: STARTER_WHINE_ORDER,
             engaged: false,
             overrun_time: 0.0,
+            caught: false,
         }
     }
 }
@@ -442,6 +445,7 @@ impl Starter {
     pub fn engage(&mut self) {
         self.engaged = true;
         self.overrun_time = 0.0;
+        self.caught = false;
     }
 
     /// Throws the pinion out once the engine is plainly running on its own.
