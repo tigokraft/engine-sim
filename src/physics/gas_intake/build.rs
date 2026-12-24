@@ -15,7 +15,10 @@
 //!   inlet; the places are [`bore_spacing`](build) apart and centred in the box,
 //!   and the banks share them, the block recording no stagger between them. A
 //!   chamber is the slice of box one runner bore long, so that with the duct
-//!   between them the volume stays the box's.
+//!   between them the volume stays the box's. A duct at either end of the box
+//!   shorter than [`MERGE_CELLS`] is not built: its volume goes to the chamber
+//!   beside it, the duct being too short to carry a wave and its small cells
+//!   setting the substep of the whole network.
 //! - **Single body**: the runners open into the plenum, the plate follows it,
 //!   then the airbox and its inlet duct, whichever are fitted. With neither the
 //!   plate is the inlet, on a short pipe of its own bore.
@@ -43,6 +46,10 @@ use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
 
 /// Cells between a plate, or a filter, and what lies beyond it.
 pub const STUB_CELLS: usize = 2;
+
+/// A duct at an end of an airbox shorter than this many cells is part of the
+/// chamber beside it.
+pub const MERGE_CELLS: f64 = 2.0;
 
 /// A duct and what its wall is like.
 #[derive(Debug, Clone, Copy)]
@@ -291,26 +298,48 @@ pub fn build(
                 let beyond = |k: usize| rank.iter().filter(|&&r| r > k).count() as f64 / n as f64;
 
                 // From the closed far end towards the inlet.
+                let shortest = MERGE_CELLS * grid.cell_length;
                 let far = airbox.length - at(row - 1) - 0.5 * slice;
-                let mut upstream = b.duct(far, area, 0.0, wall);
-                box_ducts.push(upstream);
+                // Length of box a chamber holds besides its own slice.
+                let mut merged = 0.0;
+                let mut upstream = None;
+                if far < shortest {
+                    merged = far;
+                } else {
+                    let duct = b.duct(far, area, 0.0, wall);
+                    box_ducts.push(duct);
+                    upstream = Some(duct);
+                }
                 for k in (0..row).rev() {
-                    let mut ports = vec![(upstream, End::Right)];
+                    let mut ports: Vec<Port> =
+                        upstream.map(|d| (d, End::Right)).into_iter().collect();
                     ports.extend((0..n).filter(|&i| rank[i] == k).map(|i| ends[i]));
                     if k > 0 {
-                        upstream = b.duct(pitch - slice, area, beyond(k - 1), wall);
-                        box_ducts.push(upstream);
-                        ports.push((upstream, End::Left));
+                        let duct = b.duct(pitch - slice, area, beyond(k - 1), wall);
+                        box_ducts.push(duct);
+                        upstream = Some(duct);
+                        ports.push((duct, End::Left));
                     } else {
                         let near = at(0) - 0.5 * slice;
                         match intake.snorkel {
                             Some(snorkel) => {
-                                let last = b.duct(near, area, 1.0, wall);
-                                box_ducts.push(last);
+                                let last = (near >= shortest).then(|| {
+                                    let duct = b.duct(near, area, 1.0, wall);
+                                    box_ducts.push(duct);
+                                    duct
+                                });
                                 let (port, mouth) =
                                     b.inlet(snorkel, intake.trumpet_flanged, filter);
-                                b.network.join((last, End::Right), port);
-                                ports.push((last, End::Left));
+                                match last {
+                                    Some(last) => {
+                                        b.network.join((last, End::Right), port);
+                                        ports.push((last, End::Left));
+                                    }
+                                    None => {
+                                        merged += near;
+                                        ports.push(port);
+                                    }
+                                }
                                 mouths.push(mouth);
                             }
                             None => {
@@ -321,7 +350,8 @@ pub fn build(
                             }
                         }
                     }
-                    places.push(b.network.add_junction(area * slice, &ports));
+                    places.push(b.network.add_junction(area * (slice + merged), &ports));
+                    merged = 0.0;
                 }
                 places.reverse();
                 chamber = places.first().copied();

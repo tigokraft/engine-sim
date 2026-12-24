@@ -470,3 +470,40 @@ fn runners_at_their_places_put_half_orders_in_the_mouth() {
     assert!(point < 0.1, "at a point {point}");
     assert!(placed > 10.0 * point, "{placed} against {point}");
 }
+
+#[test]
+fn a_short_end_of_the_box_is_part_of_the_chamber_beside_it() {
+    let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    let airbox = PipeSection::from_diameter(0.20, 0.143, 300.0);
+    geometry.airbox = Some(airbox);
+    // A row longer than the box: its ends are a quarter of a place apart.
+    let ducts = build(
+        &geometry,
+        &row(4),
+        0.3,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
+    let shortest = MERGE_CELLS * Grid::default().cell_length;
+    let mut pipes = 0.0;
+    for &id in &ducts.box_ducts {
+        let duct = ducts.network.duct(id);
+        let length = duct.cells() as f64 * duct.dx();
+        // Only what lies between two places may be this short.
+        assert!(length < shortest, "{length}");
+        pipes += length * duct.cell_area(0);
+    }
+    assert_eq!(ducts.box_ducts.len(), 3);
+    let chambers: f64 = ducts
+        .places
+        .iter()
+        .map(|&id| ducts.network.junction_volume(id))
+        .sum();
+    let found = pipes + chambers;
+    assert!(
+        (found / (airbox.area * airbox.length) - 1.0).abs() < 1e-9,
+        "{found}"
+    );
+}
