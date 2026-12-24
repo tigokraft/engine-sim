@@ -50,6 +50,9 @@ use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, ClutchState, Gearbox, RoadLoad};
 
 /// Speed below which the engine has stalled [rev/min].
+///
+/// A firing engine is not let below it. One that is not firing has no such
+/// floor, and slows until it stops.
 pub const STALL_RPM: f64 = 400.0;
 
 /// Fractional lift in the idle target on a stone-cold engine [-].
@@ -2197,6 +2200,15 @@ impl Driveline {
         };
     }
 
+    /// Lowest speed the crank can fall to this frame [rad/s].
+    fn speed_floor(block: &EngineBlock) -> f64 {
+        if block.is_firing() {
+            STALL_RPM * PI / 30.0
+        } else {
+            0.0
+        }
+    }
+
     /// Advances the flywheel one frame from the block's solved torque.
     pub fn update(&mut self, block: &mut EngineBlock, dt: f64) {
         // A meshed starter overrides every loading mode: there is no dyno
@@ -2274,7 +2286,7 @@ impl Driveline {
                             a + b * omega + c * omega * omega + (1.0 - effective) * self.pumping;
 
                         let alpha = (drive - load) / self.inertia.max(1e-3);
-                        let omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                        let omega = (omega + alpha * dt).max(Self::speed_floor(block));
                         self.rpm = omega * 30.0 / PI;
                     }
                     Some(ratio) => self.update_in_gear(block, dt, ratio, effective),
@@ -2313,7 +2325,7 @@ impl Driveline {
 
                 let total_load = natural_load + absorber;
                 let alpha = (drive - total_load) / self.inertia.max(1e-3);
-                let new_omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                let new_omega = (omega + alpha * dt).max(Self::speed_floor(block));
                 self.rpm = new_omega * 30.0 / PI;
             }
             DynoMode::SweepPull {
@@ -2350,7 +2362,7 @@ impl Driveline {
                     // Dyno drive assist ensures the engine reaches test speed even if
                     // cold, stalled, or running aggressive race ports at low speed.
                     let alpha = ((drive - natural_load) / self.inertia.max(1e-3)).max(50.0);
-                    let new_omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                    let new_omega = (omega + alpha * dt).max(Self::speed_floor(block));
                     self.rpm = new_omega * 30.0 / PI;
                     self.dyno_absorber_torque = 0.0;
                 } else {
@@ -2545,7 +2557,7 @@ impl Driveline {
                 )
             };
 
-        let new_engine_omega = (engine_omega + alpha_engine * dt).max(STALL_RPM * PI / 30.0);
+        let new_engine_omega = (engine_omega + alpha_engine * dt).max(Self::speed_floor(block));
         self.rpm = new_engine_omega * 30.0 / PI;
         self.vehicle_omega = (self.vehicle_omega + alpha_vehicle * dt).max(0.0);
     }

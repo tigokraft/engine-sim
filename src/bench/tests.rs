@@ -2338,6 +2338,34 @@ fn the_bmw_s65_file_is_the_engine_bmw_describes() {
 }
 
 #[test]
+fn an_unfuelled_engine_coasts_to_rest_once_the_starter_is_off() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    block.ecu.limiter_cut_type = LimiterCut::Fuel;
+    block.ecu.redline = 1.0;
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..480 {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    driveline.starter.engaged = false;
+    for _ in 0..(480 * 10) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(
+        driveline.rpm < 1.0,
+        "an engine with no fuel was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
 fn a_fuelled_engine_starts_and_releases_its_starter() {
     let preset = EnginePreset::turbo_inline_six();
     let mut block = preset.block(Environment::default());
