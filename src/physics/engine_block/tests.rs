@@ -1906,26 +1906,38 @@ fn the_exhaust_manifolds_are_fed_what_the_cylinders_let_out() {
 fn a_pinned_idle_has_a_steady_manifold_pressure() {
     use crate::bench::EnginePreset;
     // A shut plate at 900 rpm, on the two engines with the most overlap. The
-    // bound comes from a run with the manifold interval at one degree, where
-    // the plenum moves by at most 1.6 kPa peak to peak.
+    // manifold does pulse there, by some 3 to 22 kPa as the engine and frame
+    // rate have it, so steady means that it pulses as much as the cylinder
+    // solved ten times finer says it does and no more. The two agree within
+    // 0.5 %; 5 % leaves room for a peak to peak, which two samples decide,
+    // and is far under what a substep that rings would add.
     for preset in [
         EnginePreset::big_cam_chopping_v8(),
         EnginePreset::two_rotor_wankel(),
     ] {
         for hz in [240.0, 1_920.0] {
-            let mut block = preset.block(Environment::default());
-            block.throttle = 0.0;
-            let (mut low, mut high) = (f64::MAX, 0.0f64);
-            for k in 0..(3.0 * hz) as usize {
-                block.update(1.0 / hz, 900.0);
-                if k >= (2.0 * hz) as usize {
-                    low = low.min(block.intake.pressure());
-                    high = high.max(block.intake.pressure());
+            let swing = |substep: Option<f64>| {
+                let mut block = preset.block(Environment::default());
+                block.throttle = 0.0;
+                if let Some(substep) = substep {
+                    block.solver.budget.base_dtheta = substep;
+                    block.solver.budget.target_substeps = block.solver.budget.max_substeps;
                 }
-            }
+                let (mut low, mut high) = (f64::MAX, 0.0f64);
+                for k in 0..(3.0 * hz) as usize {
+                    block.update(1.0 / hz, 900.0);
+                    if k >= (2.0 * hz) as usize {
+                        low = low.min(block.intake.pressure());
+                        high = high.max(block.intake.pressure());
+                    }
+                }
+                high - low
+            };
+            let (coarse, fine) = (swing(None), swing(Some(deg(0.1))));
             assert!(
-                high - low < 5_000.0,
-                "{} at {hz} Hz: MAP swings from {low:.0} to {high:.0} Pa",
+                (coarse - fine).abs() < 0.05 * fine,
+                "{} at {hz} Hz: MAP swings {coarse:.0} Pa at the default substep and \
+                 {fine:.0} Pa at 0.1 degrees",
                 preset.name
             );
         }
