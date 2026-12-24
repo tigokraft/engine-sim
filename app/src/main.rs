@@ -1,17 +1,14 @@
 //! Desktop front end for the engine simulator, laid out as a test bench.
 
+mod bench;
+mod tach;
+mod throttle;
+
 use eframe::egui;
-
-/// The window shell. Panels are added in later steps.
-struct Bench;
-
-impl eframe::App for Bench {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |_ui| {});
-    }
-}
+use rust_engine_sim::session::Session;
 
 fn main() -> anyhow::Result<()> {
+    let session = Session::start()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Engine test bench")
@@ -22,9 +19,9 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "Engine test bench",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(Bench))
+            Ok(Box::new(bench::Bench::new(session)))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
