@@ -660,8 +660,11 @@ pub struct PropagationModel {
     pub listener: Listener,
     /// Acoustic paths from each exhaust tailpipe.
     pub tailpipe_paths: Vec<AperturePath>,
-    /// Acoustic path from intake mouth.
+    /// Acoustic path from intake mouth, the first of them where each runner
+    /// has its own.
     pub intake_path: AperturePath,
+    /// Acoustic paths from the other intake mouths.
+    pub other_intake_paths: Vec<AperturePath>,
     /// Acoustic path from engine block structure.
     pub block_path: AperturePath,
     surroundings: Option<Surroundings>,
@@ -692,11 +695,24 @@ impl PropagationModel {
             listener,
             tailpipe_paths,
             intake_path,
+            other_intake_paths: Vec::new(),
             block_path,
             surroundings: None,
             path_ground: true,
             direct_path: true,
         }
+    }
+
+    /// Adds intake mouths beyond the first, each heard from where it is. Call
+    /// before [`Self::with_environment`], which solves the walls for the
+    /// sources it finds.
+    pub fn with_intake_mouths(mut self, mouths: Vec<Aperture>) -> Self {
+        let sample_rate = self.intake_path.sample_rate;
+        self.other_intake_paths = mouths
+            .into_iter()
+            .map(|ap| AperturePath::new(ap, sample_rate))
+            .collect();
+        self
     }
 
     /// Puts the car and the listener, where they now stand, in `environment`.
@@ -712,6 +728,7 @@ impl PropagationModel {
             .tailpipe_paths
             .iter()
             .chain([&self.intake_path, &self.block_path])
+            .chain(&self.other_intake_paths)
             .map(|path| path.aperture)
             .collect();
         let room = |room: Room| {
@@ -753,6 +770,9 @@ impl PropagationModel {
             path.reset();
         }
         self.intake_path.reset();
+        for path in &mut self.other_intake_paths {
+            path.reset();
+        }
         self.block_path.reset();
         if let Some(surroundings) = &mut self.surroundings {
             surroundings.reset();
@@ -765,6 +785,9 @@ impl PropagationModel {
             path.velocity = velocity;
         }
         self.intake_path.velocity = velocity;
+        for path in &mut self.other_intake_paths {
+            path.velocity = velocity;
+        }
         self.block_path.velocity = velocity;
     }
 
@@ -774,6 +797,9 @@ impl PropagationModel {
             path.update_motion(dt);
         }
         self.intake_path.update_motion(dt);
+        for path in &mut self.other_intake_paths {
+            path.update_motion(dt);
+        }
         self.block_path.update_motion(dt);
     }
 
@@ -787,6 +813,10 @@ impl PropagationModel {
         }
         self.intake_path.ground_reflection = ground;
         self.intake_path.directivity = !direct;
+        for path in &mut self.other_intake_paths {
+            path.ground_reflection = ground;
+            path.directivity = !direct;
+        }
         self.block_path.ground_reflection = ground;
         self.block_path.directivity = !direct;
     }
@@ -811,11 +841,23 @@ impl PropagationModel {
         intake_pressure: f32,
         block_pressure: f32,
     ) -> (f32, f32) {
+        self.step_mouths(tailpipe_pressures, &[intake_pressure], block_pressure)
+    }
+
+    /// [`Self::step`] with a pressure for each intake mouth, the first being
+    /// [`Self::intake_path`]'s [Pa].
+    #[inline]
+    pub fn step_mouths(
+        &mut self,
+        tailpipe_pressures: &[f32],
+        intake_pressures: &[f32],
+        block_pressure: f32,
+    ) -> (f32, f32) {
         let mut left = 0.0f32;
         let mut right = 0.0f32;
 
-        // Sources are numbered tailpipes first, then intake, then block, as
-        // `with_environment` listed them.
+        // Sources are numbered tailpipes first, then intake, then block, then
+        // the other intake mouths, as `with_environment` listed them.
         let mut emit = |source: usize, sample: f32, path: &mut AperturePath| {
             if let Some(surroundings) = &mut self.surroundings {
                 surroundings.push(source, sample);
@@ -838,8 +880,12 @@ impl PropagationModel {
             }
             emit(i, sample, path);
         }
-        emit(tailpipes, intake_pressure, &mut self.intake_path);
+        let mouth = |i: usize| intake_pressures.get(i).copied().unwrap_or(0.0);
+        emit(tailpipes, mouth(0), &mut self.intake_path);
         emit(tailpipes + 1, block_pressure, &mut self.block_path);
+        for (i, path) in self.other_intake_paths.iter_mut().enumerate() {
+            emit(tailpipes + 2 + i, mouth(i + 1), path);
+        }
 
         if let Some(surroundings) = &mut self.surroundings {
             let (l, r) = surroundings.mix();

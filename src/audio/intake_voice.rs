@@ -333,6 +333,8 @@ pub struct IntakeNetwork {
     plenum_to_downstream: f32,
     downstream_to_plenum: f32,
     itb_mouth_refl: Vec<f32>,
+    /// What each mouth radiated this sample, one entry per mouth.
+    mouth_out: Vec<f32>,
 
     /// Number of cylinders.
     cylinder_count: usize,
@@ -516,6 +518,7 @@ impl IntakeNetwork {
             plenum_to_downstream: 0.0,
             downstream_to_plenum: 0.0,
             itb_mouth_refl,
+            mouth_out: vec![0.0; if open_trumpets { n_cyl } else { 1 }],
             cylinder_count: n_cyl,
             sample_rate,
             throttle: 0.0,
@@ -645,6 +648,7 @@ impl IntakeNetwork {
                 let (new_refl, p_rad) = self.itb_mouths[i].step(p_to_mouth);
                 self.itb_mouth_refl[i] = new_refl;
                 self.runners[i].push_inputs(p_in_valve, p_back_to_runner);
+                self.mouth_out[i] = p_rad / (n_cyl as f32).sqrt().max(1.0);
                 total_rad += p_rad;
             }
             total_rad / (n_cyl as f32).sqrt().max(1.0)
@@ -764,8 +768,16 @@ impl IntakeNetwork {
                 snorkel.push_inputs(into_snorkel, mouth_reflection);
             }
 
+            self.mouth_out[0] = radiated;
             radiated
         }
+    }
+
+    /// What each mouth radiated in the last [`Self::step`], in its units and
+    /// summing to its return: one entry per open trumpet in cylinder order,
+    /// otherwise one for the single inlet.
+    pub fn mouths(&self) -> &[f32] {
+        &self.mouth_out
     }
 
     /// Steps the plenum and the one throttle behind it, pushing the runners,
@@ -846,6 +858,7 @@ impl IntakeNetwork {
         self.plenum_to_downstream = 0.0;
         self.downstream_to_plenum = 0.0;
         self.itb_mouth_refl.fill(0.0);
+        self.mouth_out.fill(0.0);
     }
 }
 

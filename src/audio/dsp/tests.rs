@@ -3506,3 +3506,22 @@ fn wastegate_chatter_appears_only_while_the_gate_is_actually_moving() {
 fn zzz_print_snapshot_size() {
     eprintln!("size = {}", std::mem::size_of::<EngineSnapshot>());
 }
+
+/// Trumpets stand over their own cylinders: a bank's are a bore spacing apart
+/// along the crank, and no two of an engine's are at one point.
+#[test]
+fn every_open_trumpet_has_its_own_place() {
+    let preset = crate::bench::EnginePreset::flat_plane_v8();
+    let block = preset.block(crate::environment::Environment::default());
+    let config = preset.synth_config(&block, 48_000.0);
+    let places = trumpet_positions(&config);
+    assert_eq!(places.len(), 8);
+    for (i, a) in places.iter().enumerate() {
+        for b in &places[..i] {
+            let gap = (a[0] - b[0]).hypot(a[1] - b[1]);
+            assert!(gap > 0.9 * preset.bore_spacing, "{a:?} and {b:?}");
+        }
+    }
+    let synth = EngineSynth::new(config);
+    assert_eq!(synth.propagation.other_intake_paths.len(), 7);
+}

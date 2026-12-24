@@ -3427,6 +3427,8 @@ pub struct EngineSynth {
     launch_primed: bool,
     intake_network: IntakeNetwork,
     intake_excitations: Vec<f32>,
+    /// What each intake mouth radiates this sample.
+    intake_mouths: Vec<f32>,
     /// What the block's structural path is multiplied by on the way into the
     /// mix.
     block_gain: f32,
@@ -3543,6 +3545,32 @@ pub struct EngineSynth {
     fade_in: Smoothed,
 }
 
+/// Where each cylinder's open trumpet is [m], about the intake position.
+///
+/// Along the crank they are one bore spacing apart, in the order of the
+/// cylinders on their bank. Across it no engine here says, so neighbouring
+/// banks are taken a bore spacing apart too.
+fn trumpet_positions(config: &SynthConfig) -> Vec<[f64; 3]> {
+    let spacing = config.structure.bore_spacing;
+    let [x, y, z] = config.aperture_positions.intake;
+    let centred = |k: usize, n: usize| (k as f64 - (n as f64 - 1.0) / 2.0) * spacing;
+    let banks = config.bank_count.max(1);
+    config
+        .cylinders
+        .iter()
+        .enumerate()
+        .map(|(i, tap)| {
+            let along = config.cylinders[..i].iter().filter(|c| c.bank == tap.bank);
+            let of = config.cylinders.iter().filter(|c| c.bank == tap.bank);
+            [
+                x + centred(tap.bank.min(banks - 1), banks),
+                y - centred(along.count(), of.count()),
+                z,
+            ]
+        })
+        .collect()
+}
+
 impl EngineSynth {
     /// Builds a synth for the given plumbing.
     ///
@@ -3633,6 +3661,23 @@ impl EngineSynth {
             })
             .max(1e-4) as f32;
 
+        let intake_network = IntakeNetwork::new(&config.intake, config.cylinders.len(), fs);
+        // Open trumpets are as many sources, each where its cylinder is.
+        let mut intake_mouths: Vec<Aperture> = Vec::new();
+        if intake_network.mouths().len() > 1 {
+            for (i, at) in trumpet_positions(&config).into_iter().enumerate() {
+                let runners = &config.intake.runners;
+                let area = runners
+                    .get(i % runners.len().max(1))
+                    .map_or(0.0, |r| r.area);
+                intake_mouths.push(Aperture::new(
+                    [at[0] as f32, at[1] as f32, at[2] as f32],
+                    area.max(1e-4) as f32,
+                    [0.0, 1.0, 0.0],
+                ));
+            }
+        }
+
         // The block is a structural body radiating omnidirectionally as a monopole
         // (ka <= 1 across the audible range), so its effective aperture area has
         // corner frequency well above Nyquist.
@@ -3675,12 +3720,19 @@ impl EngineSynth {
             [0.0, 0.0, 1.0],
         );
 
+        let intake_aperture = match intake_mouths.first() {
+            Some(&first) => first,
+            None => intake_aperture,
+        };
+        let other_mouths = intake_mouths.split_off(intake_mouths.len().min(1));
+
         let listener = config
             .listening
             .listener(&config.aperture_positions)
             .unwrap_or_else(|error| panic!("{error}"));
         let propagation =
             PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
+                .with_intake_mouths(other_mouths)
                 .with_environment(config.listening.environment);
 
         let mut synth = Self {
@@ -3700,7 +3752,8 @@ impl EngineSynth {
             launch_primed: false,
             block_gain: 1.0,
             intake_gain: None,
-            intake_network: IntakeNetwork::new(&config.intake, config.cylinders.len(), fs),
+            intake_mouths: vec![0.0; intake_network.mouths().len()],
+            intake_network,
             intake_excitations: vec![0.0; n_cyl],
             exhaust_valve_areas: vec![0.0; n_cyl],
             intake_valve_areas: vec![0.0; n_cyl],
@@ -4497,8 +4550,7 @@ impl EngineSynth {
             Some(voicing) => self.wastegate.process(&mut self.noise) * voicing.level,
             None => 0.0,
         };
-        let intake_rad =
-            self.intake_network.step(&self.intake_excitations) / REFERENCE_INTAKE_PRESSURE;
+        self.intake_network.step(&self.intake_excitations);
         // Combustion, reciprocating inertia, the mechanical rig and knock all
         // arrive at the block as one force, because the block cannot tell them
         // apart: a lifter landing on a valve, a flame front arriving at the
@@ -4518,11 +4570,18 @@ impl EngineSynth {
             + blow_off
             + wastegate
             + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
-        let intake_rad = intake_rad * self.intake_gain.unwrap_or(self.config.intake_level as f32);
+        let intake_gain = self.intake_gain.unwrap_or(self.config.intake_level as f32);
+        for (out, &mouth) in self
+            .intake_mouths
+            .iter_mut()
+            .zip(self.intake_network.mouths())
+        {
+            *out = mouth / REFERENCE_INTAKE_PRESSURE * intake_gain;
+        }
 
-        let (left, right) = self
-            .propagation
-            .step(&self.tailpipe_pressures, intake_rad, block_rad);
+        let (left, right) =
+            self.propagation
+                .step_mouths(&self.tailpipe_pressures, &self.intake_mouths, block_rad);
 
         let gain = self.config.master_gain as f32 * self.fade_in.next_value();
         let mut out = [left, right];
