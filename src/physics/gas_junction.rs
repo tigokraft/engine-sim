@@ -774,7 +774,9 @@ fn solve_node(gas: &Gas, legs: &mut [Leg], last: &mut f64, slope: &mut f64) {
         net
     };
 
-    let tolerance = 1e-12 * scale;
+    // As a fraction of what the legs could pass at the speed of sound. The
+    // rescaling below conserves whatever is left of the root.
+    let tolerance = 1e-10 * scale;
     match secant(*last, slope, tolerance, |p| balance(legs, p)) {
         Some(pressure) => *last = pressure,
         None => {
