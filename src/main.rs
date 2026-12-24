@@ -526,6 +526,7 @@ fn publish(
     shared.redline = driveline.redline;
 
     shared.rpm = driveline.rpm;
+    shared.stalled = driveline.is_stalled();
     shared.throttle = driveline.throttle;
     shared.throttle_target = driveline.throttle_target;
     shared.manual_cut = driveline.manual_cut;

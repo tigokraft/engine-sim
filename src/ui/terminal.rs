@@ -637,6 +637,12 @@ impl Dashboard {
             Span::styled(t.preset_note.clone(), Style::default().fg(INK).italic()),
         ];
 
+        // Next to the name rather than with the other badges, which a narrow
+        // terminal cuts off: this one says what to do about it.
+        if t.stalled {
+            spans.insert(2, badge(" STALLED: E TO START ", Color::Black, HOT));
+        }
+
         // Only the states that are unusual get a badge. A dashboard where
         // everything is lit all the time is a dashboard nobody reads.
         if self.knock_hold > 0.0 {

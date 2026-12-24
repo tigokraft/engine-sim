@@ -508,3 +508,13 @@ fn switching_views_and_rendering_all_layouts() {
     let quad_screen = screen(&d, 180, 60);
     assert!(!quad_screen.is_empty());
 }
+
+#[test]
+fn a_stalled_engine_says_which_key_starts_it() {
+    let mut dashboard = Dashboard::new();
+    let notice = "STALLED: E TO START";
+    assert!(!screen(&dashboard, MIN_WIDTH, MIN_HEIGHT).contains(notice));
+
+    dashboard.telemetry.stalled = true;
+    assert!(screen(&dashboard, MIN_WIDTH, MIN_HEIGHT).contains(notice));
+}

@@ -285,6 +285,8 @@ pub struct Telemetry {
 
     /// Crankshaft speed [rev/min].
     pub rpm: f64,
+    /// Stopped with the starter out, so the start key is what it needs.
+    pub stalled: bool,
     /// Throttle actually applied [-].
     pub throttle: f64,
     /// Where the pedal is being asked to go [-].
@@ -442,6 +444,7 @@ impl Default for Telemetry {
             banks: 0,
             redline: 7_000.0,
             rpm: 0.0,
+            stalled: false,
             throttle: 0.0,
             throttle_target: 0.0,
             manual_cut: false,

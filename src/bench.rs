@@ -2138,6 +2138,11 @@ impl Driveline {
         self.idle_hunt.reset();
     }
 
+    /// Whether the engine has stopped with nothing turning it.
+    pub fn is_stalled(&self) -> bool {
+        !self.starter.engaged && self.rpm < 1.0
+    }
+
     /// Speed the seed cycle in [`EngineBlock::prime_ring`] is solved at [rev/min].
     ///
     /// Roughly where a starter settles, so the charge the ring is seeded with
