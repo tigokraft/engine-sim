@@ -740,11 +740,14 @@ impl GasDuct {
     pub(super) fn commit(&mut self, h: f64) {
         self.end_state = self.trial_end_state;
         for end in [End::Left, End::Right] {
-            let face = self.end_state[end as usize];
+            // The gas in the last cell, not on the face: the face's jumps from
+            // the duct's to the reservoir's with the sign of the velocity, so
+            // a pipe at rest would settle its load by rounding noise.
+            let cell = self.cell(self.end_cell(end));
+            let u = end.outward() * self.end_state[end as usize].velocity;
             let open = matches!(self.boundary[end as usize], Boundary::Open { .. });
             if let (true, Some(radiator)) = (open, &mut self.radiation[end as usize]) {
-                let c = self.gas.sound_speed(&face);
-                radiator.advance(h, end.outward() * face.velocity, face.density, c);
+                radiator.advance(h, u, cell.density, self.gas.sound_speed(&cell));
             }
         }
         let Wall {
