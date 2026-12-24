@@ -56,11 +56,15 @@ struct Rig {
     synth: EngineSynth,
     feed: GasFeed,
     output: Vec<f32>,
+    cutout: bool,
 }
 
 impl Rig {
     fn new(preset: &EnginePreset) -> Self {
-        let mut block = preset.block(Environment::default());
+        Self::on(preset.block(Environment::default()), preset)
+    }
+
+    fn on(mut block: EngineBlock, preset: &EnginePreset) -> Self {
         for _ in 0..600 {
             block.update(1.0 / 240.0, 3_000.0);
         }
@@ -81,6 +85,7 @@ impl Rig {
             synth,
             feed,
             output: vec![0.0; 2 * FRAMES],
+            cutout: false,
         }
     }
 
@@ -94,7 +99,7 @@ impl Rig {
             .source
             .sample(&self.block, 3_000.0, dt, EngineControls::wide_open());
         self.synth.set_snapshot(&snapshot);
-        self.feed.update(&self.block, 3_000.0, 0.0, false);
+        self.feed.update(&self.block, 3_000.0, 0.0, self.cutout);
         let waiting = Instant::now();
         while stats.enabled() && (stats.ahead() as usize) < stats.target() {
             assert!(!stats.failed(), "the solver failed");
@@ -148,4 +153,20 @@ fn every_catalogue_engine_starts_solves_and_stops() {
         // Dropping the rig joins the solver, as a change of preset does.
         drop(rig);
     }
+}
+
+#[test]
+fn opening_and_shutting_the_cutout_keeps_the_gas_playing() {
+    let preset = EnginePreset::cross_plane_v8();
+    let mut block = preset.block(Environment::default());
+    block.exhaust.cutout_fitted = true;
+    let mut rig = Rig::on(block, &preset);
+    for open in [false, true, false] {
+        rig.cutout = open;
+        for _ in 0..40 {
+            rig.callback();
+        }
+        assert!(rig.feed.stats().playing(), "cutout open: {open}");
+    }
+    assert_eq!(rig.feed.stats().underruns(), 0);
 }
