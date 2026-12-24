@@ -3,6 +3,7 @@ use super::GasIntake;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
 use crate::physics::engine_block::{EngineBlock, FiringOrder};
+use crate::physics::gas_duct::mouth_load::MouthLoad;
 use crate::physics::gas_duct::{End, Ideal, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::gas_valve::ValveCylinder;
@@ -557,7 +558,6 @@ fn a_filter_box_and_tube_keep_their_volume() {
             false,
         );
         let inlet = geometry.snorkel.unwrap();
-        let mouth_end = 0.6133 * 0.5 * inlet.diameter() * inlet.area;
         let sections = [
             geometry.airbox,
             geometry.filter_box,
@@ -568,8 +568,7 @@ fn a_filter_box_and_tube_keep_their_volume() {
             .into_iter()
             .flatten()
             .map(|s| s.area * s.length)
-            .sum::<f64>()
-            + mouth_end;
+            .sum();
         // A runner is two ducts, one each side of its plate.
         let found = tract_volume(&ducts, 8);
         assert!(
@@ -639,7 +638,7 @@ fn predicted(geometry: &IntakeSystem, grid: Grid, hz: f64) -> f64 {
     let slice = 2.0 * (runner.area / std::f64::consts::PI).sqrt();
     let end = 0.5 * (airbox.length - slice);
     let inlet = geometry.snorkel.unwrap();
-    let open = inlet.length + 0.6133 * 0.5 * inlet.diameter();
+    let open = inlet.length;
     let stub = STUB_CELLS as f64 * grid.cell_length;
     // The box beyond the chamber is closed: admittance `tanh(s l / c) / Z`.
     let closed = {
@@ -669,8 +668,12 @@ fn predicted(geometry: &IntakeSystem, grid: Grid, hz: f64) -> f64 {
         ]),
     }
     let whole = chain.into_iter().reduce(cascade).unwrap();
-    // No pressure at the open end.
-    1.0 / whole[1][1][0].hypot(whole[1][1][1])
+    // The open end looks into its radiation load, `p = z q`.
+    let ka = std::f64::consts::TAU * hz * 0.5 * inlet.diameter() / c;
+    let (re, im) = MouthLoad::of(geometry.trumpet_flanged).impedance(ka);
+    let z = [re, im].map(|v| v * rho * c / inlet.area);
+    let [cz, d] = [times(whole[1][0], z), whole[1][1]];
+    1.0 / (cz[0] + d[0]).hypot(cz[1] + d[1])
 }
 
 /// The same from the network: a short pulse through the valve, and the ratio of
