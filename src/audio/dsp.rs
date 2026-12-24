@@ -92,7 +92,7 @@ use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
-use crate::audio::gas_force::{read_spline, spline, Crossover, LowBand};
+use crate::audio::gas_force::{crossover_hz, read_spline, spline, Crossover, LowBand};
 use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::impacts::{
     drive_points, Casting, CastingRadiator, ValveImpacts, ValveSize, BORE_CENTRE,
@@ -3669,6 +3669,7 @@ impl EngineSynth {
 
         let banks: Vec<usize> = config.cylinders.iter().map(|t| t.bank).collect();
         let casting = Casting::of(&config.structure, config.bank_count);
+        let crossover = crossover_hz(&casting);
 
         let mut synth = Self {
             network,
@@ -3764,8 +3765,8 @@ impl EngineSynth {
             burn_change: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             gas_pressure: vec![0.0; config.cylinders.len()],
             force_gate: vec![0.0; config.cylinders.len()],
-            head_pass: vec![Crossover::above(fs); config.cylinders.len()],
-            low_band: LowBand::new(fs, &banks),
+            head_pass: vec![Crossover::above(fs, crossover); config.cylinders.len()],
+            low_band: LowBand::new(fs, crossover, &banks),
             fade_in: Smoothed::new(0.0, fs, 0.015),
             config,
         };

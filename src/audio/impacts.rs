@@ -40,7 +40,7 @@
 //! listener is not solved; it is a seeded sign.
 
 use crate::audio::filters::{Biquad, BiquadCoeffs, Noise};
-use crate::audio::gas_force::cylinder_share;
+use crate::audio::gas_force::{crossover_hz, cylinder_share};
 use crate::audio::structure::StructuralSpec;
 use std::f64::consts::{PI, TAU};
 
@@ -598,11 +598,19 @@ fn draw_bank(sample_rate: f32, casting: &Casting, bank: usize, modes: &mut Vec<C
         .iter()
         .map(|&f| BiquadCoeffs::bandpass(sample_rate, f as f32, q as f32))
         .collect();
-    let gains_for = |target: &dyn Fn(f64) -> f64| {
-        band_gains(sample_rate, spacing, &frequencies, &coefficients, target)
+    let gains_for = |from: f64, target: &dyn Fn(f64) -> f64| {
+        band_gains(
+            sample_rate,
+            spacing,
+            &frequencies,
+            &coefficients,
+            from,
+            target,
+        )
     };
-    let gains = gains_for(&|f| casting.pressure_per_force_squared(f));
-    let gas_gains = gains_for(&cylinder_share);
+    let gains = gains_for(low, &|f| casting.pressure_per_force_squared(f));
+    // The gas comes in only above its crossover.
+    let gas_gains = gains_for(crossover_hz(casting), &cylinder_share);
 
     let drawn = frequencies.into_iter().zip(coefficients);
     for ((hz, c), (gain, gas_gain)) in drawn.zip(gains.into_iter().zip(gas_gains)) {
@@ -625,15 +633,16 @@ fn draw_bank(sample_rate: f32, casting: &Casting, bank: usize, modes: &mut Vec<C
     }
 }
 
-/// The gain of each mode that makes the band about it carry `target`, the mean
-/// square pressure at one metre per mean square drive, for a drive anywhere on
-/// the plate. Mode shapes are orthogonal over it, so there the modes' powers
+/// The gain of each mode that makes the band about it carry `target` from
+/// `from` [Hz] up, the mean square pressure at one metre per mean square drive,
+/// for a drive anywhere on the plate. Mode shapes are orthogonal over it, so there the modes' powers
 /// add.
 fn band_gains(
     sample_rate: f32,
     spacing: f64,
     frequencies: &[f64],
     coefficients: &[BiquadCoeffs],
+    from: f64,
     target: &dyn Fn(f64) -> f64,
 ) -> Vec<f64> {
     let (low, high) = CASTING_BAND_HZ;
@@ -663,18 +672,21 @@ fn band_gains(
         spacing,
         frequencies,
         coefficients,
+        from,
         target,
         &mut gains,
     );
     gains
 }
 
-/// Trims the gains until the band about every mode carries `target`.
+/// Trims the gains of the modes from `from` [Hz] up until the band about each
+/// carries `target`, as much of it as lies above `from`.
 fn level_bands(
     sample_rate: f32,
     spacing: f64,
     frequencies: &[f64],
     coefficients: &[BiquadCoeffs],
+    from: f64,
     target: &dyn Fn(f64) -> f64,
     gains: &mut [f64],
 ) {
@@ -708,9 +720,14 @@ fn level_bands(
             })
             .collect();
         for (i, &centre) in frequencies.iter().enumerate() {
+            // A mode under `from` keeps its own share: it has nothing to make
+            // up for above it.
+            if centre < from {
+                continue;
+            }
             let (mut want, mut have) = (0.0, 0.0);
             for (k, &f) in grid.iter().enumerate() {
-                if (f - centre).abs() <= (0.25 * centre).max(spacing) {
+                if f >= from && (f - centre).abs() <= (0.25 * centre).max(spacing) {
                     want += target(f) * f;
                     have += got[k];
                 }

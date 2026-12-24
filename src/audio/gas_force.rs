@@ -10,7 +10,10 @@
 //!
 //! # Two bands, one crossover
 //!
-//! Above [`CROSSOVER_HZ`] the pressure goes into the modes of the casting (see
+//! The crossover is twice the mode spacing of one head, [`crossover_hz`]: below
+//! it the head has too few modes to stand for a spectrum.
+//!
+//! Above it the pressure goes into the modes of the casting (see
 //! [`crate::audio::impacts`]), each cylinder's where its bore is on the head.
 //! The band about every mode carries the curve, by a gain of its own beside the
 //! one a valve seating uses, through the same filter.
@@ -22,12 +25,23 @@
 //! neither is counted twice.
 
 use crate::audio::filters::{Biquad, BiquadCoeffs};
+use crate::audio::impacts::{Casting, CASTING_BAND_HZ};
 use crate::audio::structure::BEAM_EIGENVALUES;
 use crate::physics::engine_block::CYCLE_TABLE;
 use std::f64::consts::TAU;
 
-/// Frequency where the block's bending hands over to the casting's modes [Hz].
-pub const CROSSOVER_HZ: f64 = crate::audio::impacts::CASTING_BAND_HZ.0;
+/// Lowest and highest crossover [Hz]: no lower than where the casting's modes
+/// are resolved from, and no higher than [`LowBand`] follows the curve.
+pub const CROSSOVER_LIMITS_HZ: (f64, f64) = (CASTING_BAND_HZ.0, 2_000.0);
+
+/// Frequency where the block's bending hands the gas over to the modes of
+/// `casting` [Hz]: twice the mode spacing of one head, within
+/// [`CROSSOVER_LIMITS_HZ`].
+pub fn crossover_hz(casting: &Casting) -> f64 {
+    // The casting's spacing is that of all its heads together.
+    let one_head = casting.mode_spacing() * casting.banks.max(1) as f64;
+    (2.0 * one_head).clamp(CROSSOVER_LIMITS_HZ.0, CROSSOVER_LIMITS_HZ.1)
+}
 
 /// The structure attenuation: sound pressure at one metre over cylinder
 /// pressure, both in pascals, as `(Hz, dB)`, not A-weighted.
@@ -125,15 +139,15 @@ pub fn read_spline(coefficients: &[f32; CYCLE_TABLE], phase: f32) -> f32 {
 pub struct Crossover([Biquad; 2]);
 
 impl Crossover {
-    /// The half above the crossover.
-    pub fn above(sample_rate: f32) -> Self {
-        let c = BiquadCoeffs::highpass(sample_rate, CROSSOVER_HZ as f32, (0.5f32).sqrt());
+    /// The half above a crossover at `hz`.
+    pub fn above(sample_rate: f32, hz: f64) -> Self {
+        let c = BiquadCoeffs::highpass(sample_rate, hz as f32, (0.5f32).sqrt());
         Self([Biquad::new(c); 2])
     }
 
     /// The half below it.
-    pub fn below(sample_rate: f32) -> Self {
-        let c = BiquadCoeffs::lowpass(sample_rate, CROSSOVER_HZ as f32, (0.5f32).sqrt());
+    pub fn below(sample_rate: f32, hz: f64) -> Self {
+        let c = BiquadCoeffs::lowpass(sample_rate, hz as f32, (0.5f32).sqrt());
         Self([Biquad::new(c); 2])
     }
 
@@ -328,14 +342,15 @@ pub struct LowBand {
 }
 
 impl LowBand {
-    /// The low band at `sample_rate`, under cylinders that sit on `banks`.
-    pub fn new(sample_rate: f32, banks: &[usize]) -> Self {
+    /// The low band at `sample_rate`, handing over at `crossover_hz`, under
+    /// cylinders that sit on `banks`.
+    pub fn new(sample_rate: f32, crossover_hz: f64, banks: &[usize]) -> Self {
         Self {
             weights: bending_weights(banks),
             phases: QuadraturePair::new(),
             shape: LOW_BAND_SECTIONS.map(|(hz, q)| HighPass::new(sample_rate, hz, q)),
             gain: 10f64.powf(LOW_BAND_GAIN_DB / 20.0),
-            crossover: Crossover::below(sample_rate),
+            crossover: Crossover::below(sample_rate, crossover_hz),
         }
     }
 
@@ -370,7 +385,10 @@ impl LowBand {
 mod tests {
     use super::*;
     use crate::analysis::orders::fft;
-    use crate::audio::impacts::{drive_points, Casting, CastingRadiator, BORE_CENTRE};
+    use crate::audio::filters::Noise;
+    use crate::audio::impacts::{
+        contact_time, drive_points, CastingRadiator, DrivePoint, BORE_CENTRE,
+    };
     use crate::audio::structure::StructuralSpec;
     use std::f64::consts::PI;
 
@@ -410,13 +428,13 @@ mod tests {
     }
 
     #[test]
-    fn the_low_band_follows_the_curve_to_2_khz() {
+    fn the_low_band_follows_the_curve_up_to_the_highest_crossover() {
         // Its shape alone: the crossover is made up by the casting, and the
         // channels' phases do not change a level.
         for fs in [44_100.0f32, FS, 96_000.0] {
             for i in 0..=40 {
-                let hz = 100.0 * 20f64.powf(f64::from(i) / 40.0);
-                let mut band = LowBand::new(fs, &[0]);
+                let hz = 100.0 * (CROSSOVER_LIMITS_HZ.1 / 100.0).powf(f64::from(i) / 40.0);
+                let mut band = LowBand::new(fs, CROSSOVER_LIMITS_HZ.1, &[0]);
                 let (mut re, mut im) = (0.0, 0.0);
                 for n in 0..fs as usize {
                     let impulse = if n == 0 { 1.0 } else { 0.0 };
@@ -536,7 +554,7 @@ mod tests {
         // The S65's firing order, 1-5-4-8-7-2-6-3, as each cylinder's slot.
         let slots = [0, 5, 7, 2, 1, 6, 4, 3];
         let banks = [0, 0, 0, 0, 1, 1, 1, 1];
-        let band = || LowBand::new(FS, &banks);
+        let band = || LowBand::new(FS, crossover_hz(&s65()), &banks);
         let firing: Vec<Option<usize>> = slots.iter().map(|&s| Some(s)).collect();
         let together = low_orders(&mut band(), &firing);
         let alone: f64 = (0..8)
@@ -547,7 +565,7 @@ mod tests {
             })
             .sum();
         // All of them in one place is a plain sum, which cancels.
-        let mut plain = LowBand::new(FS, &[0]);
+        let mut plain = LowBand::new(FS, crossover_hz(&s65()), &[0]);
         let mut summed = plain.clone();
         summed.weights = vec![[1.0, 0.0, 0.0]; 8];
         let cancelled = low_orders(&mut summed, &firing);
@@ -580,6 +598,102 @@ mod tests {
         (0..size / 2)
             .map(|k| 2.0 * (re[k] * re[k] + im[k] * im[k]) / (size * size) as f64)
             .collect()
+    }
+
+    /// Octave levels of both bands under a random train of equal pressure
+    /// impulses, each in a chamber of its own at one of `points`, against the
+    /// cylinders' shares of the curve summed [dB]. A point is a cylinder to the
+    /// low band.
+    fn octave_errors(points: &[DrivePoint]) -> Vec<f64> {
+        const SIZE: usize = 1 << 19;
+        // Area under one impulse [Pa s], and how many a second.
+        let (area, rate) = (100.0, 500.0);
+        let tau = contact_time(0.075);
+        let length = tau * f64::from(FS);
+        let mut noise = Noise::new(5);
+        // One pressure a sample and where it is; two that overlap share a
+        // place.
+        let mut pressure = vec![0.0f32; SIZE];
+        let mut place = vec![0usize; SIZE];
+        for _ in 0..(rate * SIZE as f64 / f64::from(FS)) as usize {
+            let start = f64::from(noise.next_unit()) * SIZE as f64;
+            let at = noise.next_u32() as usize % points.len();
+            let mut n = start.ceil();
+            while n - start < length {
+                let shape = (PI * (n - start) / length).sin();
+                pressure[n as usize % SIZE] += (area * PI / (2.0 * tau) * shape) as f32;
+                place[n as usize % SIZE] = at;
+                n += 1.0;
+            }
+        }
+        let mut radiator = CastingRadiator::new(FS, &s65(), points);
+        let crossover = crossover_hz(&s65());
+        let banks: Vec<usize> = points.iter().map(|p| p.bank).collect();
+        let mut passes = vec![Crossover::above(FS, crossover); points.len()];
+        let mut low = LowBand::new(FS, crossover, &banks);
+        let forces = vec![0.0f32; points.len()];
+        let mut row = vec![0.0f32; points.len()];
+        let mut play = |x: f32, at: usize| {
+            for (i, (value, pass)) in row.iter_mut().zip(&mut passes).enumerate() {
+                *value = pass.process(if i == at { x } else { 0.0 });
+            }
+            let alone = (0..points.len()).map(|i| if i == at { x } else { 0.0 });
+            f64::from(radiator.process(&forces, &row) + low.process(alone))
+        };
+        // Once round to fill the casting, once to measure.
+        for (&x, &at) in pressure.iter().zip(&place) {
+            play(x, at);
+        }
+        let got = spectrum(
+            pressure
+                .iter()
+                .zip(&place)
+                .map(|(&x, &at)| play(x, at))
+                .collect(),
+        );
+        let bin = f64::from(FS) / SIZE as f64;
+        [125.0, 250.0, 500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0]
+            .iter()
+            .map(|centre| {
+                let first = (centre / 2f64.sqrt() / bin).ceil() as usize;
+                let last = (centre * 2f64.sqrt() / bin) as usize;
+                let (mut have, mut want) = (0.0, 0.0);
+                for (k, &power) in got.iter().enumerate().take(last + 1).skip(first) {
+                    let f = k as f64 * bin;
+                    let x = 2.0 * f * tau;
+                    let shape = if (1.0 - x * x).abs() < 1e-3 {
+                        PI / 4.0
+                    } else {
+                        (PI * f * tau).cos() / (1.0 - x * x)
+                    };
+                    have += power;
+                    want += 2.0 * rate * (area * shape).powi(2) * cylinder_share(f) * bin;
+                }
+                10.0 * (have / want).log10()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pressure_train_radiates_the_curve_in_every_octave() {
+        // Places spread evenly over both heads, over which the mode shapes are
+        // orthogonal up to eight half waves.
+        let points: Vec<DrivePoint> = (0..128)
+            .map(|i| DrivePoint {
+                bank: i / 64,
+                u: ((i % 64 / 8) as f64 + 0.5) / 8.0,
+                v: ((i % 8) as f64 + 0.5) / 8.0,
+            })
+            .collect();
+        let errors = octave_errors(&points);
+        let bores: Vec<DrivePoint> = drive_points(&[0, 0, 0, 0, 1, 1, 1, 1])
+            .into_iter()
+            .skip(BORE_CENTRE)
+            .step_by(3)
+            .collect();
+        println!("spread {errors:.2?}");
+        println!("bores {:.2?}", octave_errors(&bores));
+        assert!(errors.iter().all(|e| e.abs() < 2.0), "{errors:?}");
     }
 
     #[test]
@@ -621,7 +735,7 @@ mod tests {
         // which shows in phase and level.
         let low = |cylinder: usize| {
             let banks = [0, 0, 0, 0, 1, 1, 1, 1];
-            let mut band = LowBand::new(FS, &banks);
+            let mut band = LowBand::new(FS, crossover_hz(&s65()), &banks);
             (0..SIZE)
                 .map(|n| {
                     let x = if n == 0 { 1.0e5 } else { 0.0 };
