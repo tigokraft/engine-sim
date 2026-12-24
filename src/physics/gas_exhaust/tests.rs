@@ -193,3 +193,106 @@ fn equal_banks_blown_together_leave_equally() {
         "banks {out:?}"
     );
 }
+
+mod engine {
+    use super::super::*;
+    use crate::bench::EnginePreset;
+    use crate::environment::Environment;
+
+    const RATE: f64 = 48_000.0;
+
+    fn warmed(rpm: f64) -> EngineBlock {
+        let mut preset = EnginePreset::cross_plane_v8();
+        preset.forced_induction.clear();
+        let mut block = preset.block(Environment::default());
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, rpm);
+        }
+        block
+    }
+
+    fn coarse() -> Grid {
+        Grid {
+            cell_length: 0.04,
+            cfl: 0.8,
+        }
+    }
+
+    fn render(block: &EngineBlock, rpm: f64, samples: usize, chunk: usize) -> Vec<f64> {
+        let mut exhaust = GasExhaust::new(block, RATE, coarse(), false);
+        exhaust.set_cycle_hz(rpm / 120.0);
+        exhaust.set_variation(0.05);
+        let mut out = Vec::with_capacity(samples);
+        let mut flow = vec![0.0; exhaust.mouths()];
+        while out.len() < samples {
+            for _ in 0..chunk.min(samples - out.len()) {
+                exhaust.next_sample(&mut flow).unwrap();
+                out.push(flow.iter().sum());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn output_does_not_depend_on_the_block_size() {
+        let block = warmed(3_000.0);
+        let one = render(&block, 3_000.0, 3_000, 1);
+        let many = render(&block, 3_000.0, 3_000, 512);
+        assert!(one.iter().any(|x| x.abs() > 1e-4));
+        assert_eq!(one, many);
+    }
+
+    /// The valve area is the curtain or seat area of the cam at that angle, and
+    /// the volume is the slider-crank's.
+    #[test]
+    fn the_valve_and_volume_functions_are_the_analytic_ones() {
+        let block = warmed(2_000.0);
+        let valve = block.model.valves.exhaust;
+        let mid = valve.open_angle + 0.5 * valve.duration;
+        let seat = std::f64::consts::PI * valve.diameter * valve.diameter / 4.0;
+        let curtain = std::f64::consts::PI * valve.diameter * valve.max_lift;
+        let area = valve.discharge_coefficient * curtain.min(seat);
+        assert!((valve.effective_area(mid) - area).abs() < 1e-12);
+        let quarter = valve.open_angle + 0.25 * valve.duration;
+        assert!((valve.lift(quarter) - 0.5 * valve.max_lift).abs() < 1e-12);
+        let g = block.model.geometry;
+        assert!((g.safe_volume(0.0) - g.clearance_volume()).abs() < 1e-12);
+        let bottom = std::f64::consts::PI;
+        assert!((g.safe_volume(bottom) - g.max_volume()).abs() < 1e-12);
+    }
+
+    /// Against the solver's own exhaust port flow, integrated over its ring.
+    #[test]
+    fn blowdown_mass_per_cycle_agrees_with_the_cylinder_solver() {
+        for rpm in [800.0, 3_000.0] {
+            let block = warmed(rpm);
+            let cell_seconds =
+                CYCLE_ANGLE / PHASE_CELLS as f64 / (rpm / 60.0 * std::f64::consts::TAU);
+            let solver: f64 = block
+                .ring
+                .cells()
+                .iter()
+                .map(|s| -s.exhaust_flow * cell_seconds)
+                .sum();
+            let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+            exhaust.set_cycle_hz(rpm / 120.0);
+            let mut flow = vec![0.0; exhaust.mouths()];
+            let samples = (RATE * 8.0 * 120.0 / rpm) as usize;
+            for _ in 0..samples {
+                exhaust.next_sample(&mut flow).unwrap();
+            }
+            let n = block.firing.len();
+            let network: f64 = (0..n)
+                .map(|i| exhaust.cycle_record(i).unwrap().expelled)
+                .sum::<f64>()
+                / n as f64;
+            println!("{rpm} rpm: network {network:.4e} kg, solver {solver:.4e} kg");
+            assert!(
+                (network - solver).abs() < TOLERANCE * solver,
+                "{rpm} rpm: network {network:e} kg, solver {solver:e} kg"
+            );
+        }
+    }
+
+    const TOLERANCE: f64 = 0.05;
+}
