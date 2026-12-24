@@ -773,3 +773,15 @@ fn s65_one_chamber() -> IntakeSystem {
 fn an_airbox_transmits_as_plane_waves_say() {
     as_plane_waves(&s65_one_chamber());
 }
+
+#[test]
+fn a_second_chamber_cuts_what_reaches_the_mouth_as_plane_waves_say() {
+    let power = |h: Vec<f64>| h.iter().map(|h| h * h).sum::<f64>();
+    let one = power(as_plane_waves(&s65_one_chamber()));
+    let two = power(as_plane_waves(&s65().intake));
+    println!(
+        "two chambers {:+.1} dB against one",
+        10.0 * (two / one).log10()
+    );
+    assert!(two < one, "{two} against {one}");
+}
