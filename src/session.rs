@@ -666,3 +666,47 @@ fn request_realtime_priority() -> bool {
 fn request_realtime_priority() -> bool {
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the telemetry until `done` accepts it, or panics after `limit`.
+    fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
+        let limit = Instant::now() + Duration::from_secs(20);
+        let mut telemetry = Telemetry::default();
+        loop {
+            session.read_telemetry(&mut telemetry);
+            if done(&telemetry) {
+                return telemetry;
+            }
+            assert!(Instant::now() < limit, "the telemetry never changed");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Runs with or without a sound device: the audio either opens or is
+    /// reported as failed, and the engine runs either way.
+    #[test]
+    fn a_session_takes_a_command_and_quits() {
+        let session = Session::start().expect("the thread starts");
+        let audio = session.events().recv_timeout(Duration::from_secs(60));
+        assert!(matches!(
+            audio,
+            Ok(SimEvent::AudioReady { .. } | SimEvent::AudioFailed(_))
+        ));
+
+        let before = wait_for(&session, |t| !t.preset_name.is_empty()).throttle_target;
+        let _ = session.commands().send(Command::Throttle(0.5));
+        wait_for(&session, |t| t.throttle_target > before);
+
+        // Stopped from another thread, so a hang fails instead of stalling.
+        let (done, stopped) = mpsc::channel();
+        thread::spawn(move || done.send(session.stop()));
+        let summary = stopped
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the session stops")
+            .expect("the thread ends cleanly");
+        assert!(summary.starts_with("engine stopped"), "{summary}");
+    }
+}
