@@ -263,14 +263,12 @@ impl GasIntake {
         duct.cell_area(duct.cells() - 1)
     }
 
-    /// The gas on a mouth's face.
+    /// The gas at a mouth's lip, as its load has it.
     pub fn mouth_gas(&self, mouth: usize) -> MouthGas {
-        let duct = self.ducts.network.duct(self.ducts.mouths[mouth]);
-        let w = duct.end_state(End::Right);
-        MouthGas {
-            density: w.density,
-            sound_speed: self.gas.sound_speed(&w),
-        }
+        self.ducts
+            .network
+            .duct(self.ducts.mouths[mouth])
+            .lip_gas(End::Right)
     }
 
     /// Pressure in the plenum or airbox chamber, if the runners meet in one

@@ -1,12 +1,13 @@
 //! The gas solver's exhaust as a source in the mix.
 //!
 //! [`GasExhaust`] gives the volume flow through each mouth. Outside, a mouth small
-//! against the wavelength is a monopole, `p = rho_0 Q' / (4 pi r)` with `Q`
-//! the volume of gas leaving and `rho_0` the outside air's density, and it stops
-//! gaining 6 dB an octave where `ka` passes one: exactly what [`Mouth`] makes
-//! of the wave a linear open end would have had arriving at it,
-//! `p+ = c rho_0 Q / (2 A)`. What comes out here is that pressure at one metre
-//! [Pa], divided by [`PASCALS_PER_UNIT`] for the mix.
+//! against the wavelength is a monopole of it, and it stops gaining 6 dB an
+//! octave where `ka` passes one, which is what [`Mouth`] makes of the flow. The
+//! sound carries the power the solver's load took from the pipe, so in cold gas
+//! it is `p = rho_0 Q' / (4 pi r)`, `rho_0` the outside air's density, and hot
+//! gas changes it as [`incident`] and [`Mouth::heat`] say. What comes out here
+//! is that pressure at one metre [Pa], divided by [`PASCALS_PER_UNIT`] for the
+//! mix.
 //!
 //! What a 1D model cannot make is turbulence. The valves' jets, and the flow
 //! separating where it enters a muffler's tubes or a mouth, are injected
@@ -28,7 +29,7 @@ use crate::physics::gas_duct::DuctError;
 use crate::physics::gas_exhaust::build::Grid;
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
-use crate::physics::gas_exhaust::GasExhaust;
+use crate::physics::gas_exhaust::{GasExhaust, MouthGas};
 use crate::physics::gas_intake::GasIntake;
 
 /// Sound pressure that one unit of the mix stands for [Pa].
@@ -73,17 +74,19 @@ pub(crate) fn radiate(mouth: &mut Mouth, _sample_rate: f32, incident: f32) -> f3
     mouth.radiate_incident(incident)
 }
 
-/// The wave a linear open end would have had arriving at a mouth [Pa] that
-/// passes `volume` [m^3/s] into air of `ambient_density`.
+/// What drives a solved mouth that passes `volume` [m^3/s] of the gas `lip`
+/// into air of `rho c` `outside`, for [`Mouth::radiate_flow`] [Pa].
 ///
-/// What moves the air outside is volume: the gas leaving pushes aside its own
-/// volume of it, `p = rho_0 (dQ/dt) / (4 pi r)`. Exhaust at 900 K takes a
-/// third the density of the air round it, so each kilogram of it displaces
-/// three times what a kilogram of air would. And where hot gas follows cold out
-/// of the pipe the mass flow steps while the volume flow runs on unbroken, so
-/// radiating the mass would put a click at every such boundary.
-fn incident(volume: f32, ambient_density: f32, c: f32, area: f32) -> f32 {
-    c * ambient_density * volume / (2.0 * area)
+/// The sound carries away what the load takes from the pipe, `rho c` of the
+/// lip's gas times the load's resistance on the flow, and spreads in the air
+/// outside, hence the two impedances' geometric mean. In cold gas that is the
+/// monopole of the volume passed, `p = rho_0 (dQ/dt) / (4 pi r)`. It is volume
+/// that matters, not mass: where hot gas follows cold out of the pipe the mass
+/// flow steps while the volume flow runs on unbroken, so radiating the mass
+/// would put a click at every such boundary.
+fn incident(volume: f32, outside: f32, lip: &MouthGas, area: f32) -> f32 {
+    let inside = (lip.density * lip.sound_speed) as f32;
+    (outside * inside).sqrt() * volume / (2.0 * area)
 }
 
 /// The gas exhaust and its mouths.
@@ -177,7 +180,9 @@ impl GasPath {
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for (bank, mouth) in self.mouths.iter_mut().enumerate() {
-            mouth.tune(self.exhaust.mouth_gas(bank).sound_speed as f32);
+            let gas = self.exhaust.mouth_gas(bank);
+            mouth.tune(gas.sound_speed as f32);
+            mouth.heat(gas.excess);
         }
     }
 
@@ -206,7 +211,8 @@ impl GasPath {
             let c = gas.sound_speed as f32;
             let flow = self.flow[bank] as f32;
             let volume = self.exhaust.volume_flow(bank) as f32;
-            let incident = incident(volume, self.ambient_density, c, area);
+            let outside = self.ambient_density * self.ambient.0 as f32;
+            let incident = incident(volume, outside, &gas, area);
             let pulse = self.mouths[bank].radiate_flow(incident);
             let jet = free_jet(
                 f64::from(flow),
@@ -233,8 +239,8 @@ impl GasPath {
 pub struct IntakePath {
     intake: GasIntake,
     mouths: Vec<Mouth>,
-    /// [kg/m^3].
-    ambient_density: f32,
+    /// `rho c` of the air outside [Pa s/m].
+    outside: f32,
     flow: Vec<f64>,
     failure: Option<DuctError>,
 }
@@ -261,7 +267,9 @@ impl IntakePath {
             flow: vec![0.0; mouths.len()],
             intake,
             mouths,
-            ambient_density: block.environment.air_density() as f32,
+            outside: (block.environment.air_density()
+                * (1.4 * 287.05 * block.environment.temperature).sqrt())
+                as f32,
             failure: None,
         })
     }
@@ -284,7 +292,9 @@ impl IntakePath {
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for (i, mouth) in self.mouths.iter_mut().enumerate() {
-            mouth.tune(self.intake.mouth_gas(i).sound_speed as f32);
+            let gas = self.intake.mouth_gas(i);
+            mouth.tune(gas.sound_speed as f32);
+            mouth.heat(gas.excess);
         }
     }
 
@@ -305,10 +315,10 @@ impl IntakePath {
             return;
         }
         for (i, out) in out.iter_mut().enumerate().take(self.mouths.len()) {
-            let c = self.intake.mouth_gas(i).sound_speed as f32;
+            let gas = self.intake.mouth_gas(i);
             let area = self.intake.mouth_area(i) as f32;
             let volume = self.intake.volume_flow(i) as f32;
-            let incident = incident(volume, self.ambient_density, c, area);
+            let incident = incident(volume, self.outside, &gas, area);
             *out = self.mouths[i].radiate_flow(incident) / PASCALS_PER_UNIT;
         }
     }
@@ -346,27 +356,40 @@ mod tests {
         }
     }
 
-    /// Far below `ka = 1` the mouth is a monopole of the volume it passes,
-    /// `p = rho_0 (dQ/dt) / (4 pi r)`.
+    /// Far below `ka = 1` a cold mouth is a monopole of the volume it passes,
+    /// `p = rho_0 (dQ/dt) / (4 pi r)`. A hot one keeps the power its load
+    /// takes, which is that times `sqrt(rho c_0 / (rho_0 c) m)`.
     #[test]
     fn a_slow_flow_radiates_as_a_monopole() {
-        let (rate, c, radius) = (48_000.0f32, 600.0f32, 0.03f32);
-        let ambient = 1.2f32;
+        let (rate, radius) = (48_000.0f32, 0.03f32);
+        let (ambient, c0) = (1.2f32, 340.0f32);
         let area = PI * radius * radius;
-        let mut mouth = Mouth::new(rate, radius, false, c);
         let (hz, amplitude) = (100.0f32, 0.05f32);
-        let mut peak = 0.0f32;
-        for i in 0..48_000 {
-            let volume = amplitude * (TAU * hz * i as f32 / rate).sin();
-            let p = mouth.radiate_flow(incident(volume, ambient, c, area));
-            if i > 4_800 {
-                peak = peak.max(p.abs());
+        // Cold air, and gas of 900 K into 300 K at the same pressure.
+        for (ratio, excess) in [(1.0f32, 0.0), (3.0, 600.0)] {
+            let c = c0 * ratio.sqrt();
+            let lip = MouthGas {
+                density: f64::from(ambient / ratio),
+                sound_speed: f64::from(c),
+                excess,
+            };
+            let mut mouth = Mouth::new(rate, radius, false, c);
+            mouth.heat(excess);
+            let mut peak = 0.0f32;
+            for i in 0..48_000 {
+                let volume = amplitude * (TAU * hz * i as f32 / rate).sin();
+                let p = mouth.radiate_flow(incident(volume, ambient * c0, &lip, area));
+                if i > 4_800 {
+                    peak = peak.max(p.abs());
+                }
             }
+            let rise = 10f32.powf(0.0008 * excess as f32);
+            let monopole = ambient * TAU * hz * amplitude / (4.0 * PI);
+            let expected = monopole * ratio.powf(-0.75) * rise.sqrt();
+            assert!(
+                (peak / expected - 1.0).abs() < 0.02,
+                "{excess} K: {peak} against {expected}"
+            );
         }
-        let monopole = ambient * TAU * hz * amplitude / (4.0 * PI);
-        assert!(
-            (peak / monopole - 1.0).abs() < 0.02,
-            "{peak} against {monopole}"
-        );
     }
 }
