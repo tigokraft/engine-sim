@@ -31,10 +31,11 @@ pub const STARTER_TORQUE_PER_LITRE: f64 = 40.0;
 
 /// Margin a starter is sized over the compression it must cross [-].
 ///
-/// The other half of the rule. A motor that can only just hold the engine
-/// against its worst compression never gets past it; fifteen per cent over is
-/// what turns "holds" into "turns".
-pub const STARTER_HUMP_MARGIN: f64 = 1.15;
+/// The other half of the rule. The compression it is sized against is the one
+/// logged in a motored cycle, and the first one met from rest is deeper: the
+/// manifold of a stopped engine is full of air, about a fifth more than the
+/// log holds. The rest of the margin is what turns "holds" into "turns".
+pub const STARTER_HUMP_MARGIN: f64 = 1.4;
 
 /// Crank angle a compression stroke is resisted over [rad].
 ///

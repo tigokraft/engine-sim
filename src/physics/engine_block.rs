@@ -2636,45 +2636,6 @@ impl EngineBlock {
             .fold(0.0, f64::max)
     }
 
-    /// The deepest the gas can resist a crank turning from rest [N m].
-    ///
-    /// Every cylinder shut at intake valve close on a full charge of ambient
-    /// air and compressed adiabatically, which is the first thing a starter
-    /// meets: the manifold of a stopped engine is at atmosphere, and no cycle
-    /// logged at speed with the plate shut says anything about that.
-    pub fn compression_resistance(&self) -> f64 {
-        let geometry = &self.model.geometry;
-        let ambient = self.environment.pressure;
-        /// Ratio of specific heats of air at ambient temperature [-].
-        const COLD_AIR_GAMMA: f64 = 1.4;
-        let close = self.model.valves.intake.close_angle();
-        let trapped = geometry.volume(close);
-        // Compression top dead centre is at 360 degrees, and the expansion
-        // that mirrors it gives the work back.
-        let open = 4.0 * PI - close;
-        let step = deg(1.0);
-        (0..PHASE_CELLS)
-            .map(|cell| {
-                let theta = deg(cell as f64);
-                -self
-                    .firing
-                    .cylinders
-                    .iter()
-                    .map(|cyl| {
-                        let angle = wrap_cycle(theta - cyl.firing_offset);
-                        if angle < close || angle > open {
-                            return 0.0;
-                        }
-                        let volume = geometry.volume(angle);
-                        let pressure = ambient * (trapped / volume).powf(COLD_AIR_GAMMA);
-                        let slope = (geometry.volume(angle + step) - volume) / step;
-                        (pressure - self.crankcase_pressure) * slope
-                    })
-                    .sum::<f64>()
-            })
-            .fold(0.0, f64::max)
-    }
-
     /// Mean brake torque over the logged cycle [N m].
     pub fn mean_brake_torque(&self, rpm: f64) -> f64 {
         let n = self.firing.len() as f64;
