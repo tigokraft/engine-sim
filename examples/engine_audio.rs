@@ -30,7 +30,8 @@
 //! Offline only: `--gas` plays the exhaust from the gas solver (`--cell-mm L`
 //! sets its grid, 20 by default), `--preset NAME` takes a catalogue engine
 //! instead of the demo's, and `--rpm R` holds that speed at `--throttle T`
-//! (0.06 by default) instead of running the drive cycle.
+//! (0.06 by default), in the cylinder as well as in the synth, instead of
+//! running the drive cycle.
 
 use std::env;
 use std::path::Path;
@@ -290,6 +291,9 @@ fn main() -> Result<()> {
                     cell_length: cell_mm * 1e-3,
                     ..Grid::default()
                 });
+            }
+            if rpm.is_some() {
+                plan = plan.with_block_throttle();
             }
             let render = plan.render();
             let report = render.continuity();
