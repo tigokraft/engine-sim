@@ -323,6 +323,10 @@ pub struct AperturePath {
     right_ground: DelayLine,
     left_ground_filter: OnePole,
     right_ground_filter: OnePole,
+    left_ground_directivity: OnePole,
+    right_ground_directivity: OnePole,
+    left_ground_air: OnePole,
+    right_ground_air: OnePole,
     pub ground_reflection: bool,
     pub directivity: bool,
     /// Velocity vector of the aperture [m/s] (X right, Y forward, Z up).
@@ -334,7 +338,9 @@ impl AperturePath {
     pub fn new(aperture: Aperture, sample_rate: f32) -> Self {
         let max_samples =
             (MAX_PROPAGATION_DISTANCE / SPEED_OF_SOUND_AIR * sample_rate) as usize + 64;
-        let max_ground_samples = (10.0 / SPEED_OF_SOUND_AIR * sample_rate) as usize + 64;
+        // A bounce off the ground travels further than the direct sound, by up
+        // to twice the lower of the two heights.
+        let max_ground_samples = max_samples + (10.0 / SPEED_OF_SOUND_AIR * sample_rate) as usize;
         Self {
             aperture,
             sample_rate,
@@ -348,6 +354,10 @@ impl AperturePath {
             right_ground: DelayLine::with_max_delay(max_ground_samples),
             left_ground_filter: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
             right_ground_filter: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
+            left_ground_directivity: OnePole::new(sample_rate, 0.45 * sample_rate),
+            right_ground_directivity: OnePole::new(sample_rate, 0.45 * sample_rate),
+            left_ground_air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
+            right_ground_air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
             ground_reflection: true,
             directivity: true,
             velocity: [0.0, 0.0, 0.0],
@@ -405,6 +415,10 @@ impl AperturePath {
         self.right_ground.reset();
         self.left_ground_filter.reset();
         self.right_ground_filter.reset();
+        self.left_ground_directivity.reset();
+        self.right_ground_directivity.reset();
+        self.left_ground_air.reset();
+        self.right_ground_air.reset();
     }
 
     /// Delays one input sample by the physical path length to each ear.
@@ -427,7 +441,11 @@ impl AperturePath {
         (self.left_delay.read(d_left), self.right_delay.read(d_right))
     }
 
-    /// Propagates sample through ground reflection, path delay, directivity, air absorption, and distance attenuation.
+    /// Propagates a sample to each ear: directly, and by way of the ground.
+    ///
+    /// The bounce is sound from the source's image below the road, so it has
+    /// that longer path's delay, spreading, air absorption and direction out of
+    /// the aperture, and on top of them what the road takes.
     #[inline]
     pub fn step_propagated(&mut self, sample: f32, listener: &Listener) -> (f32, f32) {
         let (left_ear, right_ear) = listener.ears();
@@ -436,52 +454,19 @@ impl AperturePath {
         let angle_left = self.aperture.angle_to(left_ear);
         let angle_right = self.aperture.angle_to(right_ear);
 
-        let (ground_left, ground_right) =
-            if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
-                let delta_r_left = ground_path_difference(self.aperture.position, left_ear);
-                let delta_r_right = ground_path_difference(self.aperture.position, right_ear);
-
-                let comp = self.left_ground_filter.phase_delay_samples();
-                let d_ground_left = (1.0
-                    + path_delay_samples(delta_r_left, SPEED_OF_SOUND_AIR, self.sample_rate)
-                    - comp)
-                    .clamp(1.0, self.left_ground.max_delay());
-                let d_ground_right = (1.0
-                    + path_delay_samples(delta_r_right, SPEED_OF_SOUND_AIR, self.sample_rate)
-                    - comp)
-                    .clamp(1.0, self.right_ground.max_delay());
-
-                self.left_ground.push(sample);
-                self.right_ground.push(sample);
-
-                let refl_l = self
-                    .left_ground_filter
-                    .process(self.left_ground.read(d_ground_left));
-                let refl_r = self
-                    .right_ground_filter
-                    .process(self.right_ground.read(d_ground_right));
-
-                (
-                    sample + GROUND_REFLECTION_COEFF * refl_l,
-                    sample + GROUND_REFLECTION_COEFF * refl_r,
-                )
-            } else {
-                (sample, sample)
-            };
-
         let d_left = (1.0 + path_delay_samples(r_left, SPEED_OF_SOUND_AIR, self.sample_rate))
             .clamp(1.0, self.left_delay.max_delay());
         let d_right = (1.0 + path_delay_samples(r_right, SPEED_OF_SOUND_AIR, self.sample_rate))
             .clamp(1.0, self.right_delay.max_delay());
 
-        self.left_delay.push(ground_left);
-        self.right_delay.push(ground_right);
+        self.left_delay.push(sample);
+        self.right_delay.push(sample);
 
         let del_left = self.left_delay.read(d_left);
         let del_right = self.right_delay.read(d_right);
 
+        let fc = self.aperture.corner_hz(SPEED_OF_SOUND_AIR);
         let (dir_left, dir_right) = if self.directivity {
-            let fc = self.aperture.corner_hz(SPEED_OF_SOUND_AIR);
             self.left_directivity.set_cutoff(
                 self.sample_rate,
                 directivity_cutoff(angle_left, fc, self.sample_rate),
@@ -504,8 +489,54 @@ impl AperturePath {
         self.right_air
             .set_cutoff(self.sample_rate, air_absorption_cutoff(r_right));
 
-        let left = self.left_air.process(dir_left) * distance_attenuation(r_left);
-        let right = self.right_air.process(dir_right) * distance_attenuation(r_right);
+        let mut left = self.left_air.process(dir_left) * distance_attenuation(r_left);
+        let mut right = self.right_air.process(dir_right) * distance_attenuation(r_right);
+
+        if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
+            // Each ear as the source's image sees it.
+            let below = |ear: [f32; 3]| [ear[0], ear[1], -ear[2]];
+            let (left_image, right_image) = (below(left_ear), below(right_ear));
+            let comp = self.left_ground_filter.phase_delay_samples();
+            let sample_rate = self.sample_rate;
+            let aperture = self.aperture;
+            let directivity = self.directivity;
+
+            let bounce = |image: [f32; 3],
+                          delay: &mut DelayLine,
+                          road: &mut OnePole,
+                          beam: &mut OnePole,
+                          air: &mut OnePole| {
+                let r = aperture.distance_to(image);
+                let d = (1.0 + path_delay_samples(r, SPEED_OF_SOUND_AIR, sample_rate) - comp)
+                    .clamp(1.0, delay.max_delay());
+                delay.push(sample);
+                let mut x = road.process(delay.read(d));
+                if directivity {
+                    beam.set_cutoff(
+                        sample_rate,
+                        directivity_cutoff(aperture.angle_to(image), fc, sample_rate),
+                    );
+                    x = beam.process(x);
+                }
+                air.set_cutoff(sample_rate, air_absorption_cutoff(r));
+                GROUND_REFLECTION_COEFF * air.process(x) * distance_attenuation(r)
+            };
+
+            left += bounce(
+                left_image,
+                &mut self.left_ground,
+                &mut self.left_ground_filter,
+                &mut self.left_ground_directivity,
+                &mut self.left_ground_air,
+            );
+            right += bounce(
+                right_image,
+                &mut self.right_ground,
+                &mut self.right_ground_filter,
+                &mut self.right_ground_directivity,
+                &mut self.right_ground_air,
+            );
+        }
 
         (left, right)
     }
@@ -1272,6 +1303,85 @@ mod tests {
             error < 0.03,
             "Minimum transmission frequency ({min_freq:.1} Hz) must match predicted notch ({predicted_f_notch:.1} Hz) within 3%"
         );
+    }
+
+    /// The direct sound and the bounce, summed exactly: each a delay, `1/r`
+    /// spreading and the one-pole filters that path's distance and angle call
+    /// for.
+    fn two_paths(aperture: &Aperture, ear: [f32; 3], hz: f64, sample_rate: f32) -> (f64, f64) {
+        let turn = std::f64::consts::TAU * hz / f64::from(sample_rate);
+        // Response of `y += a (x - y)` as (magnitude, phase).
+        let one_pole = |cutoff: f32| {
+            let cutoff = f64::from(cutoff.clamp(1.0, 0.45 * sample_rate));
+            let a = 1.0 - (-std::f64::consts::TAU * cutoff / f64::from(sample_rate)).exp();
+            let (re, im) = (1.0 - (1.0 - a) * turn.cos(), (1.0 - a) * turn.sin());
+            (a / re.hypot(im), -im.atan2(re))
+        };
+        let path = |point: [f32; 3], lead: f32, extra: (f64, f64), gain: f64| {
+            let r = aperture.distance_to(point);
+            let beam = one_pole(directivity_cutoff(
+                aperture.angle_to(point),
+                aperture.corner_hz(SPEED_OF_SOUND_AIR),
+                sample_rate,
+            ));
+            let air = one_pole(air_absorption_cutoff(r));
+            let magnitude = gain * beam.0 * air.0 * extra.0 * f64::from(distance_attenuation(r));
+            // The line holds the newest sample at a delay of one.
+            let delay = f64::from(r / SPEED_OF_SOUND_AIR * sample_rate - lead);
+            let phase = beam.1 + air.1 + extra.1 - turn * delay;
+            (magnitude * phase.cos(), magnitude * phase.sin())
+        };
+        let direct = path(ear, 0.0, (1.0, 0.0), 1.0);
+        let road = OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ);
+        let bounce = path(
+            [ear[0], ear[1], -ear[2]],
+            road.phase_delay_samples(),
+            one_pole(GROUND_ABSORPTION_CUTOFF_HZ),
+            f64::from(GROUND_REFLECTION_COEFF),
+        );
+        (direct.0 + bounce.0, direct.1 + bounce.1)
+    }
+
+    #[test]
+    fn the_output_is_the_sum_of_the_direct_path_and_the_bounce() {
+        let sample_rate = 48_000.0;
+        // A mouth facing down, so that the two paths leave it at very different
+        // angles, heard from over it and from along the road.
+        let aperture = Aperture::new([0.0, 0.0, 0.35], PI * 0.03 * 0.03, [0.0, 0.0, -1.0]);
+        for position in [
+            [0.0, 0.0, 0.5],
+            [0.0, -1.0, 0.8],
+            [3.0, -4.0, 1.2],
+            [0.0, -30.0, 1.5],
+        ] {
+            // The fractional delay is an allpass, which holds an ideal delay up
+            // to a few kilohertz.
+            for hz in [100.0, 440.0, 1_000.0, 3_000.0, 5_000.0] {
+                let listener = Listener {
+                    position,
+                    ear_spacing: 0.0,
+                };
+                let mut path = AperturePath::new(aperture, sample_rate);
+                // Correlate a whole number of seconds once everything has
+                // arrived.
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                let settle = 12_000;
+                for n in 0..settle + 48_000 {
+                    let angle = std::f64::consts::TAU * hz * n as f64 / f64::from(sample_rate);
+                    let (y, _) = path.step_propagated(angle.sin() as f32, &listener);
+                    if n >= settle {
+                        re += f64::from(y) * angle.sin() / 24_000.0;
+                        im += f64::from(y) * angle.cos() / 24_000.0;
+                    }
+                }
+                let (x, y) = two_paths(&aperture, position, hz, sample_rate);
+                let error = (re - x).hypot(im - y) * f64::from(aperture.distance_to(position));
+                assert!(
+                    error < 0.02,
+                    "{position:?} at {hz} Hz: ({re:.4}, {im:.4}) against ({x:.4}, {y:.4})"
+                );
+            }
+        }
     }
 
     #[test]
