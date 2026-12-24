@@ -26,6 +26,11 @@
 //!   would look like.
 //!
 //! Offline mode needs no audio hardware, so it is the mode to run in CI.
+//!
+//! Offline only: `--gas` plays the exhaust from the gas solver (`--cell-mm L`
+//! sets its grid, 20 by default), `--preset NAME` takes a catalogue engine
+//! instead of the demo's, and `--rpm R` holds that speed at `--throttle T`
+//! (0.06 by default) instead of running the drive cycle.
 
 use std::env;
 use std::path::Path;
@@ -40,6 +45,7 @@ use rust_engine_sim::audio::{EngineAudio, Induction, SnapshotSource, SynthConfig
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::compressor::FrameSize;
+use rust_engine_sim::physics::gas_exhaust::build::Grid;
 use rust_engine_sim::physics::intake::ForcedInductionSpec;
 use rust_engine_sim::physics::turbine::BearingType;
 
@@ -212,6 +218,11 @@ fn main() -> Result<()> {
     let mut gain: f64 = 1.0;
     let mut offline: Option<String> = None;
     let mut listening = Listening::default();
+    let mut gas = false;
+    let mut cell_mm: f64 = 20.0;
+    let mut named: Option<String> = None;
+    let mut rpm: Option<f64> = None;
+    let mut throttle: f64 = 0.06;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -225,10 +236,16 @@ fn main() -> Result<()> {
             "--env" => {
                 listening.environment = args.next().context("--env needs a value")?.parse()?
             }
+            "--gas" => gas = true,
+            "--cell-mm" => cell_mm = args.next().context("--cell-mm needs a value")?.parse()?,
+            "--preset" => named = Some(args.next().context("--preset needs a name")?),
+            "--rpm" => rpm = Some(args.next().context("--rpm needs a value")?.parse()?),
+            "--throttle" => throttle = args.next().context("--throttle needs a value")?.parse()?,
             "--help" | "-h" => {
                 println!(
                     "engine_audio [--offline FILE] [--seconds N] [--gain G] \
-                     [--listen NAME|x,y,z] [--env NAME]"
+                     [--listen NAME|x,y,z] [--env NAME] [--gas] [--cell-mm L] \
+                     [--preset NAME] [--rpm R] [--throttle T]"
                 );
                 return Ok(());
             }
@@ -238,7 +255,13 @@ fn main() -> Result<()> {
     let seconds = seconds.clamp(0.5, 600.0);
     let gain = gain.clamp(0.0, 4.0);
 
-    let mut preset = demo_preset();
+    let mut preset = match &named {
+        None => demo_preset(),
+        Some(name) => EnginePreset::catalogue()
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .with_context(|| format!("no preset '{name}'"))?,
+    };
     preset.listening = listening;
     let listener = listening.listener(&preset.aperture_positions)?;
     let [x, y, z] = listener.position;
@@ -248,13 +271,27 @@ fn main() -> Result<()> {
     );
 
     match offline {
+        None if gas || rpm.is_some() => anyhow::bail!("--gas and --rpm need --offline"),
         None => run_live(preset, seconds, gain),
         Some(path) => {
-            let script = drive_cycle(seconds);
-            let render = RenderPlan::new(&preset, &script)
+            let script = match rpm {
+                None => drive_cycle(seconds),
+                Some(rpm) => RenderScript::new(
+                    "held",
+                    "one speed held",
+                    vec![Segment::hold(seconds, rpm, throttle)],
+                ),
+            };
+            let mut plan = RenderPlan::new(&preset, &script)
                 .with_induction(preset.induction)
-                .with_gain(gain)
-                .render();
+                .with_gain(gain);
+            if gas {
+                plan = plan.with_gas_exhaust(Grid {
+                    cell_length: cell_mm * 1e-3,
+                    ..Grid::default()
+                });
+            }
+            let render = plan.render();
             let report = render.continuity();
 
             render.write_wav(Path::new(&path))?;
