@@ -344,7 +344,7 @@ impl SnapshotSource {
             .enumerate()
             .take(MAX_CYLINDERS)
         {
-            if limiter_fuel || (!block.ecu.is_fuel_ok(i) && !block.ecu.is_spark_ok(i)) {
+            if limiter_fuel {
                 blowdown_delta[i] = 0.0;
                 continue;
             }
@@ -355,7 +355,8 @@ impl SnapshotSource {
                 .map_or(manifold_pressure, |b| b.port_pressure());
             let evo_p = block.cylinder_evo_pressure(i);
             let delta = (evo_p - manifold_p).max(0.0) as f32;
-            blowdown_delta[i] = if spark_cut || !block.ecu.is_spark_ok(i) {
+            // A disabled cylinder's pressure is already the motored one.
+            blowdown_delta[i] = if spark_cut && block.is_cylinder_live(i) {
                 delta * 0.35
             } else {
                 delta
@@ -499,7 +500,8 @@ impl SnapshotSource {
         }
 
         let n_cylinders = block.firing.len().max(1) as f64;
-        let cycle_work = block.ring.indicated_work(block.crankcase_pressure) * n_cylinders;
+        let cycle_work = block.cylinder_mean(|ring| ring.indicated_work(block.crankcase_pressure))
+            * n_cylinders;
         let mean_indicated_torque = cycle_work / crate::physics::cylinder::CYCLE_ANGLE;
 
         EngineSnapshot {

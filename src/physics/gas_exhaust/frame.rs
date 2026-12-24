@@ -1,7 +1,7 @@
 //! What the cylinder solver hands the exhaust, once per physics frame.
 //!
-//! The solver integrates one master cylinder. Everything that reads it for the
-//! other cylinders is in [`ExhaustFrame::update`], so that solving every
+//! The solver integrates one master cylinder, and a motored one while any
+//! cylinder is disabled. Everything that reads them for the engine's cylinders is in [`ExhaustFrame::update`], so that solving every
 //! cylinder replaces that function and nothing else.
 
 use crate::physics::engine_block::{EngineBlock, PHASE_CELLS};
@@ -28,6 +28,11 @@ pub struct ExhaustFrame {
     pub intake_flow: Vec<f64>,
     /// Heat lost to the chamber walls over the cycle by crank cell [W].
     pub wall_loss: Vec<f64>,
+    /// Which cylinders are disabled, and so follow the motored traces.
+    pub disabled: Vec<bool>,
+    /// The intake and wall-loss traces of a disabled cylinder.
+    pub motored_intake_flow: Vec<f64>,
+    pub motored_wall_loss: Vec<f64>,
     /// Temperature of the gas the intake valve passes [K].
     pub intake_temperature: f64,
     /// Wall temperature of each cylinder's primary [K].
@@ -54,6 +59,9 @@ impl ExhaustFrame {
             manifold_pressure: vec![block.environment.pressure; n],
             intake_flow: vec![0.0; PHASE_CELLS],
             wall_loss: vec![0.0; PHASE_CELLS],
+            disabled: vec![false; n],
+            motored_intake_flow: vec![0.0; PHASE_CELLS],
+            motored_wall_loss: vec![0.0; PHASE_CELLS],
             intake_temperature: block.environment.temperature,
             primary_wall: vec![850.0; n],
             tail_wall: 600.0,
@@ -65,11 +73,19 @@ impl ExhaustFrame {
 
     /// Reads the block again. Allocates nothing.
     pub fn update(&mut self, block: &EngineBlock) {
-        // The master's trace at its EVO, scaled per cylinder to the pressure
-        // the block says that cylinder has: its health and any override.
-        let at_evo = block.ring.sample(block.model.valves.exhaust.open_angle);
+        // Each cylinder's cycle at its EVO, firing or motored, at the pressure
+        // the block says that cylinder has: its scatter and any override.
+        let open = block.model.valves.exhaust.open_angle;
         let banks = block.exhaust_banks.len().max(1);
         for (i, evo) in self.evo.iter_mut().enumerate() {
+            let at_evo = block.ring_of(i).sample(open);
+            self.disabled[i] = !block.is_cylinder_live(i);
+            if self.disabled[i] {
+                for (cell, sample) in block.ring_of(i).cells().iter().enumerate() {
+                    self.motored_intake_flow[cell] = sample.intake_flow;
+                    self.motored_wall_loss[cell] = sample.wall_loss;
+                }
+            }
             *evo = EvoState {
                 pressure: block.cylinder_evo_pressure(i),
                 temperature: at_evo.temperature,
@@ -96,7 +112,9 @@ impl ExhaustFrame {
         }
         self.intake_temperature = block.intake.temperature;
         self.tail_wall = block.thermal.exhaust.tailpipe.wall.temperature;
-        self.mass_flow =
-            block.ring.cycle_mean(|s| -s.exhaust_flow).max(0.0) * block.firing.len() as f64;
+        self.mass_flow = block
+            .cylinder_mean(|ring| ring.cycle_mean(|s| -s.exhaust_flow))
+            .max(0.0)
+            * block.firing.len() as f64;
     }
 }

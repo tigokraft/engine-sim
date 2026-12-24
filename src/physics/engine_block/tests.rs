@@ -2188,3 +2188,57 @@ fn a_shut_plate_idle_does_not_depend_on_the_substep() {
         }
     }
 }
+
+/// Indicated work of the whole engine over the logged cycle [J].
+fn cycle_work(block: &EngineBlock) -> f64 {
+    block.cylinder_mean(|ring| ring.indicated_work(block.crankcase_pressure))
+        * block.firing.len() as f64
+}
+
+fn run_at(block: &mut EngineBlock, rpm: f64) {
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, rpm);
+    }
+}
+
+#[test]
+fn a_dead_cylinder_takes_its_share_of_the_torque_with_it() {
+    let mut block = EngineBlock::new(
+        CylinderModel::default(),
+        FiringOrder::inline_four(),
+        Environment::default(),
+    );
+    run_at(&mut block, 3_000.0);
+    let healthy = cycle_work(&block);
+
+    block.set_cylinder_health(2, CylinderHealth::dead());
+    run_at(&mut block, 3_000.0);
+
+    let left = cycle_work(&block);
+    assert!(left < 0.76 * healthy, "{left} of {healthy}");
+}
+
+#[test]
+fn a_cut_cylinder_blows_down_as_a_motored_one() {
+    let mut block = EngineBlock::cross_plane_v8(Environment::default());
+    let mut motored = block.clone();
+    motored.ignition_cut = true;
+    run_at(&mut motored, 3_000.0);
+    run_at(&mut block, 3_000.0);
+    block.set_cylinder_health(1, CylinderHealth::dead_plug());
+    run_at(&mut block, 3_000.0);
+
+    let cut = block.cylinder_evo_pressure(1);
+    let expected = motored.ring.sample(motored.model.valves.exhaust.open_angle);
+    assert!(
+        (cut / expected.pressure - 1.0).abs() < 0.15,
+        "{cut} against {}",
+        expected.pressure
+    );
+    assert!(cut < 0.6 * block.cylinder_evo_pressure(2));
+    assert!(block
+        .ring_of(1)
+        .cells()
+        .iter()
+        .all(|s| s.heat_release == 0.0));
+}
