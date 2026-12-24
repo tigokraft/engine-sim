@@ -76,6 +76,34 @@ struct ValveNoise {
     at: f64,
 }
 
+/// Friction, film coefficient and temperature of every duct's wall, at the
+/// frame's mean flow.
+pub(crate) fn set_walls(ducts: &mut ExhaustDucts, frame: &ExhaustFrame) {
+    let flow = frame.mass_flow;
+    let n = ducts.valves.len().max(1) as f64;
+    let warm = frame.primary_wall.iter().sum::<f64>() / n;
+    for info in &ducts.ducts {
+        let (flow, temperature) = match info.station {
+            Station::Primary(i) => (flow / n, frame.primary_wall[i]),
+            Station::Collector => (flow * info.share, 0.5 * (warm + frame.tail_wall)),
+            Station::Tail => (flow * info.share, frame.tail_wall),
+        };
+        let d = info.diameter;
+        let reynolds = 4.0 * flow / (std::f64::consts::PI * d * EXHAUST_VISCOSITY);
+        // Laminar below the transition, Blasius above it.
+        let friction_factor = if reynolds < 2_300.0 {
+            64.0 / reynolds.max(640.0)
+        } else {
+            0.316 * reynolds.powf(-0.25)
+        };
+        ducts.network.duct_mut(info.duct).set_wall(Wall {
+            friction_factor,
+            heat_transfer_coefficient: gas_film_coefficient(flow, d),
+            temperature,
+        });
+    }
+}
+
 /// The exhaust of one engine, run at audio rate.
 #[derive(Debug, Clone)]
 pub struct GasExhaust {
@@ -172,20 +200,20 @@ impl GasExhaust {
             outlets,
             queues,
         };
-        exhaust.set_walls();
+        set_walls(&mut exhaust.ducts, &exhaust.frame);
         exhaust
     }
 
     /// Takes the block's state as it now stands.
     pub fn update(&mut self, block: &EngineBlock) {
         self.frame.update(block);
-        self.set_walls();
+        set_walls(&mut self.ducts, &self.frame);
     }
 
     /// Takes a frame made elsewhere.
     pub fn set_frame(&mut self, frame: &ExhaustFrame) {
         self.frame.clone_from(frame);
-        self.set_walls();
+        set_walls(&mut self.ducts, &self.frame);
     }
 
     /// Crank speed in four-stroke cycles per second.
@@ -264,32 +292,6 @@ impl GasExhaust {
             *out = queue.pop_front().unwrap_or(0.0);
         }
         Ok(())
-    }
-
-    fn set_walls(&mut self) {
-        let flow = self.frame.mass_flow;
-        let n = self.cylinders.len().max(1) as f64;
-        let warm = self.frame.primary_wall.iter().sum::<f64>() / n;
-        for info in &self.ducts.ducts {
-            let (flow, temperature) = match info.station {
-                Station::Primary(i) => (flow / n, self.frame.primary_wall[i]),
-                Station::Collector => (flow * info.share, 0.5 * (warm + self.frame.tail_wall)),
-                Station::Tail => (flow * info.share, self.frame.tail_wall),
-            };
-            let d = info.diameter;
-            let reynolds = 4.0 * flow / (std::f64::consts::PI * d * EXHAUST_VISCOSITY);
-            // Laminar below the transition, Blasius above it.
-            let friction_factor = if reynolds < 2_300.0 {
-                64.0 / reynolds.max(640.0)
-            } else {
-                0.316 * reynolds.powf(-0.25)
-            };
-            self.ducts.network.duct_mut(info.duct).set_wall(Wall {
-                friction_factor,
-                heat_transfer_coefficient: gas_film_coefficient(flow, d),
-                temperature,
-            });
-        }
     }
 
     /// Loads a cylinder whose valve has just opened.

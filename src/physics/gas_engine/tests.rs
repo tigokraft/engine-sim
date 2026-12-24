@@ -1,0 +1,344 @@
+//! Whole engines. Each tolerance is argued where it is set.
+
+use std::f64::consts::PI;
+
+use super::*;
+use crate::bench::EnginePreset;
+use crate::environment::Environment;
+use crate::physics::cylinder::{deg, CylinderGeometry};
+use crate::physics::engine_block::FiringOrder;
+use crate::physics::gas_duct::Wall;
+use crate::physics::plumbing::{
+    Collector, ExhaustSystem, IntakeSystem, PipeSection, ThrottleLayout,
+};
+use crate::physics::thermodynamics::{CylinderModel, ValveEvent};
+
+const RATE: f64 = 48_000.0;
+
+/// A preset's block after its control unit has run at `rpm`, full throttle.
+fn warmed(preset: &EnginePreset, rpm: f64) -> EngineBlock {
+    let mut block = preset.block(Environment::default());
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, rpm);
+    }
+    block
+}
+
+fn s65() -> EnginePreset {
+    EnginePreset::from_file("engines/bmw_s65.toml").unwrap()
+}
+
+fn engine(block: &EngineBlock, rate: f64, rpm: f64) -> GasEngine {
+    let mut engine = GasEngine::new(block, rate, Grid::default()).unwrap();
+    engine.set_rpm(rpm);
+    engine
+}
+
+/// Runs until `cycles` engine cycles have been completed.
+fn run(engine: &mut GasEngine, cycles: u64) {
+    let (intake, exhaust) = engine.mouths();
+    let (mut intake, mut exhaust) = (vec![0.0; intake], vec![0.0; exhaust]);
+    while engine.cycles() < cycles {
+        engine.next_sample(&mut intake, &mut exhaust).unwrap();
+    }
+}
+
+fn trapped(engine: &GasEngine) -> Vec<f64> {
+    let last = |c: &GasCylinder| c.last_cycle().unwrap().trapped_mass;
+    engine.cylinders().iter().map(last).collect()
+}
+
+/// An engine of one bank a cylinder, so that nothing is shared: each has an
+/// open trumpet of its own length, a primary and a tailpipe.
+fn separate(model: CylinderModel, sequence: &[u8], runners: &[(f64, f64)]) -> EngineBlock {
+    let firing = FiringOrder::new(sequence, &|number| number - 1);
+    let mut block = EngineBlock::new(model, firing, Environment::default());
+    let widest = runners.iter().fold(0.0_f64, |d, r| d.max(r.1));
+    block.intake_system = IntakeSystem {
+        runners: runners
+            .iter()
+            .map(|&(length, d)| PipeSection::from_diameter(length, d, 300.0))
+            .collect(),
+        plenum_volume: 0.0,
+        throttle: ThrottleLayout::IndividualBodies { bore: 1.2 * widest },
+        airbox: None,
+        snorkel: None,
+        filter_box: None,
+        tube: None,
+        trumpet_flanged: true,
+    };
+    let primary = PipeSection::from_diameter(0.4, 0.040, 700.0);
+    let mut exhaust = ExhaustSystem::open_headers(
+        vec![primary; sequence.len()],
+        Collector::from_diameter(1, 0.040, 0.05),
+    );
+    exhaust.tailpipe = PipeSection::from_diameter(0.3, 0.040, 600.0);
+    block.exhaust = exhaust;
+    block.rebuild_exhaust_banks();
+    block.rebuild_intake_throttle();
+    block
+}
+
+fn motored() -> CylinderModel {
+    CylinderModel {
+        fuel_cut: true,
+        ..CylinderModel::default()
+    }
+}
+
+#[test]
+fn the_whole_engine_keeps_its_books() {
+    // The silencers' packing soaks up heat that the network does not report,
+    // and so do the pipe walls: both are left out, the rest of the S65 stays.
+    let mut preset = s65();
+    preset.exhaust.silencers.clear();
+    let block = warmed(&preset, 4000.0);
+    let mut engine = engine(&block, RATE, 4000.0);
+    let adiabatic = Wall {
+        friction_factor: 0.02,
+        heat_transfer_coefficient: 0.0,
+        temperature: 300.0,
+    };
+    for info in &engine.intake.ducts {
+        engine
+            .intake
+            .network
+            .duct_mut(info.duct)
+            .set_wall(adiabatic);
+    }
+    for info in &engine.exhaust.ducts {
+        engine
+            .exhaust
+            .network
+            .duct_mut(info.duct)
+            .set_wall(adiabatic);
+    }
+    let start = engine.balance();
+    run(&mut engine, 10);
+    let end = engine.balance();
+
+    let mass_in = end.mass_in - start.mass_in;
+    let heat = end.heat - start.heat;
+    let gained = end.energy - start.energy;
+    let expected = (end.energy_in - start.energy_in) + heat
+        - (end.wall_heat - start.wall_heat)
+        - (end.work - start.work);
+    let mass_error = end.mass - start.mass - mass_in;
+    let energy_error = gained - expected;
+    println!(
+        "mass in {mass_in:.6e} kg, error {mass_error:.2e}; heat {heat:.6e} J, \
+         gained {gained:.6e} J, error {energy_error:.2e}"
+    );
+    // What went through the engine: each cylinder's last charge, ten times.
+    // The net through the mouths is only what the pipes and cylinders hold
+    // more or less than at the start.
+    let through = 10.0 * trapped(&engine).iter().sum::<f64>();
+    // Ten cycles draw some 40 g and release some 100 kJ, in about 1e5 steps of
+    // which each leaves a few times 1e-16 of what it holds behind: 1e-9 of the
+    // throughput is far above that and far below any term left out.
+    assert!(through > 0.02 && heat > 5e4, "the engine did not run");
+    assert!(mass_error.abs() < 1e-9 * through, "mass");
+    assert!(energy_error.abs() < 1e-9 * heat, "energy");
+    assert_eq!(engine.clamped(), 0);
+}
+
+#[test]
+fn a_motored_engine_settles_and_its_cylinders_follow_their_plumbing() {
+    let sequence = [1, 3, 4, 2];
+    let alike = separate(motored(), &sequence, &[(0.3, 0.042); 4]);
+    let lengths = [(0.2, 0.042), (0.3, 0.042), (0.4, 0.042), (0.5, 0.042)];
+    let unlike = separate(motored(), &sequence, &lengths);
+    let spread = |m: &[f64]| {
+        let high = m.iter().copied().fold(f64::MIN, f64::max);
+        let low = m.iter().copied().fold(f64::MAX, f64::min);
+        (high - low) / low
+    };
+    for (block, symmetric) in [(alike, true), (unlike, false)] {
+        let mut engine = engine(&block, RATE, 3000.0);
+        run(&mut engine, 14);
+        let before = trapped(&engine);
+        run(&mut engine, 15);
+        let after = trapped(&engine);
+        println!(
+            "symmetric {symmetric}: {after:?}, spread {:.2e}",
+            spread(&after)
+        );
+        // Waves die in a few cycles; 2e-3 is what a pipe still ringing from
+        // the start would have to fall below.
+        for (a, b) in after.iter().zip(&before) {
+            assert!((a / b - 1.0).abs() < 2e-3, "not periodic: {b} then {a}");
+        }
+        // The crank gets the cylinders' own p dV, pumping loop and all, and
+        // nothing besides: over a settled cycle the two counts agree. The
+        // cylinders' cycles start at their own valve closings, which the
+        // periodicity above makes worth less than a percent.
+        let swept = engine.cylinders()[0].model().geometry.displacement();
+        let cylinders: f64 = engine
+            .cylinders()
+            .iter()
+            .map(|c| c.last_cycle().unwrap().imep * swept)
+            .sum();
+        let crank = engine.mean_torque() * 4.0 * PI;
+        println!("work: cylinders {cylinders:.3} J, crank {crank:.3} J");
+        assert!((crank / cylinders - 1.0).abs() < 0.01);
+        // Alike cylinders meet the same pipes, only at steps that fall
+        // differently in their cycles: an error of second order in a step of
+        // a fifth of a degree, far under 2e-3. A runner 0.1 m longer moves the
+        // wave that arrives at valve closing by some 10 degrees.
+        if symmetric {
+            assert!(spread(&after) < 2e-3);
+        } else {
+            assert!(spread(&after) > 2e-2);
+        }
+        assert_eq!(engine.clamped(), 0);
+    }
+}
+
+#[test]
+fn the_coupling_is_second_order_in_time() {
+    let block = separate(CylinderModel::default(), &[1], &[(0.3, 0.042)]);
+    // On a fixed grid the pipes' own error moves with their Courant number, to
+    // first order in the step, and hides the coupling's. So the pipes are held
+    // at a step of some 2 us by a tiny CFL number and only the step at which
+    // cylinder and pipes exchange is halved.
+    let grid = Grid {
+        cell_length: 0.08,
+        cfl: 0.02,
+    };
+    let at = |h: f64| {
+        let mut engine = GasEngine::new(&block, RATE, grid).unwrap();
+        engine.set_rpm(3000.0);
+        while engine.cycles() < 3 {
+            engine.couple(h).unwrap();
+        }
+        let last = *engine.cylinders()[0].last_cycle().unwrap();
+        [last.imep, last.trapped_mass]
+    };
+    let (coarse, middle, fine) = (at(64e-6), at(32e-6), at(16e-6));
+    for (k, name) in ["imep", "trapped mass"].iter().enumerate() {
+        let first = (coarse[k] - middle[k]).abs() / fine[k];
+        let second = (middle[k] - fine[k]).abs() / fine[k];
+        let order = (first / second).log2();
+        println!("{name}: {first:.2e} then {second:.2e}, order {order:.2}");
+        // Two is the design; a lag anywhere in the exchange would give one. The
+        // margin is for the pipes' remaining microseconds.
+        assert!(order > 1.6, "{name}: order {order:.2}");
+    }
+}
+
+#[test]
+fn a_slow_engine_with_short_wide_pipes_fills_to_the_ideal() {
+    let mut model = motored();
+    model.heat.scaling = 0.0;
+    // Intake 0 to 200 degrees, exhaust 520 to 700: no overlap, and the intake
+    // shuts 20 degrees past bottom dead centre.
+    model.valves.intake = ValveEvent::new(deg(0.0), deg(200.0), 0.011, 0.035, 0.65).with_count(2);
+    model.valves.exhaust =
+        ValveEvent::new(deg(520.0), deg(180.0), 0.011, 0.030, 0.65).with_count(2);
+    let mut block = separate(model, &[1], &[(0.08, 0.070)]);
+    block.exhaust.primaries = vec![PipeSection::from_diameter(0.08, 0.060, 300.0)];
+    block.exhaust.tailpipe = PipeSection::from_diameter(0.05, 0.060, 300.0);
+    block.exhaust.collector = Collector::from_diameter(1, 0.060, 0.02);
+    let mut engine = engine(&block, RATE, 1000.0);
+    run(&mut engine, 6);
+    let geometry: CylinderGeometry = block.model.geometry;
+    let env = block.environment;
+    let r = block.model.gas.mixture.r(0.0);
+    let ideal = env.pressure * geometry.safe_volume(deg(200.0)) / (r * env.temperature);
+    let got = trapped(&engine)[0];
+    println!(
+        "trapped {got:.6e} kg, ideal {ideal:.6e} kg, ratio {:.4}",
+        got / ideal
+    );
+    // While the valve shuts the rising piston has to push gas back through an
+    // area going to nothing, which holds the cylinder a few kPa over the
+    // manifold, and the walls of the pipes and the compression of the residual
+    // warm the charge by a few kelvin: 4 percent covers both.
+    assert!((got / ideal - 1.0).abs() < 0.04);
+}
+
+#[test]
+fn a_long_runner_fills_best_where_engelman_puts_it() {
+    let mut model = motored();
+    model.valves.intake = ValveEvent::new(deg(710.0), deg(230.0), 0.011, 0.035, 0.65).with_count(2);
+    model.valves.exhaust =
+        ValveEvent::new(deg(500.0), deg(230.0), 0.010, 0.030, 0.65).with_count(2);
+    let (length, d) = (0.6, 0.042);
+    let block = separate(model, &[1], &[(length, d)]);
+    let geometry = block.model.geometry;
+
+    // Engelman: the runner and half the swept volume plus the clearance are a
+    // Helmholtz resonator, and filling peaks where it rings 2 to 2.5 times a
+    // crank revolution.
+    let area = PI * d * d / 4.0;
+    let swept = geometry.displacement();
+    let volume = 0.5 * swept + swept / (geometry.compression_ratio - 1.0);
+    let env = block.environment;
+    let sound = (1.4 * 287.0 * env.temperature).sqrt();
+    // The flanged mouth adds 0.85 radii.
+    let long = length + 0.85 * 0.5 * d;
+    let hertz = sound / (2.0 * PI) * (area / (long * volume)).sqrt();
+    let (low, high) = (60.0 * hertz / 2.5, 60.0 * hertz / 2.0);
+
+    let speeds: Vec<f64> = (0..=14)
+        .map(|i| 0.6 * low + i as f64 * (1.3 * high - 0.6 * low) / 14.0)
+        .collect();
+    let filling: Vec<f64> = speeds
+        .iter()
+        .map(|&rpm| {
+            let mut engine = engine(&block, RATE, rpm);
+            run(&mut engine, 8);
+            trapped(&engine)[0]
+        })
+        .collect();
+    let best = (0..speeds.len())
+        .max_by(|&a, &b| filling[a].total_cmp(&filling[b]))
+        .unwrap();
+    for (rpm, mass) in speeds.iter().zip(&filling) {
+        println!("{rpm:.0} rpm: {:.1} mg", 1e6 * mass);
+    }
+    println!(
+        "peak {:.0} rpm, Engelman {low:.0} to {high:.0}",
+        speeds[best]
+    );
+    // The rule itself is good to some 10 percent, and the sweep steps by
+    // about 6 percent.
+    assert!(
+        best > 0 && best + 1 < speeds.len(),
+        "no peak inside the sweep"
+    );
+    assert!(speeds[best] > 0.9 * low && speeds[best] < 1.1 * high);
+}
+
+#[test]
+fn a_fired_s65_settles_at_full_load() {
+    for rpm in [3000.0, 7000.0] {
+        let block = warmed(&s65(), rpm);
+        let mut engine = engine(&block, RATE, rpm);
+        run(&mut engine, 14);
+        let imep = |e: &GasEngine| -> Vec<f64> {
+            e.cylinders()
+                .iter()
+                .map(|c| c.last_cycle().unwrap().imep)
+                .collect()
+        };
+        let mut before = imep(&engine);
+        // Several cycles in a row, so that an engine alternating or wandering
+        // does not pass by chance.
+        for cycle in 15..=18 {
+            run(&mut engine, cycle);
+            let after = imep(&engine);
+            println!("{rpm} rpm, cycle {cycle}: IMEP {after:.0?}");
+            for (a, b) in after.iter().zip(&before) {
+                assert!((a / b - 1.0).abs() < 0.005, "{rpm} rpm: {b} then {a}");
+            }
+            before = after;
+        }
+        for cylinder in engine.cylinders() {
+            let last = cylinder.last_cycle().unwrap();
+            assert!(last.heat > 0.0 && last.imep > 5e5, "{rpm} rpm: no fire");
+        }
+        assert!(engine.mean_torque() > 0.0);
+        assert_eq!(engine.clamped(), 0);
+    }
+}

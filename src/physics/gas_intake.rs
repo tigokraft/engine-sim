@@ -151,6 +151,31 @@ pub struct CycleRecord {
     pub drawn: f64,
 }
 
+/// Plates, supply and walls, from the frame.
+pub(crate) fn apply_frame(ducts: &mut IntakeDucts, frame: &IntakeFrame) {
+    let plates = ducts.throttles.len().max(1) as f64;
+    ducts.set_throttle(frame.throttle_area / plates);
+    if let Some((pressure, temperature)) = frame.supply {
+        ducts.set_supply(pressure, temperature);
+    }
+    for info in &ducts.ducts {
+        let flow = frame.mass_flow * info.share;
+        let d = info.diameter;
+        let reynolds = 4.0 * flow / (std::f64::consts::PI * d * AIR_VISCOSITY);
+        // Laminar below the transition, Blasius above it.
+        let friction_factor = if reynolds < 2_300.0 {
+            64.0 / reynolds.max(640.0)
+        } else {
+            0.316 * reynolds.powf(-0.25)
+        };
+        ducts.network.duct_mut(info.duct).set_wall(Wall {
+            friction_factor,
+            heat_transfer_coefficient: gas_film_coefficient(flow, d),
+            temperature: info.wall_temperature,
+        });
+    }
+}
+
 /// The intake of one engine, run at audio rate.
 #[derive(Debug, Clone)]
 pub struct GasIntake {
@@ -232,14 +257,14 @@ impl GasIntake {
             queues: vec![VecDeque::with_capacity(64); mouths],
             outlets,
         };
-        intake.apply_frame();
+        apply_frame(&mut intake.ducts, &intake.frame);
         intake
     }
 
     /// Takes the block's state as it now stands.
     pub fn update(&mut self, block: &EngineBlock) {
         self.frame.update(block);
-        self.apply_frame();
+        apply_frame(&mut self.ducts, &self.frame);
     }
 
     /// Crank speed in four-stroke cycles per second.
@@ -326,31 +351,6 @@ impl GasIntake {
             *out = queue.pop_front().unwrap_or(0.0);
         }
         Ok(())
-    }
-
-    /// Plates, supply and walls, from the frame.
-    fn apply_frame(&mut self) {
-        let plates = self.ducts.throttles.len().max(1) as f64;
-        self.ducts.set_throttle(self.frame.throttle_area / plates);
-        if let Some((pressure, temperature)) = self.frame.supply {
-            self.ducts.set_supply(pressure, temperature);
-        }
-        for info in &self.ducts.ducts {
-            let flow = self.frame.mass_flow * info.share;
-            let d = info.diameter;
-            let reynolds = 4.0 * flow / (std::f64::consts::PI * d * AIR_VISCOSITY);
-            // Laminar below the transition, Blasius above it.
-            let friction_factor = if reynolds < 2_300.0 {
-                64.0 / reynolds.max(640.0)
-            } else {
-                0.316 * reynolds.powf(-0.25)
-            };
-            self.ducts.network.duct_mut(info.duct).set_wall(Wall {
-                friction_factor,
-                heat_transfer_coefficient: gas_film_coefficient(flow, d),
-                temperature: info.wall_temperature,
-            });
-        }
     }
 
     /// Loads a cylinder whose valve has just opened.
