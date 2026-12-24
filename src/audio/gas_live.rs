@@ -56,6 +56,14 @@ const LOCK_SECONDS: f64 = 0.5;
 const LOCK_LIMIT: f64 = 0.03;
 /// Seconds over which the difference is smoothed before it is acted on.
 const LOCK_SMOOTHING: f32 = 0.1;
+/// Seconds over which the two exhausts' levels are compared, how long they must
+/// have played together before the comparison is used, and the seconds over
+/// which a change in it is taken up.
+const LEVEL_SECONDS: f32 = 1.0;
+const LEVEL_HEARD: f32 = 0.25;
+const LEVEL_GLIDE: f32 = 0.05;
+/// Furthest the waveguide is turned up or down to match, as a ratio.
+const LEVEL_RANGE: f32 = 8.0;
 /// How far ahead of one callback the solver runs [samples].
 const MARGIN: usize = 720;
 /// Samples solved between looks at the engine's state.
@@ -552,6 +560,12 @@ pub struct GasTap {
     error: Option<f32>,
     /// Share of the gas in the mix, `0..=1`.
     share: f32,
+    /// Running mean squares of the gas and of the waveguide, over the mouths,
+    /// samples compared so far, and the gain that brings the waveguide to the
+    /// gas's level. The gas keeps its pascals.
+    energy: [f32; 2],
+    compared: f32,
+    gain: f32,
     /// Taking samples, as against waiting for the ring to fill.
     flowing: bool,
     /// Dry spells counted, samples since the first of them, and samples left of
@@ -577,6 +591,9 @@ impl GasTap {
             crank: 0.0,
             error: None,
             share: 0.0,
+            energy: [0.0; 2],
+            compared: 0.0,
+            gain: 1.0,
             flowing: false,
             strikes: 0,
             since_strike: 0,
@@ -666,15 +683,42 @@ impl GasTap {
         let step = 1.0 / (fade * self.sample_rate);
         self.share += (toward - self.share).clamp(-step, step);
 
+        let mut square = [0.0f32; 2];
         for (bank, out) in mouths.iter_mut().enumerate() {
             let Some(mouth) = self.mouths.get_mut(bank) else {
                 continue;
             };
             let pop = pops.get(bank).copied().unwrap_or(0.0);
             let pop = radiate(mouth, self.sample_rate, pop) / PASCALS_PER_UNIT;
-            let gas = (self.held[bank.min(MAX_BANKS - 1)] + pop) * level;
-            *out += (gas - *out) * self.share;
+            let held = self.held[bank.min(MAX_BANKS - 1)];
+            square[0] += (held * level).powi(2);
+            square[1] += out.powi(2);
+            let waveguide = *out * self.gain;
+            let gas = (held + pop) * level;
+            *out = waveguide + (gas - waveguide) * self.share;
         }
+        if self.flowing {
+            self.compare(square);
+        }
+    }
+
+    /// Follows how loud the two exhausts are while both are running.
+    #[inline]
+    fn compare(&mut self, square: [f32; 2]) {
+        let a = 1.0 / (LEVEL_SECONDS * self.sample_rate);
+        for (energy, square) in self.energy.iter_mut().zip(square) {
+            *energy += a * (square - *energy);
+        }
+        self.compared += 1.0;
+        let [gas, waveguide] = self.energy;
+        // Silence on either side says nothing about the other.
+        if self.compared < LEVEL_HEARD * self.sample_rate || gas < 1e-9 || waveguide < 1e-9 {
+            return;
+        }
+        let wanted = (gas / waveguide)
+            .sqrt()
+            .clamp(1.0 / LEVEL_RANGE, LEVEL_RANGE);
+        self.gain += (wanted - self.gain) / (LEVEL_GLIDE * self.sample_rate);
     }
 
     fn strike(&mut self) {
@@ -802,6 +846,30 @@ mod tests {
         tap.begin(512);
         let error = tap.stats.crank_error();
         assert!((error + 0.1).abs() < 1e-4, "{error}");
+    }
+
+    /// After playing beside a gas exhaust four times as loud, the waveguide
+    /// takes over at the gas's level.
+    #[test]
+    fn the_waveguide_takes_over_at_the_gas_level() {
+        let (mut ring, mut tap) = tap();
+        let tone = |i: usize, size: f32| size * (i as f32 * 0.05).sin();
+        let mut played = |tap: &mut GasTap, samples: std::ops::Range<usize>| {
+            let mut peak = 0.0f32;
+            for i in samples {
+                let _ = ring.push(sample(tone(i, 0.4)));
+                let mut out = [tone(i, 0.1)];
+                tap.mix(&mut out, 1.0, &[0.0]);
+                peak = peak.max(out[0].abs());
+            }
+            peak
+        };
+        // The ring fills before it flows.
+        played(&mut tap, 0..96_000);
+        tap.stats.set_enabled(false);
+        played(&mut tap, 96_000..98_000);
+        let after = played(&mut tap, 98_000..100_000);
+        assert!((after / 0.4 - 1.0).abs() < 0.05, "{after}");
     }
 
     #[test]
