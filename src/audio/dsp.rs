@@ -90,6 +90,7 @@ use std::f32::consts::TAU;
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
+use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_path::GasPath;
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
@@ -987,6 +988,30 @@ impl Default for SynthConfig {
 }
 
 impl SynthConfig {
+    /// Gaussian sigma for cycle-to-cycle variation at a given speed [-].
+    ///
+    /// Zero above [`CCV_THRESHOLD_RPM`], ramping to
+    /// [`SynthConfig::combustion_variation_max`] at
+    /// [`SynthConfig::combustion_variation_idle_rpm`] and below.
+    ///
+    /// The step at the threshold is deliberate and inaudible: this is the
+    /// standard deviation of a distribution, not a signal. Crossing 1500 rpm
+    /// changes how much the *next* pulse is allowed to differ from nominal, and
+    /// since the depth there is only 3 % the pulse either side of the crossing is
+    /// drawn from near-identical distributions. Smoothing it would mean carrying
+    /// a glide on a parameter nothing can hear move.
+    pub fn variation_depth_at(&self, rpm: f32) -> f32 {
+        if rpm >= CCV_THRESHOLD_RPM {
+            return 0.0;
+        }
+        let idle = self.combustion_variation_idle_rpm as f32;
+        let span = (CCV_THRESHOLD_RPM - idle).max(1.0);
+        let t = ((CCV_THRESHOLD_RPM - rpm) / span).clamp(0.0, 1.0);
+        let lo = self.combustion_variation_min as f32;
+        let hi = self.combustion_variation_max as f32;
+        (lo + (hi - lo) * t).max(0.0)
+    }
+
     /// An evenly-fired engine with `cylinders` cylinders split across `banks`.
     ///
     /// Useful as a starting point and for tests; a real block should build the
@@ -3459,6 +3484,11 @@ pub struct EngineSynth {
     tailpipe_pressures: Vec<f32>,
     /// The gas solver's exhaust, which then plays instead of the waveguide's.
     gas: Option<GasPath>,
+    /// The same solved on another thread as the engine runs, crossfaded with
+    /// the waveguide's.
+    live: Slot,
+    /// What backfire and anti-lag put into each bank's pipe this sample [Pa].
+    pops: [f32; MAX_BANKS],
 
     /// Master-cycle phase over 720 crank degrees, as a fraction of [`PHASE_ONE`].
     ///
@@ -3707,6 +3737,8 @@ impl EngineSynth {
             propagation,
             tailpipe_pressures: vec![0.0; config.bank_count],
             gas: None,
+            live: Slot::default(),
+            pops: [0.0; MAX_BANKS],
             variation: vec![CycleVariation::default(); config.cylinders.len()],
             variation_depth: 0.0,
             phase_fixed: 0,
@@ -3892,28 +3924,9 @@ impl EngineSynth {
             .for_each(|v| *v = CycleVariation::default());
     }
 
-    /// Gaussian sigma for cycle-to-cycle variation at a given speed [-].
-    ///
-    /// Zero above [`CCV_THRESHOLD_RPM`], ramping to
-    /// [`SynthConfig::combustion_variation_max`] at
-    /// [`SynthConfig::combustion_variation_idle_rpm`] and below.
-    ///
-    /// The step at the threshold is deliberate and inaudible: this is the
-    /// standard deviation of a distribution, not a signal. Crossing 1500 rpm
-    /// changes how much the *next* pulse is allowed to differ from nominal, and
-    /// since the depth there is only 3 % the pulse either side of the crossing is
-    /// drawn from near-identical distributions. Smoothing it would mean carrying
-    /// a glide on a parameter nothing can hear move.
+    /// See [`SynthConfig::variation_depth_at`].
     fn variation_depth_at(&self, rpm: f32) -> f32 {
-        if rpm >= CCV_THRESHOLD_RPM {
-            return 0.0;
-        }
-        let idle = self.config.combustion_variation_idle_rpm as f32;
-        let span = (CCV_THRESHOLD_RPM - idle).max(1.0);
-        let t = ((CCV_THRESHOLD_RPM - rpm) / span).clamp(0.0, 1.0);
-        let lo = self.config.combustion_variation_min as f32;
-        let hi = self.config.combustion_variation_max as f32;
-        (lo + (hi - lo) * t).max(0.0)
+        self.config.variation_depth_at(rpm)
     }
 
     /// Draws cylinder `index`'s amplitude and phase for its *next* firing.
@@ -4463,6 +4476,9 @@ impl EngineSynth {
             }
         } else {
             self.step_waveguide(exhaust_level);
+            if let Some(live) = &mut self.live.0 {
+                live.mix(&mut self.tailpipe_pressures, exhaust_level, &self.pops);
+            }
         }
 
         let turbo = match self.config.turbo {
@@ -4526,7 +4542,9 @@ impl EngineSynth {
     #[inline(always)]
     fn step_waveguide(&mut self, exhaust_level: f32) {
         let launch = self.launch.value();
+        self.pops = [0.0; MAX_BANKS];
         for (bank, pools) in self.backfire_pulses.iter_mut().enumerate() {
+            let mut popped = 0.0;
             for (pool, &node) in pools.iter_mut().zip(BACKFIRE_NODE_ORDER.iter()) {
                 // Into the same pascals the cylinders' own excitations arrive in.
                 let value = pool.process(&mut self.noise) * launch;
@@ -4535,8 +4553,12 @@ impl EngineSynth {
                     _ => bank,
                 };
                 self.network.inject(node, index, value);
+                popped += value;
             }
             let antilag = self.antilag_pulses[bank].process(&mut self.noise) * launch;
+            if let Some(pop) = self.pops.get_mut(bank) {
+                *pop = popped + antilag;
+            }
             self.network
                 .inject(InjectionNode::Port, self.bank_first_cylinder[bank], antilag);
         }
@@ -4558,6 +4580,11 @@ impl EngineSynth {
     /// with [`Self::update_gas_exhaust`] every physics frame.
     pub fn set_gas_exhaust(&mut self, gas: GasPath) {
         self.gas = Some(gas);
+    }
+
+    /// Plays a gas exhaust solved on another thread whenever it keeps up.
+    pub fn set_live_gas(&mut self, tap: GasTap) {
+        self.live = Slot(Some(tap));
     }
 
     /// Hands the gas exhaust the block's state, if one is fitted.
@@ -4582,6 +4609,9 @@ impl EngineSynth {
         let channels = channels.max(1);
         let frames = output.len() / channels;
         let mut done = 0;
+        if let Some(live) = &mut self.live.0 {
+            live.begin(frames);
+        }
 
         while done < frames {
             if self.control_countdown == 0 {

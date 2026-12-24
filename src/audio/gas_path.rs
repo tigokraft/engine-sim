@@ -11,8 +11,9 @@
 //! inside the network; the jet leaving each mouth radiates straight into the
 //! open and is added here. See [`jet`](crate::physics::gas_exhaust::jet).
 //!
-//! Not on this path: backfire and anti-lag pops, noise from collectors and area
-//! steps, and a cutout opening while the engine runs.
+//! Not in the solver: backfire and anti-lag pops, which live play radiates from
+//! the mouth ([`gas_live`](crate::audio::gas_live)) and offline renders leave
+//! out, and noise from collectors and area steps.
 
 use std::f32::consts::TAU;
 
@@ -22,6 +23,7 @@ use crate::audio::radiation::{
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
 use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
 use crate::physics::gas_exhaust::GasExhaust;
 
@@ -34,7 +36,7 @@ pub const PASCALS_PER_UNIT: f32 = 20.0;
 
 /// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
 /// built for that distance and `sample_rate` [Pa].
-fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
+pub(crate) fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
     // [`Mouth`] is levelled to a reference mouth; this takes that back off.
     let to_pascals = REFERENCE_MOUTH_RADIUS * reference_transmission() / (2.0 * REFERENCE_DISTANCE);
     // Its transmission is one less a one-pole lowpass, which below the corner
@@ -63,7 +65,17 @@ pub struct GasPath {
 impl GasPath {
     /// The exhaust of `block` on a grid of `grid`, heard at `sample_rate`.
     pub fn new(block: &EngineBlock, sample_rate: f32, grid: Grid) -> Self {
-        let exhaust = GasExhaust::new(block, f64::from(sample_rate), grid, false);
+        Self::with_cutout(block, sample_rate, grid, false)
+    }
+
+    /// The same with the cutout flap open or shut.
+    pub fn with_cutout(
+        block: &EngineBlock,
+        sample_rate: f32,
+        grid: Grid,
+        open_cutout: bool,
+    ) -> Self {
+        let exhaust = GasExhaust::new(block, f64::from(sample_rate), grid, open_cutout);
         let banks = exhaust.mouths();
         let mouths = (0..banks)
             .map(|bank| {
@@ -101,6 +113,22 @@ impl GasPath {
     /// Standard deviation of the cycle-to-cycle scatter in blowdown pressure.
     pub fn set_variation(&mut self, sigma: f32) {
         self.exhaust.set_variation(f64::from(sigma));
+    }
+
+    /// Takes a frame made elsewhere.
+    pub fn set_frame(&mut self, frame: &ExhaustFrame) {
+        self.exhaust.set_frame(frame);
+    }
+
+    /// Number of tailpipes.
+    pub fn mouths(&self) -> usize {
+        self.mouths.len()
+    }
+
+    /// A copy of each mouth's radiator as it now stands, for something else
+    /// that radiates from the same pipes.
+    pub fn mouth_radiators(&self) -> Vec<Mouth> {
+        self.mouths.clone()
     }
 
     /// Solves on `threads` threads; see [`GasExhaust::set_threads`].

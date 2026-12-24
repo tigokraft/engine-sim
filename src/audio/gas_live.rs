@@ -1,0 +1,671 @@
+//! The gas exhaust while the engine runs.
+//!
+//! ```text
+//!   physics thread            solver thread (+ helpers)        audio callback
+//!   GasFeed::update() ──frame──▶ GasPath::step() ──[rtrb]──▶ GasTap::mix()
+//! ```
+//!
+//! The solver keeps the ring [`MARGIN`] samples ahead of one callback's worth,
+//! about 20 ms in all, and sleeps while it is full, so the engine's state is
+//! heard that much later than through the waveguide. The callback only reads.
+//!
+//! The waveguide keeps running underneath. It is what plays until the gas is
+//! ready, when the ring runs dry and when the user asks for it, and every
+//! change between the two is a crossfade.
+//!
+//! A machine too slow for the finest grid is moved to the next coarser one; on
+//! one too slow for all of them the ring keeps running dry and the waveguide is
+//! what plays.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::audio::gas_path::{radiate, GasPath, PASCALS_PER_UNIT};
+use crate::audio::radiation::Mouth;
+use crate::physics::engine_block::EngineBlock;
+use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::gas_exhaust::frame::ExhaustFrame;
+
+/// Most tailpipes a live exhaust carries.
+pub const MAX_BANKS: usize = 4;
+
+/// The grids a live exhaust can run on, best first. The first is within 1 dB of
+/// the 20 mm offline grid in third octaves up to 4 kHz at idle and 3000 rpm;
+/// the second is up to 3 dB low around 2 kHz and costs about a sixth less.
+pub const LIVE_GRIDS: [Grid; 2] = [
+    Grid {
+        cell_length: 0.025,
+        cfl: 0.9,
+    },
+    Grid {
+        cell_length: 0.032,
+        cfl: 0.9,
+    },
+];
+
+/// How far ahead of one callback the solver runs [samples].
+const MARGIN: usize = 480;
+/// Samples solved between looks at the engine's state.
+const CHUNK: usize = 32;
+/// Room in the ring [samples].
+const CAPACITY: usize = 8_192;
+/// Samples solved and thrown away when a grid starts from gas at rest.
+const WARM_UP: usize = 2_400;
+/// Samples over which a measurement of the solver's speed is taken.
+const WINDOW: usize = 24_000;
+/// A grid is given up when it runs slower than this against real time, twice
+/// running.
+const COMFORT: f64 = 1.1;
+/// Seconds over which a change between the two exhausts is faded.
+const FADE_SECONDS: f32 = 0.02;
+/// Seconds over which a held sample is faded out when the ring runs dry.
+const DRY_SECONDS: f32 = 0.005;
+/// This many dry spells inside [`STRIKE_SECONDS`] keep the waveguide on.
+const STRIKES: u32 = 3;
+const STRIKE_SECONDS: f32 = 5.0;
+/// How long it is then kept on before the gas is tried again [s].
+const LOCKOUT_SECONDS: f32 = 10.0;
+
+/// How a live exhaust is run.
+#[derive(Debug, Clone)]
+pub struct LiveOptions {
+    /// Threads for the solver, its own included.
+    pub threads: usize,
+    /// Grids to fall back through, best first.
+    pub grids: Vec<Grid>,
+}
+
+impl Default for LiveOptions {
+    /// Four threads, or fewer where that would not leave two cores for the
+    /// physics, the callback and everything else. `ENGINE_SIM_GAS_THREADS`
+    /// overrides it.
+    fn default() -> Self {
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let threads = std::env::var("ENGINE_SIM_GAS_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| cores.saturating_sub(2).clamp(1, 4));
+        Self {
+            threads,
+            grids: LIVE_GRIDS.to_vec(),
+        }
+    }
+}
+
+/// What the three threads tell each other and the rest of the program.
+#[derive(Debug)]
+pub struct GasStats {
+    /// The user wants the gas exhaust.
+    enabled: AtomicBool,
+    /// The gas exhaust is what is being heard.
+    playing: AtomicBool,
+    underruns: AtomicU64,
+    /// Nothing is being solved because nothing is turning.
+    idle: AtomicBool,
+    /// No grid can be solved any more.
+    failed: AtomicBool,
+    /// Solver speed against real time, as `f32` bits; zero until measured.
+    speed_bits: AtomicU32,
+    /// Index into the grids of the one being solved.
+    grid: AtomicUsize,
+    threads: AtomicUsize,
+    /// Largest callback seen [frames].
+    callback: AtomicUsize,
+    /// Samples solved and samples the callback has taken.
+    solved: AtomicU64,
+    played: AtomicU64,
+}
+
+impl GasStats {
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Chooses the gas exhaust or the waveguide.
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the gas exhaust is what is being heard.
+    pub fn playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
+    }
+
+    /// Times the ring has run dry while playing.
+    pub fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    /// Solver speed as a multiple of real time over the last half second, or
+    /// zero before it has been measured.
+    pub fn speed(&self) -> f32 {
+        f32::from_bits(self.speed_bits.load(Ordering::Relaxed))
+    }
+
+    /// Which of the grids is being solved.
+    pub fn grid(&self) -> usize {
+        self.grid.load(Ordering::Relaxed)
+    }
+
+    pub fn threads(&self) -> usize {
+        self.threads.load(Ordering::Relaxed)
+    }
+
+    pub fn solved_samples(&self) -> u64 {
+        self.solved.load(Ordering::Relaxed)
+    }
+
+    pub fn played_samples(&self) -> u64 {
+        self.played.load(Ordering::Relaxed)
+    }
+
+    /// Samples solved and not yet taken.
+    pub fn ahead(&self) -> u64 {
+        self.solved_samples().saturating_sub(self.played_samples())
+    }
+
+    /// Samples the solver tries to stay ahead by.
+    pub fn target(&self) -> usize {
+        (self.callback.load(Ordering::Relaxed) + MARGIN).min(CAPACITY)
+    }
+}
+
+/// What the physics thread last said.
+#[derive(Debug)]
+struct State {
+    frame: ExhaustFrame,
+    cycle_hz: f64,
+    variation: f64,
+    cutout: bool,
+    version: u64,
+}
+
+#[derive(Debug)]
+struct Shared {
+    state: Mutex<State>,
+    stop: AtomicBool,
+}
+
+/// The physics thread's end. Dropping it stops the solver.
+#[derive(Debug)]
+pub struct GasFeed {
+    shared: Arc<Shared>,
+    stats: Arc<GasStats>,
+    solver: Option<JoinHandle<()>>,
+}
+
+impl GasFeed {
+    /// Takes the block's state as it now stands. `variation` is the standard
+    /// deviation of the cycle-to-cycle scatter in blowdown pressure.
+    ///
+    /// Does nothing until the block has solved a whole cycle: before that there
+    /// is no state to hand a cylinder.
+    pub fn update(&mut self, block: &EngineBlock, rpm: f64, variation: f64, cutout: bool) {
+        if !block.ring.is_primed() {
+            return;
+        }
+        let Ok(mut state) = self.shared.state.lock() else {
+            return;
+        };
+        state.frame.update(block);
+        state.cycle_hz = if rpm.is_finite() {
+            rpm.clamp(0.0, 30_000.0) / 120.0
+        } else {
+            0.0
+        };
+        state.variation = variation;
+        state.cutout = cutout;
+        state.version += 1;
+    }
+
+    pub fn stats(&self) -> &Arc<GasStats> {
+        &self.stats
+    }
+}
+
+impl Drop for GasFeed {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(solver) = self.solver.take() {
+            solver.thread().unpark();
+            let _ = solver.join();
+        }
+    }
+}
+
+/// Starts a solver for `block`'s exhaust at `sample_rate`.
+///
+/// # Errors
+///
+/// If the thread cannot be started, or the exhaust has more than [`MAX_BANKS`]
+/// tailpipes.
+pub fn start(
+    block: &EngineBlock,
+    sample_rate: f32,
+    options: &LiveOptions,
+) -> std::io::Result<(GasFeed, GasTap)> {
+    let cutouts = if block.exhaust.cutout_fitted { 2 } else { 1 };
+    // Every grid, with the cutout shut and open: built here, where the block
+    // is, so that changing over later needs nothing from it.
+    let paths: Vec<Vec<GasPath>> = options
+        .grids
+        .iter()
+        .map(|&grid| {
+            (0..cutouts)
+                .map(|open| GasPath::with_cutout(block, sample_rate, grid, open == 1))
+                .collect()
+        })
+        .collect();
+    let banks = paths
+        .first()
+        .and_then(|p| p.first())
+        .map_or(0, GasPath::mouths);
+    if banks == 0 || banks > MAX_BANKS {
+        return Err(std::io::Error::other(
+            "no live exhaust for this many mouths",
+        ));
+    }
+    let mouths = paths[0][0].mouth_radiators();
+
+    let shared = Arc::new(Shared {
+        state: Mutex::new(State {
+            frame: ExhaustFrame::new(block),
+            cycle_hz: 0.0,
+            variation: 0.0,
+            cutout: false,
+            version: 0,
+        }),
+        stop: AtomicBool::new(false),
+    });
+    let stats = Arc::new(GasStats {
+        enabled: AtomicBool::new(true),
+        playing: AtomicBool::new(false),
+        underruns: AtomicU64::new(0),
+        idle: AtomicBool::new(true),
+        failed: AtomicBool::new(false),
+        speed_bits: AtomicU32::new(0),
+        grid: AtomicUsize::new(0),
+        threads: AtomicUsize::new(options.threads.max(1)),
+        callback: AtomicUsize::new(512),
+        solved: AtomicU64::new(0),
+        played: AtomicU64::new(0),
+    });
+    let (producer, consumer) = RingBuffer::new(CAPACITY);
+    let solver = Solver {
+        shared: Arc::clone(&shared),
+        stats: Arc::clone(&stats),
+        ring: producer,
+        paths,
+        threads: options.threads.max(1),
+        sample_rate: f64::from(sample_rate),
+    };
+    let solver = thread::Builder::new()
+        .name("gas-solver".into())
+        .spawn(move || solver.run())?;
+    Ok((
+        GasFeed {
+            shared,
+            stats: Arc::clone(&stats),
+            solver: Some(solver),
+        },
+        GasTap::new(consumer, stats, mouths, sample_rate),
+    ))
+}
+
+struct Solver {
+    shared: Arc<Shared>,
+    stats: Arc<GasStats>,
+    ring: Producer<[f32; MAX_BANKS]>,
+    /// By grid, then by whether the cutout is open.
+    paths: Vec<Vec<GasPath>>,
+    threads: usize,
+    sample_rate: f64,
+}
+
+impl Solver {
+    fn run(mut self) {
+        let mut frame = None;
+        let mut seen = 0;
+        let (mut target_hz, mut cycle_hz, mut variation, mut cutout) = (0.0, 0.0, 0.0, false);
+        let mut grid = 0;
+        // The path being solved, by grid and cutout.
+        let mut current: Option<(usize, usize)> = None;
+        let (mut busy, mut measured, mut slow) = (Duration::ZERO, 0usize, 0);
+        let mut still = 0usize;
+        let mut warming = 0usize;
+        let mut out = [0.0f32; MAX_BANKS];
+
+        while !self.shared.stop.load(Ordering::Relaxed) {
+            if let Ok(state) = self.shared.state.try_lock() {
+                if state.version != seen {
+                    seen = state.version;
+                    match &mut frame {
+                        Some(frame) => ExhaustFrame::clone_from(frame, &state.frame),
+                        None => frame = Some(state.frame.clone()),
+                    }
+                    target_hz = state.cycle_hz;
+                    variation = state.variation;
+                    cutout = state.cutout;
+                }
+            }
+            // A second of standstill lets the pipes ring down.
+            let stopped = target_hz <= 0.0 && still as f64 > self.sample_rate;
+            let Some(frame) = frame.as_ref().filter(|_| !stopped && self.stats.enabled()) else {
+                self.stats.idle.store(true, Ordering::Relaxed);
+                thread::park_timeout(Duration::from_millis(5));
+                continue;
+            };
+            self.stats.idle.store(false, Ordering::Relaxed);
+            if CAPACITY - self.ring.slots() >= self.stats.target() {
+                thread::park_timeout(Duration::from_micros(700));
+                continue;
+            }
+
+            let wanted = (grid, usize::from(cutout).min(self.paths[grid].len() - 1));
+            if current != Some(wanted) {
+                if let Some((g, c)) = current {
+                    // Lets the helpers of the path left behind go.
+                    self.paths[g][c].set_threads(1);
+                }
+                self.paths[wanted.0][wanted.1].set_threads(self.threads);
+                self.stats.grid.store(grid, Ordering::Relaxed);
+                current = Some(wanted);
+                warming = WARM_UP;
+                cycle_hz = target_hz;
+                (busy, measured, slow) = (Duration::ZERO, 0, 0);
+            }
+            let path = &mut self.paths[wanted.0][wanted.1];
+            path.set_frame(frame);
+            path.set_variation(variation as f32);
+            path.tune();
+
+            let started = Instant::now();
+            for _ in 0..CHUNK {
+                // Speed glides over some 10 ms, as it does in the synth.
+                cycle_hz += (target_hz - cycle_hz) * 0.002;
+                if target_hz <= 0.0 && cycle_hz < 0.05 {
+                    cycle_hz = 0.0;
+                }
+                path.step(cycle_hz as f32, &mut out);
+                if warming > 0 {
+                    warming -= 1;
+                } else if self.ring.push(out).is_ok() {
+                    self.stats.solved.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            busy += started.elapsed();
+            measured += CHUNK;
+            still = if target_hz <= 0.0 { still + CHUNK } else { 0 };
+
+            if path.failure().is_some() {
+                // A state the solver cannot step: try the next grid from rest.
+                current = None;
+                if grid + 1 < self.paths.len() {
+                    grid += 1;
+                    continue;
+                }
+                self.stats.failed.store(true, Ordering::Relaxed);
+                self.stats.idle.store(true, Ordering::Relaxed);
+                return;
+            }
+            if measured >= WINDOW {
+                let speed = measured as f64 / self.sample_rate / busy.as_secs_f64().max(1e-9);
+                self.stats
+                    .speed_bits
+                    .store((speed as f32).to_bits(), Ordering::Relaxed);
+                slow = if speed < COMFORT { slow + 1 } else { 0 };
+                if slow >= 2 && grid + 1 < self.paths.len() {
+                    grid += 1;
+                }
+                (busy, measured) = (Duration::ZERO, 0);
+            }
+        }
+    }
+}
+
+/// The audio callback's end: it allocates nothing, locks nothing and cannot
+/// panic.
+#[derive(Debug)]
+pub struct GasTap {
+    ring: Consumer<[f32; MAX_BANKS]>,
+    stats: Arc<GasStats>,
+    /// Radiates what is put in at the mouths from outside the solver.
+    mouths: Vec<Mouth>,
+    sample_rate: f32,
+    /// The sample last taken.
+    held: [f32; MAX_BANKS],
+    /// Share of the gas in the mix, `0..=1`.
+    share: f32,
+    /// Taking samples, as against waiting for the ring to fill.
+    flowing: bool,
+    /// Dry spells counted, samples since the first of them, and samples left of
+    /// the lockout they led to.
+    strikes: u32,
+    since_strike: u32,
+    lockout: u32,
+}
+
+impl GasTap {
+    fn new(
+        ring: Consumer<[f32; MAX_BANKS]>,
+        stats: Arc<GasStats>,
+        mouths: Vec<Mouth>,
+        sample_rate: f32,
+    ) -> Self {
+        Self {
+            ring,
+            stats,
+            mouths,
+            sample_rate,
+            held: [0.0; MAX_BANKS],
+            share: 0.0,
+            flowing: false,
+            strikes: 0,
+            since_strike: 0,
+            lockout: 0,
+        }
+    }
+
+    pub fn stats(&self) -> &Arc<GasStats> {
+        &self.stats
+    }
+
+    /// Called at the head of each callback with its length in frames.
+    pub fn begin(&mut self, frames: usize) {
+        if frames > self.stats.callback.load(Ordering::Relaxed) {
+            self.stats
+                .callback
+                .store(frames.min(CAPACITY / 2), Ordering::Relaxed);
+        }
+        self.stats
+            .playing
+            .store(self.share > 0.5, Ordering::Relaxed);
+    }
+
+    /// One sample. `mouths` holds the waveguide's on entry and the mix of the
+    /// two on return; `level` is the exhaust's mix level and `pops` the
+    /// pressure that backfire and anti-lag put into each pipe [Pa], which the
+    /// gas solver does not have and which is radiated straight from the mouth.
+    #[inline]
+    pub fn mix(&mut self, mouths: &mut [f32], level: f32, pops: &[f32]) {
+        let wanted = self.stats.enabled();
+        self.lockout = self.lockout.saturating_sub(1);
+        self.since_strike = self.since_strike.saturating_add(1);
+
+        if !wanted {
+            // What is left in the ring would be stale by the time it is wanted.
+            self.flowing = false;
+            if self.share <= 0.0 && self.ring.pop().is_ok() {
+                self.stats.played.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if !self.flowing
+            && self.lockout == 0
+            && self.ring.slots() >= self.stats.target().saturating_sub(MARGIN / 2)
+        {
+            self.flowing = true;
+        }
+
+        let mut fade = FADE_SECONDS;
+        if self.flowing {
+            match self.ring.pop() {
+                Ok(sample) => {
+                    self.held = sample;
+                    self.stats.played.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    self.flowing = false;
+                    // A solver that stopped because the engine did is not late.
+                    if !self.stats.idle.load(Ordering::Relaxed) {
+                        self.strike();
+                    }
+                }
+            }
+        }
+        if !self.flowing {
+            fade = DRY_SECONDS;
+        }
+        let toward = if self.flowing && wanted { 1.0 } else { 0.0 };
+        let step = 1.0 / (fade * self.sample_rate);
+        self.share += (toward - self.share).clamp(-step, step);
+
+        for (bank, out) in mouths.iter_mut().enumerate() {
+            let Some(mouth) = self.mouths.get_mut(bank) else {
+                continue;
+            };
+            let pop = pops.get(bank).copied().unwrap_or(0.0);
+            let pop = radiate(mouth, self.sample_rate, pop) / PASCALS_PER_UNIT;
+            let gas = (self.held[bank.min(MAX_BANKS - 1)] + pop) * level;
+            *out += (gas - *out) * self.share;
+        }
+    }
+
+    fn strike(&mut self) {
+        self.stats.underruns.fetch_add(1, Ordering::Relaxed);
+        if self.since_strike as f32 > STRIKE_SECONDS * self.sample_rate {
+            self.strikes = 0;
+        }
+        if self.strikes == 0 {
+            self.since_strike = 0;
+        }
+        self.strikes += 1;
+        if self.strikes >= STRIKES {
+            self.strikes = 0;
+            self.lockout = (LOCKOUT_SECONDS * self.sample_rate) as u32;
+        }
+    }
+}
+
+/// Where a synth keeps its tap. A tap reads a queue that has one reader, so a
+/// copy of a synth has none and plays the waveguide.
+#[derive(Debug, Default)]
+pub(crate) struct Slot(pub Option<GasTap>);
+
+impl Clone for Slot {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tap() -> (Producer<[f32; MAX_BANKS]>, GasTap) {
+        let (producer, consumer) = RingBuffer::new(CAPACITY);
+        let stats = Arc::new(GasStats {
+            enabled: AtomicBool::new(true),
+            playing: AtomicBool::new(false),
+            underruns: AtomicU64::new(0),
+            idle: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            speed_bits: AtomicU32::new(0),
+            grid: AtomicUsize::new(0),
+            threads: AtomicUsize::new(1),
+            callback: AtomicUsize::new(512),
+            solved: AtomicU64::new(0),
+            played: AtomicU64::new(0),
+        });
+        let mouth = Mouth::new(48_000.0, 0.03, false, 500.0);
+        (
+            producer,
+            GasTap::new(consumer, stats, vec![mouth], 48_000.0),
+        )
+    }
+
+    /// A dry ring is counted once, and the held sample and the change back to
+    /// the waveguide are both faded, not stepped.
+    #[test]
+    fn a_dry_ring_fades_without_a_step() {
+        let (mut ring, mut tap) = tap();
+        let gas = 0.8;
+        for _ in 0..4_000 {
+            ring.push([gas; MAX_BANKS]).unwrap();
+        }
+        let waveguide = -0.3;
+        let mut previous = waveguide;
+        let mut largest = 0.0f32;
+        let mut peak_share = 0.0f32;
+        for _ in 0..10_000 {
+            let mut out = [waveguide];
+            tap.mix(&mut out, 1.0, &[0.0]);
+            largest = largest.max((out[0] - previous).abs());
+            previous = out[0];
+            peak_share = peak_share.max(tap.share);
+        }
+        assert_eq!(tap.stats.underruns(), 1);
+        assert_eq!(peak_share, 1.0);
+        assert_eq!(previous, waveguide);
+        // The whole swing over the shorter fade.
+        assert!(largest < 1.1 / (DRY_SECONDS * 48_000.0) * 1.5, "{largest}");
+    }
+
+    #[test]
+    fn repeated_dry_spells_keep_the_waveguide_on() {
+        let (mut ring, mut tap) = tap();
+        for _ in 0..STRIKES {
+            for _ in 0..1_000 {
+                ring.push([0.5; MAX_BANKS]).unwrap();
+            }
+            for _ in 0..2_000 {
+                tap.mix(&mut [0.0], 1.0, &[0.0]);
+            }
+        }
+        assert_eq!(tap.stats.underruns(), u64::from(STRIKES));
+        for _ in 0..1_000 {
+            ring.push([0.5; MAX_BANKS]).unwrap();
+        }
+        let mut out = [0.0];
+        for _ in 0..1_000 {
+            out = [0.0];
+            tap.mix(&mut out, 1.0, &[0.0]);
+        }
+        assert_eq!(out, [0.0], "played while locked out");
+    }
+
+    #[test]
+    fn a_pop_is_heard_from_the_mouth() {
+        let (mut ring, mut tap) = tap();
+        for _ in 0..4_000 {
+            ring.push([0.0; MAX_BANKS]).unwrap();
+        }
+        for _ in 0..2_000 {
+            tap.mix(&mut [0.0], 1.0, &[0.0]);
+        }
+        let mut peak = 0.0f32;
+        for i in 0..200 {
+            let mut out = [0.0];
+            let pop = if i < 20 { 5_000.0 } else { 0.0 };
+            tap.mix(&mut out, 1.0, &[pop]);
+            peak = peak.max(out[0].abs());
+        }
+        assert!(peak > 0.1, "{peak}");
+    }
+}
