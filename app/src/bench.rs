@@ -14,7 +14,7 @@ use rust_engine_sim::physics::vehicle::Gear;
 use rust_engine_sim::session::Session;
 use rust_engine_sim::ui::telemetry::{AudioHealth, Command, SimEvent, Telemetry};
 
-use crate::{tach, throttle, Options};
+use crate::{graphs, tach, throttle, Options};
 
 /// Redraw interval, so the engine is read about 30 times a second.
 const FRAME: Duration = Duration::from_millis(33);
@@ -254,7 +254,9 @@ fn centre(ui: &mut egui::Ui, telemetry: &Telemetry) {
     ui.scope_builder(UiBuilder::new().max_rect(dial_rect), |ui| {
         tach::show(ui, telemetry)
     });
-    pane(ui, curve_rect, "torque and power");
+    ui.scope_builder(UiBuilder::new().max_rect(curve_rect), |ui| {
+        graphs::curve(ui, telemetry)
+    });
     pane(ui, pressure_rect, "cylinder pressure");
     pane(ui, spectrum_rect, "spectrum");
 }

@@ -1,6 +1,7 @@
 //! Desktop front end for the engine simulator, laid out as a test bench.
 
 mod bench;
+mod graphs;
 mod tach;
 mod throttle;
 

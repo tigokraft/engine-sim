@@ -9,5 +9,6 @@ license = "MIT"
 [dependencies]
 rust-engine-sim = { path = ".." }
 eframe = "0.35"
+egui_plot = "0.36"
 anyhow = "1.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
