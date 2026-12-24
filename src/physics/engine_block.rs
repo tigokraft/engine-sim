@@ -2680,6 +2680,14 @@ impl EngineBlock {
         self.indicated_torque_at(self.master.cylinder.theta)
     }
 
+    /// Whether the logged cycle released any heat.
+    ///
+    /// Read from the ring rather than from what the ECU is commanding, so fuel
+    /// that was metered but never lit does not count.
+    pub fn is_firing(&self) -> bool {
+        self.ring.cells().iter().any(|s| s.heat_release > 0.0)
+    }
+
     /// Indicated torque the cylinders would sum to with the crank at `theta` [N m].
     ///
     /// The same quantity [`Self::instantaneous_indicated_torque`] reports, asked

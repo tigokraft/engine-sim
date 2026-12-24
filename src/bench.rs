@@ -2454,7 +2454,13 @@ impl Driveline {
         let omega = (omega + net / self.inertia.max(1e-3) * dt).max(0.0);
         self.rpm = omega * 30.0 / PI;
         self.torque = gas;
-        self.starter.update(self.rpm, dt);
+        // Compression ripple alone can carry the crank past the motor's free
+        // speed, so only an engine that is burning something is running.
+        if block.is_firing() {
+            self.starter.update(self.rpm, dt);
+        } else {
+            self.starter.overrun_time = 0.0;
+        }
     }
 
     /// Advances engine and driven-side speed one frame with a gear engaged.

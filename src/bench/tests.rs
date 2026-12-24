@@ -2336,3 +2336,25 @@ fn the_bmw_s65_file_is_the_engine_bmw_describes() {
         "{gaps:?}"
     );
 }
+
+#[test]
+fn a_fuelled_engine_starts_and_releases_its_starter() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(!driveline.starter.engaged, "the starter never released");
+    assert!(block.is_firing(), "released an engine that is not firing");
+    assert!(
+        driveline.rpm > STALL_RPM,
+        "started and then fell to {:.0} rpm",
+        driveline.rpm
+    );
+}
