@@ -1,5 +1,5 @@
 use super::*;
-use crate::analysis::cycles::synthetic::{pulses, times};
+use crate::analysis::cycles::synthetic::pulses;
 use crate::audio::filters::Noise;
 
 const FS: f64 = 24_000.0;
@@ -48,19 +48,6 @@ fn a_sweep_is_followed_and_found_to_be_a_pull() {
     };
     assert!(pull.from_hz < 55.0 && pull.to_hz > 140.0, "{pull:?}");
     assert!(found.dirty.is_empty() && found.rumble.is_empty());
-}
-
-#[test]
-fn cylinders_that_differ_are_counted_and_cylinders_that_do_not_are_not() {
-    let firing = times(500, 1.0 / 90.0, 0.0);
-    let guess = |gains: &[f64]| {
-        scan(&noisy(pulses(&firing, gains, 5.0, FS), 0.01))
-            .cylinders
-            .map(|g| g.cylinders)
-    };
-    assert_eq!(guess(&[0.45, 0.4, 0.3, 0.25]), Some(4));
-    assert_eq!(guess(&[0.45, 0.4, 0.3, 0.25, 0.35]), Some(5));
-    assert_eq!(guess(&[0.4]), None);
 }
 
 #[test]

@@ -97,15 +97,13 @@ tailpipe. The two ears are 9 cm to either side.
 `--scan` reports per file: clipped share per channel; seconds that are clipped
 or limited; seconds with over 30 % of their energy below 30 Hz (the only sign of
 wind or handling it looks for); the frequency the sound repeats at, each second,
-with confidence; smooth rises of 1.3 times or more lasting 1.5 s; a level peak
-with 10 dB either side, with the frequency after over before (under one is
-needed for a Doppler shift, though lifting off gives the same); and a cylinder
-count.
+with confidence; smooth rises of 1.3 times or more lasting 1.5 s; and a level
+peak with 10 dB either side, with the frequency after over before (under one is
+needed for a Doppler shift, though lifting off gives the same).
 
 The repeating frequency is the firing frequency, or a fraction or multiple of
-it. **The cylinder count is not reliable on real exhausts.** It is right on
-synthetic pulse trains, but on idles taken to be fours it answered 2 and 3, and
-on the V8 and on most of the unknown pack nothing.
+it. No cylinder count is given: a guess from the harmonics was right on
+synthetic pulse trains, but on real idles taken to be fours it answered 2 and 3.
 
 No measure here shows throttle position. A loud, rising engine is not evidence
 of full throttle.

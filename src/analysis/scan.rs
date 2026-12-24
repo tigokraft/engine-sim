@@ -4,10 +4,10 @@
 //!
 //! What a recording repeats at is not an engine speed. It is the firing
 //! frequency, or a multiple or fraction of it, and turning it into rev/min
-//! needs the number of cylinders, which sound gives away only where the
-//! cylinders differ from each other.
+//! needs the number of cylinders, which a scan does not try to tell: on real
+//! exhausts the sound does not give it away reliably.
 
-use crate::analysis::cycles::{period_candidates, track_cycles, Candidate};
+use crate::analysis::cycles::{period_candidates, Candidate};
 use crate::analysis::orders::{db, AverageSpectrum};
 use crate::analysis::render::Recording;
 use crate::analysis::validity::{clipped_share, limited, Clipping};
@@ -50,20 +50,6 @@ const RUMBLE_HZ: f64 = 30.0;
 
 /// Share of a window's energy under [`RUMBLE_HZ`] that marks it.
 const RUMBLE_SHARE: f64 = 0.3;
-
-/// Cylinder counts a recording is tried against.
-const CYLINDERS: [u32; 6] = [2, 3, 4, 5, 6, 8];
-
-/// Share of the cycle-to-cycle mismatch a cylinder count has to explain before
-/// it is reported.
-const EXPLAINED: f64 = 0.25;
-
-/// Shortest and longest stretch the cylinder count is read over [s].
-const STEADY_SECONDS: (f64, f64) = (2.0, 8.0);
-
-/// Most a stretch may move and still be read for the cylinder count, as a
-/// share of its frequency.
-const STEADY_SPREAD: f64 = 0.04;
 
 /// One point of a track.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,18 +96,6 @@ pub struct PassBy {
     pub shift: Option<f64>,
 }
 
-/// A cylinder count the harmonics support.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CylinderGuess {
-    pub cylinders: u32,
-    /// Share of the mismatch between successive firings explained by taking
-    /// this many at a time, times the confidence of the frequency, `0..=1`.
-    pub confidence: f64,
-    /// The frequency it was read at, taken to be the firing frequency [Hz].
-    pub firing_hz: f64,
-    pub span: Span,
-}
-
 /// Everything a scan says about one file.
 #[derive(Debug, Clone)]
 pub struct Scan {
@@ -135,7 +109,6 @@ pub struct Scan {
     pub track: Vec<Point>,
     pub pulls: Vec<Pull>,
     pub pass_by: Option<PassBy>,
-    pub cylinders: Option<CylinderGuess>,
 }
 
 /// Scans a whole recording.
@@ -181,7 +154,6 @@ pub fn scan(recording: &Recording) -> Scan {
     let track = track(&mono, rate);
     let pulls = pulls(&track);
     let pass_by = pass_by(&track);
-    let cylinders = cylinders(&mono, rate, &track);
     Scan {
         seconds,
         clipped,
@@ -190,7 +162,6 @@ pub fn scan(recording: &Recording) -> Scan {
         track,
         pulls,
         pass_by,
-        cylinders,
     }
 }
 
@@ -359,86 +330,6 @@ fn pass_by(track: &[Point]) -> Option<PassBy> {
         rise_db,
         fall_db,
         shift: before.zip(after).map(|(b, a)| a / b),
-    })
-}
-
-/// The longest stretch over which the tone holds still.
-fn steadiest(track: &[Point]) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
-    let most = (STEADY_SECONDS.1 / HOP_SECONDS) as usize;
-    for from in 0..track.len() {
-        let (mut low, mut high) = (f64::MAX, 0.0f64);
-        for (to, p) in track.iter().enumerate().skip(from).take(most) {
-            (low, high) = (low.min(p.hz), high.max(p.hz));
-            if p.confidence < TONAL || high > low * (1.0 + STEADY_SPREAD) {
-                break;
-            }
-            if best.is_none_or(|(a, b)| to - from > b - a) {
-                best = Some((from, to));
-            }
-        }
-    }
-    best.filter(|&(a, b)| (b - a) as f64 * HOP_SECONDS >= STEADY_SECONDS.0)
-}
-
-/// The multiple of `hz`, up to the eighth and inside the tracking range, that
-/// holds the most power.
-fn tallest_multiple(mono: &[f32], sample_rate: f64, hz: f64) -> f64 {
-    let window = 1 << mono.len().max(4).ilog2();
-    let spectrum = AverageSpectrum::windowed(mono, sample_rate, window);
-    let (bin, power) = (spectrum.bin_hz(), spectrum.power());
-    let line = |f: f64| {
-        let at = (f / bin).round() as usize;
-        // The frequency is only known to a per cent or two.
-        let reach = ((0.02 * f / bin) as usize).max(2);
-        power
-            .iter()
-            .take(at + reach + 1)
-            .skip(at.saturating_sub(reach))
-            .sum::<f64>()
-    };
-    (1..=8)
-        .map(|k| f64::from(k) * hz)
-        .filter(|&f| f <= TRACK_RANGE_HZ.1)
-        .max_by(|&a, &b| line(a).total_cmp(&line(b)))
-        .unwrap_or(hz)
-}
-
-/// Looks for the number of firings after which the sound repeats better than it
-/// does from one firing to the next.
-///
-/// Successive firings differ by noise and by which cylinder fired. Taking them
-/// `n` at a time removes the second where `n` is the number of cylinders, so
-/// the fewest that explain most of what any number explains is the answer.
-fn cylinders(mono: &[f32], sample_rate: f64, track: &[Point]) -> Option<CylinderGuess> {
-    let (from, to) = steadiest(track)?;
-    let points = &track[from..=to];
-    let repeats_hz = mean(points.iter().map(|p| p.hz));
-    let span = Span {
-        from: points[0].seconds,
-        to: points[points.len() - 1].seconds,
-    };
-    let part = &mono[(span.from * sample_rate) as usize..(span.to * sample_rate) as usize];
-    // Where cylinders differ, the whole cycle repeats better than a firing
-    // does and the track may sit on it; the firings still hold the tallest line.
-    let firing_hz = tallest_multiple(part, sample_rate, repeats_hz);
-    let correlation =
-        |n: u32| track_cycles(part, sample_rate, 120.0 * firing_hz / f64::from(n)).correlation;
-    let single = correlation(1);
-    let explained: Vec<(u32, f64)> = CYLINDERS
-        .iter()
-        .map(|&n| (n, (correlation(n) - single) / (1.0 - single).max(1e-6)))
-        .collect();
-    let most = explained.iter().fold(0.0f64, |a, e| a.max(e.1));
-    if most < EXPLAINED {
-        return None;
-    }
-    let &(cylinders, share) = explained.iter().find(|e| e.1 >= 0.9 * most)?;
-    Some(CylinderGuess {
-        cylinders,
-        confidence: share.min(1.0) * mean(points.iter().map(|p| p.confidence)),
-        firing_hz,
-        span,
     })
 }
 

@@ -14,8 +14,7 @@
 //!
 //! `compare_recording --scan DIR` instead reads every WAV in a folder and lists
 //! what can be told of it with nothing known: clipping, what repeats and how
-//! often, rises that look like pulls, pass-bys, rumble and, where the
-//! harmonics support it, a cylinder count.
+//! often, rises that look like pulls, pass-bys and rumble.
 //!
 //! Options:
 //!
@@ -598,13 +597,6 @@ fn report(name: &str, recording: &Recording, found: &Scan) {
             "- level peak at {:.1} s ({:.0} dB up, {:.0} dB down), frequency after/before {shift}",
             p.at, p.rise_db, p.fall_db
         );
-    }
-    match found.cylinders {
-        Some(g) => println!(
-            "- cylinders {}? (confidence {:.2}, not reliable on real exhausts) if {:.0} Hz at {:.1}-{:.1} s is the firing frequency",
-            g.cylinders, g.confidence, g.firing_hz, g.span.from, g.span.to
-        ),
-        None => println!("- cylinders: unknown"),
     }
     println!();
 }
