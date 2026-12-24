@@ -65,6 +65,7 @@ pub mod filters;
 pub mod gas_live;
 pub mod gas_path;
 pub mod ground;
+pub mod impacts;
 pub mod intake_voice;
 pub mod listening;
 pub mod propagation;
