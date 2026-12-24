@@ -772,6 +772,7 @@ fn crossover_transfers_energy_between_banks() {
     let (crossed_near, crossed_far) = far_bank_energy(Crossover::XPipe {
         position: 0.80,
         window_area: None,
+        after_silencers: 0,
     });
 
     assert!(

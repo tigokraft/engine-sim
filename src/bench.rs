@@ -428,6 +428,7 @@ impl EnginePreset {
                 crossover: Crossover::HPipe {
                     position: 0.85,
                     area: PI * 0.025 * 0.025,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::Straight],
                 tailpipe: PipeSection::from_diameter(1.5, 0.060, 600.0),
@@ -588,6 +589,7 @@ impl EnginePreset {
                 crossover: Crossover::XPipe {
                     position: 0.80,
                     window_area: None,
+                    after_silencers: 0,
                 },
                 // `Silencer::Straight` appended nothing to the chain, so this
                 // preset was acoustically a straight pipe in muffled mode by
@@ -678,6 +680,7 @@ impl EnginePreset {
                 crossover: Crossover::XPipe {
                     position: 0.75,
                     window_area: None,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::ExpansionChamber {
                     length: 0.40,
@@ -1085,6 +1088,7 @@ impl EnginePreset {
                 crossover: Crossover::HPipe {
                     position: 0.70,
                     area: PI * 0.022 * 0.022,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::ExpansionChamber {
                     length: 0.55,
@@ -1763,6 +1767,7 @@ impl EnginePreset {
                 crossover: Crossover::XPipe {
                     position: 0.70,
                     window_area: None,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::Straight],
                 tailpipe: PipeSection::from_diameter(0.70, 0.068, 700.0),
@@ -1838,6 +1843,7 @@ impl EnginePreset {
                 crossover: Crossover::XPipe {
                     position: 0.65,
                     window_area: None,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::Straight],
                 tailpipe: PipeSection::from_diameter(0.80, 0.062, 700.0),

@@ -118,10 +118,12 @@ fn every_crossover_builds_and_passes_gas() {
         Crossover::HPipe {
             position: 0.8,
             area: 1.5e-3,
+            after_silencers: 0,
         },
         Crossover::XPipe {
             position: 0.6,
             window_area: None,
+            after_silencers: 0,
         },
         Crossover::Balance180,
     ] {
@@ -514,6 +516,7 @@ fn an_x_pipe_window_passes_low_frequencies_and_keeps_high_ones_on_their_side() {
     let mut ducts = long_banks(Crossover::XPipe {
         position: 0.0,
         window_area: None,
+        after_silencers: 0,
     });
     let dt = 1.0 / 48_000.0;
     let mut mouths = [Vec::new(), Vec::new()];
@@ -617,6 +620,7 @@ fn a_cross_plane_v8_keeps_its_half_orders_at_each_x_pipe_outlet() {
     let [left, right, sum] = half_orders(Crossover::XPipe {
         position: 0.06,
         window_area: None,
+        after_silencers: 0,
     });
     assert!(sum < 1e-3 * left.min(right), "{left} {right}, summed {sum}");
     // A chamber that mixes the banks completely gives each mouth half the sum.
@@ -625,4 +629,48 @@ fn a_cross_plane_v8_keeps_its_half_orders_at_each_x_pipe_outlet() {
         mixed < 1e-3 * left.min(right),
         "{left} {right}, mixed {mixed}"
     );
+}
+
+#[test]
+fn a_crossover_sits_behind_the_silencers_it_is_told_to() {
+    let can = |length, diameter: f64| Silencer::Absorptive {
+        length,
+        area: std::f64::consts::FRAC_PI_4 * diameter * diameter,
+        packing_thickness: 0.0,
+        packing_absorption: 0.0,
+    };
+    let mut exhaust = twin_bank();
+    exhaust.silencers = vec![can(0.52, 0.08), can(0.72, 0.09)];
+    for behind in 0..=2 {
+        exhaust.crossover = Crossover::XPipe {
+            position: 0.32,
+            window_area: None,
+            after_silencers: behind,
+        };
+        let ducts = build(&exhaust, &BANKS, GAS, AMBIENT, COARSE, false);
+        // Ducts are made in the order the gas meets them.
+        let at = |length: f64| -> Vec<usize> {
+            ducts
+                .ducts
+                .iter()
+                .enumerate()
+                .filter(|(_, info)| {
+                    let duct = ducts.network.duct(info.duct);
+                    (duct.dx() * duct.cells() as f64 - length).abs() < 1e-9
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let (run, first, second) = (at(0.32), at(0.52), at(0.72));
+        assert_eq!((run.len(), first.len(), second.len()), (2, 2, 2));
+        let cans = [first, second];
+        for (i, can) in cans.iter().enumerate() {
+            if i < behind {
+                assert!(can[1] < run[0], "{behind}: {can:?} {run:?}");
+            } else {
+                assert!(can[0] > run[1], "{behind}: {can:?} {run:?}");
+            }
+        }
+        check_balance(&exhaust, &BANKS, false);
+    }
 }

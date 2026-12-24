@@ -362,6 +362,10 @@ pub struct CollectorConfig {
     pub taper_length: f64,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CrossoverConfig {
@@ -372,8 +376,16 @@ pub enum CrossoverConfig {
         /// [`Crossover::XPipe`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_area: Option<f64>,
+        /// Silencers of the list the crossover sits behind.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        after_silencers: usize,
     },
-    HPipe { position: f64, diameter: f64 },
+    HPipe {
+        position: f64,
+        diameter: f64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        after_silencers: usize,
+    },
     Balance180,
 }
 
@@ -467,6 +479,37 @@ pub struct ExhaustConfig {
     /// every turbo preset until it is given one.
     #[serde(default)]
     pub turbine: Option<TurbineConfig>,
+}
+
+impl ExhaustConfig {
+    /// What the file's types cannot rule out.
+    fn check(&self) -> Result<(), String> {
+        let after = match self.crossover {
+            CrossoverConfig::XPipe {
+                after_silencers, ..
+            }
+            | CrossoverConfig::HPipe {
+                after_silencers, ..
+            } => after_silencers,
+            CrossoverConfig::None | CrossoverConfig::Balance180 => 0,
+        };
+        let Some(ahead) = self.silencers.get(..after) else {
+            return Err(format!(
+                "crossover after_silencers is {after}, but the exhaust has {} silencers",
+                self.silencers.len()
+            ));
+        };
+        if ahead
+            .iter()
+            .any(|s| matches!(s, SilencerConfig::SharedMuffler { .. }))
+        {
+            return Err(format!(
+                "crossover after_silencers is {after}, which puts it behind the SharedMuffler, \
+                 where the banks have already met"
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -918,13 +961,20 @@ impl EngineConfig {
             Crossover::XPipe {
                 position,
                 window_area,
+                after_silencers,
             } => CrossoverConfig::XPipe {
                 position: *position,
                 window_area: *window_area,
+                after_silencers: *after_silencers,
             },
-            Crossover::HPipe { position, area } => CrossoverConfig::HPipe {
+            Crossover::HPipe {
+                position,
+                area,
+                after_silencers,
+            } => CrossoverConfig::HPipe {
                 position: *position,
                 diameter: (4.0 * area / PI).sqrt(),
+                after_silencers: *after_silencers,
             },
             Crossover::Balance180 => CrossoverConfig::Balance180,
         };
@@ -1334,13 +1384,20 @@ impl EngineConfig {
             CrossoverConfig::XPipe {
                 position,
                 window_area,
+                after_silencers,
             } => Crossover::XPipe {
                 position: *position,
                 window_area: *window_area,
+                after_silencers: *after_silencers,
             },
-            CrossoverConfig::HPipe { position, diameter } => Crossover::HPipe {
+            CrossoverConfig::HPipe {
+                position,
+                diameter,
+                after_silencers,
+            } => Crossover::HPipe {
                 position: *position,
                 area: PI * (diameter * 0.5).powi(2),
+                after_silencers: *after_silencers,
             },
             CrossoverConfig::Balance180 => Crossover::Balance180,
         };
@@ -1629,6 +1686,10 @@ impl EnginePreset {
     /// Deserializes an [`EnginePreset`] from a TOML string.
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
         let config: EngineConfig = toml::from_str(s)?;
+        config
+            .exhaust
+            .check()
+            .map_err(<toml::de::Error as serde::de::Error>::custom)?;
         Ok(config.to_preset())
     }
 
