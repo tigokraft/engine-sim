@@ -10,9 +10,10 @@
 //!
 //! # Two bands, one crossover
 //!
-//! Above [`CROSSOVER_HZ`] the head is what answers: the force on it goes into
-//! the modes of the casting by the energy balance, as a valve seating does (see
-//! [`crate::audio::impacts`]).
+//! Above [`CROSSOVER_HZ`] the pressure goes into the modes of the casting (see
+//! [`crate::audio::impacts`]), each cylinder's where its bore is on the head.
+//! The band about every mode carries the curve, by a gain of its own beside the
+//! one a valve seating uses, through the same filter.
 //!
 //! Below it the casting has no modes, and [`LowBand`] puts the curve on the
 //! cylinders' summed pressures.
@@ -196,6 +197,9 @@ impl LowBand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::orders::fft;
+    use crate::audio::impacts::{drive_points, Casting, CastingRadiator, BORE_CENTRE};
+    use crate::audio::structure::StructuralSpec;
     use std::f64::consts::TAU;
 
     const FS: f32 = 48_000.0;
@@ -253,5 +257,65 @@ mod tests {
                 assert!((got - want).abs() < 2.0, "{fs} {hz}: {got} against {want}");
             }
         }
+    }
+
+    fn s65() -> Casting {
+        Casting::of(
+            &StructuralSpec::new(202.0, 0.092, 4).with_bore_spacing(0.098),
+            2,
+        )
+    }
+
+    /// Power in each bin of `x` up to half the sample rate, the two sides
+    /// together.
+    fn spectrum(mut re: Vec<f64>) -> Vec<f64> {
+        let size = re.len();
+        let mut im = vec![0.0; size];
+        let twiddle: Vec<(f64, f64)> = (0..size / 2)
+            .map(|k| {
+                let (s, c) = (-TAU * k as f64 / size as f64).sin_cos();
+                (c, s)
+            })
+            .collect();
+        fft(&mut re, &mut im, &twiddle);
+        (0..size / 2)
+            .map(|k| 2.0 * (re[k] * re[k] + im[k] * im[k]) / (size * size) as f64)
+            .collect()
+    }
+
+    #[test]
+    fn cylinders_at_different_places_sound_different() {
+        const SIZE: usize = 1 << 16;
+        let points = drive_points(&[0, 0, 0, 0, 1, 1, 1, 1]);
+        let third_octaves = |cylinder: usize| {
+            let mut radiator = CastingRadiator::new(FS, &s65(), &points);
+            let forces = vec![0.0f32; points.len()];
+            let mut row = vec![0.0f32; points.len()];
+            let got = spectrum(
+                (0..SIZE)
+                    .map(|n| {
+                        row[cylinder * 3 + BORE_CENTRE] = if n == 0 { 1.0e5 } else { 0.0 };
+                        f64::from(radiator.process(&forces, &row))
+                    })
+                    .collect(),
+            );
+            let bin = f64::from(FS) / SIZE as f64;
+            (0..12)
+                .map(|band| {
+                    let low = 400.0 * 2f64.powf(f64::from(band) / 3.0);
+                    let first = (low / bin) as usize;
+                    let last = (low * 2f64.cbrt() / bin) as usize;
+                    10.0 * got[first..last].iter().sum::<f64>().log10()
+                })
+                .collect::<Vec<f64>>()
+        };
+        // Neighbours on one head.
+        let apart = third_octaves(0)
+            .iter()
+            .zip(third_octaves(1))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        println!("apart {apart:.1}");
+        assert!(apart > 3.0, "{apart}");
     }
 }

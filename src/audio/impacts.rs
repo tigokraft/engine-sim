@@ -25,6 +25,10 @@
 //! whose band levels are those, so it has the ring of a casting and the level
 //! of the balance.
 //!
+//! Gas pressure does not go by the balance. It rings the same modes through the
+//! same filters, at levels that carry the structure attenuation curve instead
+//! (see [`crate::audio::gas_force`]).
+//!
 //! # Where each force lands
 //!
 //! A head is a plate over its bank's bores, and mode `(m, n)` of it has the
@@ -36,6 +40,7 @@
 //! listener is not solved; it is a seeded sign.
 
 use crate::audio::filters::{Biquad, BiquadCoeffs, Noise};
+use crate::audio::gas_force::cylinder_share;
 use crate::audio::structure::StructuralSpec;
 use std::f64::consts::{PI, TAU};
 
@@ -477,10 +482,15 @@ struct CastingMode {
     filter: Biquad,
     /// Level and shape at the listener [Pa/N].
     gain: f32,
+    /// Force on the mode that stands for one pascal of gas pressure [N/Pa]:
+    /// the gain the gas wants over [`Self::gain`].
+    gas: f32,
 }
 
-/// The heads as banks of resonances: forces in newtons at places on them,
-/// pascals at one metre out.
+/// The heads as banks of resonances: forces in newtons and gas pressures in
+/// pascals at places on them, pascals at one metre out. A mode has one filter
+/// and two levels, the energy balance for a force and the structure
+/// attenuation for a pressure.
 #[derive(Debug, Clone)]
 pub struct CastingRadiator {
     modes: Vec<CastingMode>,
@@ -520,17 +530,22 @@ impl CastingRadiator {
         all
     }
 
-    /// Pressure at one metre over this sample for a force at each drive
-    /// point [Pa].
+    /// Pressure at one metre over this sample for a force [N] and a gas
+    /// pressure [Pa] at each drive point [Pa].
     #[inline]
-    pub fn process(&mut self, forces: &[f32]) -> f32 {
+    pub fn process(&mut self, forces: &[f32], pressures: &[f32]) -> f32 {
         let mut out = 0.0;
         for (mode, row) in self
             .modes
             .iter_mut()
             .zip(self.shapes.chunks(self.points.max(1)))
         {
-            let drive: f32 = row.iter().zip(forces).map(|(s, f)| s * f).sum();
+            let drive: f32 = row
+                .iter()
+                .zip(forces)
+                .zip(pressures)
+                .map(|((s, f), p)| s * (f + mode.gas * p))
+                .sum();
             out += mode.filter.process(drive) * mode.gain;
         }
         out
@@ -583,6 +598,46 @@ fn draw_bank(sample_rate: f32, casting: &Casting, bank: usize, modes: &mut Vec<C
         .iter()
         .map(|&f| BiquadCoeffs::bandpass(sample_rate, f as f32, q as f32))
         .collect();
+    let gains_for = |target: &dyn Fn(f64) -> f64| {
+        band_gains(sample_rate, spacing, &frequencies, &coefficients, target)
+    };
+    let gains = gains_for(&|f| casting.pressure_per_force_squared(f));
+    let gas_gains = gains_for(&cylinder_share);
+
+    let drawn = frequencies.into_iter().zip(coefficients);
+    for ((hz, c), (gain, gas_gain)) in drawn.zip(gains.into_iter().zip(gas_gains)) {
+        let nearest = (0..orders.len()).min_by(|&a, &b| {
+            (orders[a].1 - hz)
+                .abs()
+                .total_cmp(&(orders[b].1 - hz).abs())
+        });
+        let order = nearest.map_or((1, 0), |i| orders.swap_remove(i).0);
+        // The mode shape at the listener has either sign.
+        let sign = if noise.next_unit() < 0.5 { -1.0 } else { 1.0 };
+        modes.push(CastingMode {
+            bank,
+            hz,
+            order,
+            filter: Biquad::new(c),
+            gain: (sign * gain) as f32,
+            gas: (gas_gain / gain) as f32,
+        });
+    }
+}
+
+/// The gain of each mode that makes the band about it carry `target`, the mean
+/// square pressure at one metre per mean square drive, for a drive anywhere on
+/// the plate. Mode shapes are orthogonal over it, so there the modes' powers
+/// add.
+fn band_gains(
+    sample_rate: f32,
+    spacing: f64,
+    frequencies: &[f64],
+    coefficients: &[BiquadCoeffs],
+    target: &dyn Fn(f64) -> f64,
+) -> Vec<f64> {
+    let (low, high) = CASTING_BAND_HZ;
+    let high = high.min(0.45 * f64::from(sample_rate));
     // Each mode stands for the stretch of spectrum nearest it, and a bandpass
     // of unit peak passes `pi/2 eta f` of bandwidth.
     let count = frequencies.len();
@@ -599,48 +654,28 @@ fn draw_bank(sample_rate: f32, casting: &Casting, bank: usize, modes: &mut Vec<C
                 0.5 * (frequencies[i] + frequencies[i + 1])
             };
             let f = frequencies[i];
-            let power = casting.pressure_per_force_squared(f) * (above - below)
-                / (0.5 * PI * CASTING_LOSS_FACTOR * f);
+            let power = target(f) * (above - below) / (0.5 * PI * CASTING_LOSS_FACTOR * f);
             power.sqrt()
         })
         .collect();
     level_bands(
         sample_rate,
-        casting,
         spacing,
-        &frequencies,
-        &coefficients,
+        frequencies,
+        coefficients,
+        target,
         &mut gains,
     );
-
-    for ((hz, c), gain) in frequencies.into_iter().zip(coefficients).zip(gains) {
-        let nearest = (0..orders.len()).min_by(|&a, &b| {
-            (orders[a].1 - hz)
-                .abs()
-                .total_cmp(&(orders[b].1 - hz).abs())
-        });
-        let order = nearest.map_or((1, 0), |i| orders.swap_remove(i).0);
-        // The mode shape at the listener has either sign.
-        let sign = if noise.next_unit() < 0.5 { -1.0 } else { 1.0 };
-        modes.push(CastingMode {
-            bank,
-            hz,
-            order,
-            filter: Biquad::new(c),
-            gain: (sign * gain) as f32,
-        });
-    }
+    gains
 }
 
-/// Trims the gains until the band about every mode carries what the energy
-/// balance says, for a force anywhere on the plate. Mode shapes are orthogonal
-/// over it, so there the modes' powers add.
+/// Trims the gains until the band about every mode carries `target`.
 fn level_bands(
     sample_rate: f32,
-    casting: &Casting,
     spacing: f64,
     frequencies: &[f64],
     coefficients: &[BiquadCoeffs],
+    target: &dyn Fn(f64) -> f64,
     gains: &mut [f64],
 ) {
     const POINTS: usize = 1_600;
@@ -676,7 +711,7 @@ fn level_bands(
             let (mut want, mut have) = (0.0, 0.0);
             for (k, &f) in grid.iter().enumerate() {
                 if (f - centre).abs() <= (0.25 * centre).max(spacing) {
-                    want += casting.pressure_per_force_squared(f) * f;
+                    want += target(f) * f;
                     have += got[k];
                 }
             }
@@ -820,9 +855,10 @@ mod tests {
         }
         let mut radiator = CastingRadiator::new(FS, casting, &points);
         let mut row = vec![0.0f32; points.len()];
+        let silent = row.clone();
         let mut play = |x: f32, at: usize| {
             row[at] = x;
-            let out = radiator.process(&row);
+            let out = radiator.process(&row, &silent);
             row[at] = 0.0;
             f64::from(out)
         };

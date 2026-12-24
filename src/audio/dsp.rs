@@ -3385,6 +3385,8 @@ pub struct EngineSynth {
     casting: CastingRadiator,
     /// Force at each drive point of the heads this sample [N].
     head_forces: Vec<f32>,
+    /// Gas pressure at each drive point of the heads this sample [Pa].
+    head_pressures: Vec<f32>,
     starter: StarterVoice,
     knock: KnockVoice,
     propagation: PropagationModel,
@@ -3467,7 +3469,7 @@ pub struct EngineSynth {
     gas_pressure: Vec<f32>,
     /// What scales each gas pressure out when its cylinder stops firing [-].
     force_gate: Vec<f32>,
-    /// Keeps each cylinder's gas force above the crossover for the casting.
+    /// Keeps each gas pressure above the crossover for the casting.
     head_pass: Vec<Crossover>,
     /// The block under the summed pressures, below it.
     low_band: LowBand,
@@ -3723,6 +3725,7 @@ impl EngineSynth {
                 &drive_points(&config.cylinders.iter().map(|t| t.bank).collect::<Vec<_>>()),
             ),
             head_forces: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
+            head_pressures: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
             starter: StarterVoice::new(fs),
             knock: KnockVoice::new(fs),
             propagation,
@@ -3912,6 +3915,7 @@ impl EngineSynth {
         self.casting.reset();
         self.burn_change.fill([0.0; CYCLE_TABLE]);
         self.gas_pressure.fill(0.0);
+        self.head_pressures.fill(0.0);
         self.force_gate.fill(0.0);
         self.head_pass.iter_mut().for_each(Crossover::reset);
         self.low_band.reset();
@@ -4555,28 +4559,27 @@ impl EngineSynth {
             impacts.step(turned, cycle_hz);
             self.head_forces.copy_from_slice(impacts.forces());
         }
-        let bore = self.config.structure.bore as f32;
-        let piston = std::f32::consts::FRAC_PI_4 * bore * bore;
-        for (cylinder, (&pressure, pass)) in self
+        // Knock is a pressure in the chamber like any other, so it is added to
+        // its cylinder's.
+        let knock = self.knock.process(&mut self.noise) * KNOCK_PRESSURE_AMPLITUDE;
+        for (cylinder, (&gas, pass)) in self
             .gas_pressure
             .iter()
             .zip(&mut self.head_pass)
             .enumerate()
         {
-            self.head_forces[cylinder * POINTS_PER_CYLINDER + BORE_CENTRE] +=
-                pass.process(pressure * piston);
-        }
-        // Knock is a pressure in the chamber like any other, so it pushes on
-        // the same head: its amplitude over the whole bore.
-        let knock = self.knock.process(&mut self.noise) * KNOCK_PRESSURE_AMPLITUDE;
-        if let Some(force) = self
-            .head_forces
-            .get_mut(self.knocking * POINTS_PER_CYLINDER + BORE_CENTRE)
-        {
-            *force += knock * piston;
+            let pressure = if cylinder == self.knocking {
+                gas + knock
+            } else {
+                gas
+            };
+            self.head_pressures[cylinder * POINTS_PER_CYLINDER + BORE_CENTRE] =
+                pass.process(pressure);
         }
         let casing = (self.config.structure_level / STRUCTURE_LEVEL) as f32;
-        let struck = (self.casting.process(&self.head_forces)
+        let struck = (self
+            .casting
+            .process(&self.head_forces, &self.head_pressures)
             + self.low_band.process(self.gas_pressure.iter().sum::<f32>() + knock))
             * casing
             / PASCALS_PER_UNIT;
