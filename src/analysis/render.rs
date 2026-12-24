@@ -76,6 +76,9 @@ pub struct RenderPlan<'a> {
     pub environment: Environment,
     /// The grid of the gas solver's exhaust, or `None` for the waveguide's.
     pub gas_exhaust: Option<Grid>,
+    /// Multipliers on the exhaust and on the block's radiation, for hearing
+    /// one of them or the intake alone.
+    pub mix: (f64, f64),
 }
 
 impl<'a> RenderPlan<'a> {
@@ -89,6 +92,7 @@ impl<'a> RenderPlan<'a> {
             sample_rate: OFFLINE_RATE,
             environment: Environment::default(),
             gas_exhaust: None,
+            mix: (1.0, 1.0),
         }
     }
 
@@ -107,6 +111,13 @@ impl<'a> RenderPlan<'a> {
     /// Scales the synth's master gain.
     pub fn with_gain(mut self, gain: f64) -> Self {
         self.gain = gain;
+        self
+    }
+
+    /// Scales the exhaust and the block's radiation; `(0.0, 0.0)` leaves the
+    /// intake, and any compressor, alone.
+    pub fn with_mix(mut self, exhaust: f64, block: f64) -> Self {
+        self.mix = (exhaust, block);
         self
     }
 
@@ -139,6 +150,8 @@ impl<'a> RenderPlan<'a> {
             .synth_config(&block, self.sample_rate)
             .with_induction(self.induction);
         config.master_gain *= self.gain;
+        config.exhaust_level *= self.mix.0;
+        config.structure_level *= self.mix.1;
         let mut synth = EngineSynth::new(config);
         if let Some(grid) = self.gas_exhaust {
             synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));

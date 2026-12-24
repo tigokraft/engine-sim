@@ -20,6 +20,8 @@
 //! - [`ui`] — the `ratatui` dashboard: gauges, a live P-V diagram, torque and
 //!   power curves traced as the engine sweeps, and a spectrum of the audio the
 //!   device is actually playing.
+//! - [`session`] — the thread that runs the rig, behind a handle a front end
+//!   holds.
 //! - [`analysis`] — the measurement harness: order tracking and resonance peak
 //!   picking over a rendered buffer, so a change in timbre can be read as a
 //!   number rather than argued about.
@@ -40,4 +42,5 @@ pub mod audio;
 pub mod bench;
 pub mod environment;
 pub mod physics;
+pub mod session;
 pub mod ui;
