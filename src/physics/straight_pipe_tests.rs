@@ -350,12 +350,13 @@ fn mouth_filter_reflection(ka: f64) -> f64 {
     r.0.hypot(r.1)
 }
 
-/// Whether the chain matches the theory for every `ka` up to `limit`.
-fn open_end_error(limit: f64) {
+/// Whether the chain matches the theory for every `ka` up to `limit` on each
+/// of the `grids`.
+fn open_end_error(limit: f64, grids: &[f64]) {
     let rows: Vec<_> = LEVINE_SCHWINGER.iter().filter(|r| r.0 <= limit).collect();
     let kas: Vec<f64> = rows.iter().map(|r| r.0).collect();
     let mut worst = (0.0f64, 0.0f64);
-    for dx in [0.020, 0.010] {
+    for &dx in grids {
         for (row, got) in rows.iter().zip(open_end_of_the_chain(dx, &kas)) {
             println!(
                 "{} mm, ka {}: |R| {:.4} against {:.4}, end correction {:.4} a against {:.4}; unused Mouth::reflect |R| {:.4}",
@@ -381,13 +382,18 @@ fn open_end_error(limit: f64) {
 
 #[test]
 fn an_open_end_is_a_pressure_release_one_end_correction_out_at_long_waves() {
-    open_end_error(0.1);
+    open_end_error(0.1, &[0.020, 0.010]);
 }
 
 #[test]
-#[ignore = "known gap: the duct's open end reflects everything at every ka"]
-fn an_open_end_follows_levine_and_schwinger_up_to_ka_of_two() {
-    open_end_error(2.0);
+fn an_open_end_follows_levine_and_schwinger_up_to_ka_of_two_on_a_10_mm_grid() {
+    open_end_error(2.0, &[0.010]);
+}
+
+#[test]
+#[ignore = "waiting for a finer grid: 20 mm keeps only 22 % of a 1.5 kHz pulse over this path"]
+fn an_open_end_follows_levine_and_schwinger_up_to_ka_of_two_on_a_20_mm_grid() {
+    open_end_error(2.0, &[0.020]);
 }
 
 /// Power a mouth radiates over the power arriving at it, through the gas
