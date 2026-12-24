@@ -987,6 +987,8 @@ pub struct PropagationModel {
     /// Whether the paths above reach the listener at all. A closed cabin stands
     /// in their way.
     direct_path: bool,
+    /// The car's outline around the sources, for the walls of a room.
+    body: Option<CarBody>,
 }
 
 impl PropagationModel {
@@ -1013,6 +1015,7 @@ impl PropagationModel {
             surroundings: None,
             path_ground: true,
             direct_path: true,
+            body: None,
         }
     }
 
@@ -1044,6 +1047,7 @@ impl PropagationModel {
             .map(|path| path.with_body(body, false))
             .collect();
         self.block_path = self.block_path.with_body(body, false);
+        self.body = body;
         self
     }
 
@@ -1063,10 +1067,12 @@ impl PropagationModel {
             .chain(&self.other_intake_paths)
             .map(|path| path.aperture)
             .collect();
+        let body = self.body.map(|body| (body, self.tailpipe_paths.len()));
         let room = |room: Room| {
-            Surroundings::Room(Box::new(RoomAcoustics::new(
+            Surroundings::Room(Box::new(RoomAcoustics::around_body(
                 &room,
                 &sources,
+                body,
                 &self.listener,
                 sample_rate,
             )))

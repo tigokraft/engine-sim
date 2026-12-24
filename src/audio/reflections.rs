@@ -17,12 +17,13 @@
 
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
+use crate::audio::car_body::{CarBody, Radiators};
 use crate::audio::filters::{flush, Biquad, BiquadCoeffs};
 use crate::audio::propagation::{
     directivity_cutoff, distance, dot, normalize, Aperture, Listener, SPEED_OF_SOUND_AIR,
 };
 use crate::audio::room::{
-    Body, Room, Spectrum, AIR_ATTENUATION_DB_PER_M, BANDS, OCTAVE_CENTRES_HZ,
+    Body, Image, Room, Spectrum, AIR_ATTENUATION_DB_PER_M, BANDS, OCTAVE_CENTRES_HZ,
 };
 
 /// The mixing time, after which a room is taken as diffuse, is `sqrt(V)`
@@ -290,6 +291,8 @@ struct Emitter {
     /// Its power relative to an omnidirectional source in free space with the
     /// same pressure at 1 m, per band.
     power: Spectrum,
+    /// Where the body lets it out: the aperture itself without one.
+    points: Radiators,
 }
 
 /// Magnitude at `frequency` of an aperture's beaming toward `angle`.
@@ -327,11 +330,67 @@ struct Solved {
     tail: Option<(Vec<Tap>, Tail)>,
 }
 
+/// Where a path from `from` towards `to` first meets a wall of `room`, or `to`.
+fn first_wall(room: &Room, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    let mut nearest = 1.0f32;
+    for (face, _) in room.faces.iter().enumerate().filter(|(_, a)| a.is_some()) {
+        let axis = face / 2;
+        let wall = if face % 2 == 0 {
+            room.lo[axis]
+        } else {
+            room.hi[axis]
+        };
+        let along = to[axis] - from[axis];
+        if along.abs() > 1.0e-6 {
+            let t = (wall - from[axis]) / along;
+            if t > 1.0e-4 {
+                nearest = nearest.min(t);
+            }
+        }
+    }
+    std::array::from_fn(|i| from[i] + nearest * (to[i] - from[i]))
+}
+
+/// What the body leaves of one image path in each band: its first leg, from the
+/// source to the first wall, and its last, from the last wall to the ear. The
+/// ways round a leg are added by their powers, and their detours' delays are
+/// left out.
+fn past_body(
+    room: &Room,
+    body: &CarBody,
+    source: [f32; 3],
+    image: &Image,
+    ear: [f32; 3],
+) -> Spectrum {
+    let mut left = [1.0; BANDS];
+    // Unfolding mirrors an axis once for every reflection off its walls.
+    let departing: [f32; 3] = std::array::from_fn(|i| {
+        let odd = (image.bounces[2 * i] + image.bounces[2 * i + 1]) % 2 == 1;
+        let along = ear[i] - image.position[i];
+        source[i] + if odd { -along } else { along }
+    });
+    let legs = [
+        (source, first_wall(room, source, departing)),
+        (first_wall(room, ear, image.position), ear),
+    ];
+    for (from, to) in legs {
+        let arrivals = body.arrivals(from, to, false);
+        if !arrivals.is_free() {
+            let kept = arrivals.power_sum(distance(from, to));
+            for (band, gain) in left.iter_mut().zip(kept) {
+                *band *= gain;
+            }
+        }
+    }
+    left
+}
+
 /// Lists the images of order `first_order` and up, and feeds the rest of each
 /// emitter's sound to the tail.
 fn solve(
     room: &Room,
     emitters: &[Emitter],
+    body: Option<&CarBody>,
     listener: &Listener,
     beyond_direct: f32,
     first_order: u32,
@@ -346,31 +405,39 @@ fn solve(
         let aperture = emitter.aperture;
         let reach = distance(aperture.position, listener.position) + beyond_direct;
         for (taps, ear) in early.iter_mut().zip([left, right]) {
-            for image in room.images(aperture.position, aperture.facing, ear, reach) {
-                if image.order() < first_order {
-                    continue;
-                }
-                let r = image.path.max(0.1);
-                let angle = off_axis(image.facing, image.position, ear);
-                let gain = std::array::from_fn(|band| {
-                    if band >= BANDS {
-                        return 0.0;
+            for point in emitter.points.points() {
+                let source = point.aperture;
+                for image in room.images(source.position, source.facing, ear, reach) {
+                    if image.order() < first_order {
+                        continue;
                     }
-                    let walls: f32 = room
-                        .faces
-                        .iter()
-                        .zip(image.bounces)
-                        .filter_map(|(face, n)| face.map(|a| (1.0 - a[band]).sqrt().powi(n as i32)))
-                        .product();
-                    let air = 10f32.powf(-AIR_ATTENUATION_DB_PER_M[band] * r / 20.0);
-                    let beam = beaming(&aperture, angle, OCTAVE_CENTRES_HZ[band], sample_rate);
-                    walls * air * beam / r
-                });
-                taps.push(Tap {
-                    from,
-                    delay: samples(image.path),
-                    gain,
-                });
+                    let r = image.path.max(0.1);
+                    let angle = off_axis(image.facing, image.position, ear);
+                    let shadow = body.map_or([1.0; BANDS], |body| {
+                        past_body(room, body, point.seen_from, &image, ear)
+                    });
+                    let gain = std::array::from_fn(|band| {
+                        if band >= BANDS {
+                            return 0.0;
+                        }
+                        let walls: f32 = room
+                            .faces
+                            .iter()
+                            .zip(image.bounces)
+                            .filter_map(|(face, n)| {
+                                face.map(|a| (1.0 - a[band]).sqrt().powi(n as i32))
+                            })
+                            .product();
+                        let air = 10f32.powf(-AIR_ATTENUATION_DB_PER_M[band] * r / 20.0);
+                        let beam = beaming(&source, angle, OCTAVE_CENTRES_HZ[band], sample_rate);
+                        walls * air * beam / r * shadow[band] * point.amplitude
+                    });
+                    taps.push(Tap {
+                        from,
+                        delay: samples(image.path),
+                        gain,
+                    });
+                }
             }
         }
         if let Some(tail) = &tail {
@@ -418,13 +485,30 @@ impl RoomAcoustics {
     /// The direct sound is not included: it has its own path, with the
     /// filtering the open air applies to it.
     pub fn new(room: &Room, sources: &[Aperture], listener: &Listener, sample_rate: f32) -> Self {
+        Self::around_body(room, sources, None, listener, sample_rate)
+    }
+
+    /// [`Self::new`] with a car's body round the sources, of which the first
+    /// `tailpipes` end outside it.
+    pub fn around_body(
+        room: &Room,
+        sources: &[Aperture],
+        body: Option<(CarBody, usize)>,
+        listener: &Listener,
+        sample_rate: f32,
+    ) -> Self {
         let emitters: Vec<Emitter> = sources
             .iter()
-            .map(|&aperture| Emitter {
+            .enumerate()
+            .map(|(i, &aperture)| Emitter {
                 aperture,
                 power: std::array::from_fn(|band| {
                     beaming_power(&aperture, OCTAVE_CENTRES_HZ[band], sample_rate)
                 }),
+                points: body.map_or_else(
+                    || Radiators::bare(aperture),
+                    |(body, tailpipes)| body.radiators(aperture, i < tailpipes),
+                ),
             })
             .collect();
         let beyond_direct = if room.is_enclosed() {
@@ -433,7 +517,16 @@ impl RoomAcoustics {
             OPEN_REACH
         };
         // Order zero is the direct sound, which is somebody else's.
-        let solved = solve(room, &emitters, listener, beyond_direct, 1, sample_rate);
+        let body = body.map(|(body, _)| body);
+        let solved = solve(
+            room,
+            &emitters,
+            body.as_ref(),
+            listener,
+            beyond_direct,
+            1,
+            sample_rate,
+        );
         Self::assemble(solved, sources.len(), Vec::new(), sample_rate)
     }
 
@@ -490,14 +583,24 @@ impl RoomAcoustics {
                         }
                     }
             });
+            let aperture = Aperture::new(position, 1.0e-6, [0.0, 0.0, 1.0]);
             emitters.push(Emitter {
-                aperture: Aperture::new(position, 1.0e-6, [0.0, 0.0, 1.0]),
+                aperture,
                 // The coincident image doubles the radiated power.
                 power: [2.0; BANDS],
+                points: Radiators::bare(aperture),
             });
         }
         let beyond_direct = CABIN_FREE_PATHS * cabin.mean_free_path();
-        let solved = solve(cabin, &emitters, listener, beyond_direct, 0, sample_rate);
+        let solved = solve(
+            cabin,
+            &emitters,
+            None,
+            listener,
+            beyond_direct,
+            0,
+            sample_rate,
+        );
         Self::assemble(solved, sources.len(), panel_feeds, sample_rate)
     }
 
