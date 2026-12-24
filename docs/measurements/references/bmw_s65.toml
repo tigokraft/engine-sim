@@ -1,0 +1,79 @@
+# Published figures and recording numbers for engines/bmw_s65.toml, read by
+# examples/report_card.rs. Every section is optional.
+
+[peaks]
+power_kw = 309.0
+power_rpm = 8300.0
+torque_nm = 400.0
+torque_rpm = 3900.0
+# No torque curve has been published here. One may be given as
+# curve = [[rpm, newton_metres], ...]
+
+[recording]
+url = "https://www.youtube.com/watch?v=FGt5XhAFTQY"
+caveats = [
+    "E92 M3 on a dyno, camera behind the car",
+    "low cut under about 150 Hz",
+    "level control likely: only shares and ratios mean anything",
+]
+# The render's totals are taken from here up too.
+low_cut_hz = 150.0
+# Columns of octaves_db and orders_db, both in dB of the total.
+octave_hz = [63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0]
+orders = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
+
+[[recording.speeds]]
+rpm = 2500.0
+firing_share = 57.0
+other_share = 11.0
+band_crest_db = 12.8
+octaves_db = [-31.0, -7.0, -7.0, -4.0, -10.0, -16.0, -22.0]
+orders_db = [-90.0, -41.0, -33.0, -37.0, -23.0, -33.0, -7.0, -28.0, -7.0, -8.0, -19.0]
+
+[[recording.speeds]]
+rpm = 3500.0
+firing_share = 67.0
+other_share = 11.0
+band_crest_db = 12.6
+octaves_db = [-28.0, -21.0, -4.0, -4.0, -9.0, -13.0, -18.0]
+orders_db = [-45.0, -40.0, -28.0, -35.0, -22.0, -28.0, -5.0, -20.0, -6.0, -16.0, -25.0]
+
+[[recording.speeds]]
+rpm = 4500.0
+firing_share = 26.0
+other_share = 32.0
+band_crest_db = 10.7
+octaves_db = [-31.0, -20.0, -12.0, -6.0, -5.0, -8.0, -11.0]
+orders_db = [-43.0, -32.0, -21.0, -28.0, -20.0, -26.0, -14.0, -19.0, -9.0, -17.0, -13.0]
+
+[[recording.speeds]]
+rpm = 5500.0
+firing_share = 45.0
+other_share = 30.0
+band_crest_db = 11.0
+octaves_db = [-31.0, -21.0, -16.0, -4.0, -5.0, -9.0, -12.0]
+orders_db = [-32.0, -27.0, -24.0, -21.0, -28.0, -22.0, -5.0, -15.0, -11.0, -17.0, -26.0]
+
+[[recording.speeds]]
+rpm = 6500.0
+firing_share = 48.0
+other_share = 26.0
+band_crest_db = 10.9
+octaves_db = [-31.0, -21.0, -15.0, -3.0, -9.0, -8.0, -11.0]
+orders_db = [-32.0, -24.0, -25.0, -21.0, -22.0, -18.0, -3.0, -14.0, -17.0, -20.0, -28.0]
+
+[[recording.speeds]]
+rpm = 7000.0
+firing_share = 48.0
+other_share = 29.0
+band_crest_db = 11.0
+octaves_db = [-33.0, -20.0, -18.0, -3.0, -8.0, -9.0, -11.0]
+orders_db = [-35.0, -25.0, -21.0, -23.0, -25.0, -22.0, -4.0, -14.0, -19.0, -20.0, -24.0]
+
+[[recording.speeds]]
+rpm = 8300.0
+firing_share = 48.0
+other_share = 33.0
+band_crest_db = 11.0
+octaves_db = [-30.0, -24.0, -14.0, -3.0, -7.0, -8.0, -11.0]
+orders_db = [-30.0, -26.0, -24.0, -15.0, -25.0, -19.0, -4.0, -12.0, -15.0, -22.0, -26.0]
