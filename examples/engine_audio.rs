@@ -4,7 +4,14 @@
 //! cargo run --release --example engine_audio
 //! cargo run --release --example engine_audio -- --offline engine.wav
 //! cargo run --release --example engine_audio -- --seconds 20 --gain 0.3
+//! cargo run --release --example engine_audio -- --listen tailpipe --env garage
+//! cargo run --release --example engine_audio -- --listen 0,-6,1.7 --env street
 //! ```
+//!
+//! `--listen` takes `beside`, `tailpipe`, `chase`, `trackside`, `engine-bay`,
+//! `driver` or `x,y,z` in metres (X right, Y forward, Z up from the road under
+//! the middle of the car); `--env` takes `asphalt`, `grass`, `garage`, `dyno`,
+//! `street` or `cabin`.
 //!
 //! Live mode opens the default output device and feeds it from a 240 Hz physics
 //! loop, printing the stream's health once a second. Offline mode hands the same
@@ -19,6 +26,11 @@
 //!   would look like.
 //!
 //! Offline mode needs no audio hardware, so it is the mode to run in CI.
+//!
+//! Offline only: `--gas` plays the exhaust from the gas solver (`--cell-mm L`
+//! sets its grid, 20 by default), `--preset NAME` takes a catalogue engine
+//! instead of the demo's, and `--rpm R` holds that speed at `--throttle T`
+//! (0.06 by default) instead of running the drive cycle.
 
 use std::env;
 use std::path::Path;
@@ -28,10 +40,12 @@ use anyhow::{Context, Result};
 
 use rust_engine_sim::analysis::render::{RenderPlan, PHYSICS_HZ};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
+use rust_engine_sim::audio::listening::Listening;
 use rust_engine_sim::audio::{EngineAudio, Induction, SnapshotSource, SynthConfig};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::compressor::FrameSize;
+use rust_engine_sim::physics::gas_exhaust::build::Grid;
 use rust_engine_sim::physics::intake::ForcedInductionSpec;
 use rust_engine_sim::physics::turbine::BearingType;
 
@@ -101,8 +115,7 @@ fn drive_cycle(seconds: f64) -> RenderScript {
 // Live playback
 // ---------------------------------------------------------------------------
 
-fn run_live(seconds: f64, gain: f64) -> Result<()> {
-    let preset = demo_preset();
+fn run_live(preset: EnginePreset, seconds: f64, gain: f64) -> Result<()> {
     let script = drive_cycle(seconds);
     let mut block = preset.block(Environment::default());
     let dt = 1.0 / PHYSICS_HZ;
@@ -114,6 +127,7 @@ fn run_live(seconds: f64, gain: f64) -> Result<()> {
     // whatever the device negotiates before building the synth.
     let mut config = SynthConfig::from_block(&block, 48_000.0).with_induction(preset.induction);
     config.master_gain *= gain;
+    config.listening = preset.listening;
 
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
     let info = audio.info().clone();
@@ -203,6 +217,12 @@ fn main() -> Result<()> {
     let mut seconds: f64 = 12.0;
     let mut gain: f64 = 1.0;
     let mut offline: Option<String> = None;
+    let mut listening = Listening::default();
+    let mut gas = false;
+    let mut cell_mm: f64 = 20.0;
+    let mut named: Option<String> = None;
+    let mut rpm: Option<f64> = None;
+    let mut throttle: f64 = 0.06;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -210,8 +230,23 @@ fn main() -> Result<()> {
             "--offline" => offline = Some(args.next().unwrap_or_else(|| "engine.wav".into())),
             "--seconds" => seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(seconds),
             "--gain" => gain = args.next().and_then(|v| v.parse().ok()).unwrap_or(gain),
+            "--listen" => {
+                listening.position = args.next().context("--listen needs a value")?.parse()?
+            }
+            "--env" => {
+                listening.environment = args.next().context("--env needs a value")?.parse()?
+            }
+            "--gas" => gas = true,
+            "--cell-mm" => cell_mm = args.next().context("--cell-mm needs a value")?.parse()?,
+            "--preset" => named = Some(args.next().context("--preset needs a name")?),
+            "--rpm" => rpm = Some(args.next().context("--rpm needs a value")?.parse()?),
+            "--throttle" => throttle = args.next().context("--throttle needs a value")?.parse()?,
             "--help" | "-h" => {
-                println!("engine_audio [--offline FILE] [--seconds N] [--gain G]");
+                println!(
+                    "engine_audio [--offline FILE] [--seconds N] [--gain G] \
+                     [--listen NAME|x,y,z] [--env NAME] [--gas] [--cell-mm L] \
+                     [--preset NAME] [--rpm R] [--throttle T]"
+                );
                 return Ok(());
             }
             other => eprintln!("ignoring unknown argument: {other}"),
@@ -220,15 +255,43 @@ fn main() -> Result<()> {
     let seconds = seconds.clamp(0.5, 600.0);
     let gain = gain.clamp(0.0, 4.0);
 
+    let mut preset = match &named {
+        None => demo_preset(),
+        Some(name) => EnginePreset::catalogue()
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .with_context(|| format!("no preset '{name}'"))?,
+    };
+    preset.listening = listening;
+    let listener = listening.listener(&preset.aperture_positions)?;
+    let [x, y, z] = listener.position;
+    println!(
+        "listening at {} ({x:.2}, {y:.2}, {z:.2}) m in {}",
+        listening.position, listening.environment
+    );
+
     match offline {
-        None => run_live(seconds, gain),
+        None if gas || rpm.is_some() => anyhow::bail!("--gas and --rpm need --offline"),
+        None => run_live(preset, seconds, gain),
         Some(path) => {
-            let preset = demo_preset();
-            let script = drive_cycle(seconds);
-            let render = RenderPlan::new(&preset, &script)
+            let script = match rpm {
+                None => drive_cycle(seconds),
+                Some(rpm) => RenderScript::new(
+                    "held",
+                    "one speed held",
+                    vec![Segment::hold(seconds, rpm, throttle)],
+                ),
+            };
+            let mut plan = RenderPlan::new(&preset, &script)
                 .with_induction(preset.induction)
-                .with_gain(gain)
-                .render();
+                .with_gain(gain);
+            if gas {
+                plan = plan.with_gas_exhaust(Grid {
+                    cell_length: cell_mm * 1e-3,
+                    ..Grid::default()
+                });
+            }
+            let render = plan.render();
             let report = render.continuity();
 
             render.write_wav(Path::new(&path))?;
@@ -244,6 +307,10 @@ fn main() -> Result<()> {
                 "  render time       {:.2} s  ({:.0}x real time)",
                 render.cost.wall_seconds,
                 render.cost.realtime_multiple()
+            );
+            println!(
+                "  synth alone       {:.1} % of one core",
+                render.cost.synth_core_load() * 100.0
             );
             println!("\n== continuity ==");
             println!("  peak              {:.4}", report.peak);

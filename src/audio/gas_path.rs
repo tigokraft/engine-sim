@@ -1,0 +1,177 @@
+//! The gas solver's exhaust as a source in the mix.
+//!
+//! [`GasExhaust`] gives the mass flow through each mouth. Outside, a mouth small
+//! against the wavelength is a monopole, `p = mdot' / (4 pi r)`, and it stops
+//! gaining 6 dB an octave where `ka` passes one: exactly what [`Mouth`] makes
+//! of the wave a linear open end would have had arriving at it,
+//! `p+ = c mdot / (2 A)`. What comes out here is that pressure at one metre
+//! [Pa], divided by [`PASCALS_PER_UNIT`] for the mix.
+//!
+//! What a 1D model cannot make is turbulence. The valves' jets are injected
+//! inside the network; the jet leaving each mouth radiates straight into the
+//! open and is added here. See [`jet`](crate::physics::gas_exhaust::jet).
+//!
+//! Not on this path: backfire and anti-lag pops, noise from collectors and area
+//! steps, and a cutout opening while the engine runs.
+
+use std::f32::consts::TAU;
+
+use crate::audio::radiation::{
+    reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
+};
+use crate::physics::engine_block::EngineBlock;
+use crate::physics::gas_duct::DuctError;
+use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
+use crate::physics::gas_exhaust::GasExhaust;
+
+/// Sound pressure that one unit of the mix stands for [Pa].
+///
+/// With the default master gain of 0.2, full scale is then 100 Pa. The other
+/// layers of the mix are not calibrated in pascals, so this also fixes their
+/// balance against the exhaust, and nothing has measured that balance.
+pub const PASCALS_PER_UNIT: f32 = 20.0;
+
+/// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
+/// built for that distance and `sample_rate` [Pa].
+fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
+    // [`Mouth`] is levelled to a reference mouth; this takes that back off.
+    let to_pascals = REFERENCE_MOUTH_RADIUS * reference_transmission() / (2.0 * REFERENCE_DISTANCE);
+    // Its transmission is one less a one-pole lowpass, which below the corner
+    // differentiates over `(1 - a) / a` samples where the mouth wants
+    // `1 / (omega_c T)`: 2 dB short for a 60 mm pipe at 48 kHz. Putting that
+    // back also brings the top of the band to unity.
+    let step = TAU * mouth.corner_hz() / sample_rate;
+    let a = 1.0 - (-step).exp();
+    let discrete = a / ((1.0 - a) * step);
+    mouth.step(incident).1 * to_pascals * discrete
+}
+
+/// The gas exhaust and its mouths.
+#[derive(Debug, Clone)]
+pub struct GasPath {
+    exhaust: GasExhaust,
+    mouths: Vec<Mouth>,
+    jets: Vec<JetNoise>,
+    /// The ambient gas's speed of sound and characteristic impedance.
+    ambient: (f64, f64),
+    flow: Vec<f64>,
+    sample_rate: f32,
+    failure: Option<DuctError>,
+}
+
+impl GasPath {
+    /// The exhaust of `block` on a grid of `grid`, heard at `sample_rate`.
+    pub fn new(block: &EngineBlock, sample_rate: f32, grid: Grid) -> Self {
+        let exhaust = GasExhaust::new(block, f64::from(sample_rate), grid, false);
+        let banks = exhaust.mouths();
+        let mouths = (0..banks)
+            .map(|bank| {
+                let radius = (exhaust.mouth_area(bank) / std::f64::consts::PI).sqrt();
+                Mouth::new(
+                    sample_rate,
+                    radius as f32,
+                    block.exhaust.tailpipe_flanged,
+                    exhaust.mouth_gas(bank).sound_speed as f32,
+                )
+            })
+            .collect();
+        Self {
+            exhaust,
+            mouths,
+            jets: (0..banks)
+                .map(|bank| JetNoise::new(f64::from(sample_rate), 0xBB67_AE85 + bank as u32))
+                .collect(),
+            ambient: {
+                let t = block.environment.temperature;
+                let c = (1.4 * 287.05 * t).sqrt();
+                (c, block.environment.pressure / (287.05 * t) * c)
+            },
+            flow: vec![0.0; banks],
+            sample_rate,
+            failure: None,
+        }
+    }
+
+    /// Takes the block's state as it now stands.
+    pub fn update(&mut self, block: &EngineBlock) {
+        self.exhaust.update(block);
+    }
+
+    /// Standard deviation of the cycle-to-cycle scatter in blowdown pressure.
+    pub fn set_variation(&mut self, sigma: f32) {
+        self.exhaust.set_variation(f64::from(sigma));
+    }
+
+    /// Retunes each mouth to the gas now in it.
+    pub fn tune(&mut self) {
+        for (bank, mouth) in self.mouths.iter_mut().enumerate() {
+            mouth.tune(self.exhaust.mouth_gas(bank).sound_speed as f32);
+        }
+    }
+
+    /// Why the gas solver stopped, if it did. The path is silent from then on.
+    pub fn failure(&self) -> Option<DuctError> {
+        self.failure
+    }
+
+    /// One sample: each mouth's pressure at one metre, in mix units.
+    pub fn step(&mut self, cycle_hz: f32, out: &mut [f32]) {
+        out.fill(0.0);
+        if self.failure.is_some() {
+            return;
+        }
+        self.exhaust.set_cycle_hz(f64::from(cycle_hz));
+        if let Err(error) = self.exhaust.next_sample(&mut self.flow) {
+            self.failure = Some(error);
+            return;
+        }
+        for (bank, out) in out.iter_mut().enumerate().take(self.mouths.len()) {
+            let gas = self.exhaust.mouth_gas(bank);
+            let area = self.exhaust.mouth_area(bank) as f32;
+            let (density, c) = (gas.density as f32, gas.sound_speed as f32);
+            let flow = self.flow[bank] as f32;
+            let incident = c * flow / (2.0 * area);
+            let pulse = radiate(&mut self.mouths[bank], self.sample_rate, incident);
+            let jet = free_jet(
+                f64::from(flow),
+                f64::from((flow.abs() / (density * area)).min(c)),
+                2.0 * f64::from(area / std::f32::consts::PI).sqrt(),
+                self.ambient.0,
+            );
+            // Spread over a sphere of the reference radius.
+            let sphere = 4.0 * std::f64::consts::PI * f64::from(REFERENCE_DISTANCE).powi(2);
+            let mean_square = jet.power * self.ambient.1 / sphere;
+            let noise = self.jets[bank].next(mean_square, jet.peak_hz) as f32;
+            *out = (pulse + noise) / PASCALS_PER_UNIT;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    /// Far below `ka = 1` the mouth is a monopole.
+    #[test]
+    fn a_slow_flow_radiates_as_a_monopole() {
+        let (rate, c, radius) = (48_000.0f32, 600.0f32, 0.03f32);
+        let area = PI * radius * radius;
+        let mut mouth = Mouth::new(rate, radius, false, c);
+        let (hz, amplitude) = (100.0f32, 0.05f32);
+        let mut peak = 0.0f32;
+        for i in 0..48_000 {
+            let flow = amplitude * (TAU * hz * i as f32 / rate).sin();
+            let p = radiate(&mut mouth, rate, c * flow / (2.0 * area));
+            if i > 4_800 {
+                peak = peak.max(p.abs());
+            }
+        }
+        let monopole = TAU * hz * amplitude / (4.0 * PI);
+        assert!(
+            (peak / monopole - 1.0).abs() < 0.02,
+            "{peak} against {monopole}"
+        );
+    }
+}

@@ -15,9 +15,11 @@ use anyhow::{Context, Result};
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
+use crate::audio::gas_path::GasPath;
 use crate::audio::{Induction, SnapshotSource};
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
+use crate::physics::gas_exhaust::build::Grid;
 
 /// Physics updates per second.
 ///
@@ -72,6 +74,8 @@ pub struct RenderPlan<'a> {
     pub sample_rate: f32,
     /// Ambient conditions the block is solved in.
     pub environment: Environment,
+    /// The grid of the gas solver's exhaust, or `None` for the waveguide's.
+    pub gas_exhaust: Option<Grid>,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -84,7 +88,14 @@ impl<'a> RenderPlan<'a> {
             gain: 1.0,
             sample_rate: OFFLINE_RATE,
             environment: Environment::default(),
+            gas_exhaust: None,
         }
+    }
+
+    /// Plays the exhaust from the gas solver on `grid`.
+    pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
+        self.gas_exhaust = Some(grid);
+        self
     }
 
     /// Fits — or removes — an induction, overriding the preset's.
@@ -112,6 +123,7 @@ impl<'a> RenderPlan<'a> {
         // Prime the phase ring so the first snapshot describes a running engine
         // rather than a cylinder full of ambient air.
         let idle = self.script.start_rpm();
+        block.throttle = self.script.at(0.0).1.throttle;
         for _ in 0..PRIME_STEPS {
             block.update(dt, idle);
         }
@@ -122,6 +134,9 @@ impl<'a> RenderPlan<'a> {
             .with_induction(self.induction);
         config.master_gain *= self.gain;
         let mut synth = EngineSynth::new(config);
+        if let Some(grid) = self.gas_exhaust {
+            synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
+        }
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
         // anything is listening to it, and they have to agree.
@@ -144,8 +159,10 @@ impl<'a> RenderPlan<'a> {
             let (rpm, controls) = self.script.at(step as f64 * dt);
             speeds.push(rpm);
 
+            block.throttle = controls.throttle;
             block.update(dt, rpm);
             synth.set_snapshot(&source.sample(&block, rpm, dt, controls));
+            synth.update_gas_exhaust(&block);
 
             let entered = Instant::now();
             synth.render(&mut chunk, CHANNELS);
@@ -154,6 +171,10 @@ impl<'a> RenderPlan<'a> {
             samples.extend_from_slice(&chunk);
         }
         let wall_seconds = started.elapsed().as_secs_f64();
+        if let Some(error) = synth.gas_exhaust_failure() {
+            // Silence in a measurement would read as a result.
+            panic!("the gas exhaust failed: {error}");
+        }
 
         let sample_rate = self.sample_rate as f64;
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
@@ -527,6 +548,7 @@ pub fn read_wav(path: &Path) -> Result<Recording> {
 mod tests {
     use super::*;
     use crate::analysis::script;
+    use crate::analysis::script::Segment;
 
     /// The claim the whole harness rests on: a rerun is the same run.
     ///
@@ -673,5 +695,22 @@ mod tests {
         };
         assert_eq!(render.mono(), vec![0.5, 0.5]);
         assert!((render.cost.synth_core_load() - 0.5).abs() < 1e-12);
+    }
+
+    /// A shut plate takes charge out of the cylinder, so the exhaust is quieter.
+    #[test]
+    fn a_throttled_block_renders_quieter_than_a_wide_open_one() {
+        let preset = EnginePreset::cross_plane_v8();
+        let rms = |throttle| {
+            let script =
+                RenderScript::new("idle", "idle", vec![Segment::hold(1.0, 800.0, throttle)]);
+            RenderPlan::new(&preset, &script)
+                .with_induction(Induction::NaturallyAspirated)
+                .render()
+                .continuity()
+                .rms
+        };
+        let (open, shut) = (rms(1.0), rms(0.06));
+        assert!(shut < 0.8 * open, "throttled {shut} against open {open}");
     }
 }

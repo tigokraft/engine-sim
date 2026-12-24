@@ -34,7 +34,11 @@
 //! xorshift. Two renders of one script on one build are bit-identical, which is
 //! what makes a difference between two builds attributable to the build.
 
+pub mod compare;
+pub mod cycles;
 pub mod orders;
 pub mod render;
+pub mod scan;
 pub mod script;
 pub mod timbre;
+pub mod validity;

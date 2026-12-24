@@ -755,3 +755,24 @@ fn crest_factor_does_not_move_with_output_gain() {
         loud - quiet
     );
 }
+
+#[test]
+fn a_longer_window_reads_the_half_orders_of_an_idle() {
+    // 780 rpm: order 3.5 and order 4 are 6.5 Hz apart.
+    let fs = 48_000.0;
+    let samples: Vec<f32> = (0..(6.0 * fs) as usize)
+        .map(|n| {
+            let t = n as f64 / fs;
+            let tone = |order: f64| (std::f64::consts::TAU * order * 13.0 * t).sin();
+            (0.5 * tone(4.0) + 0.05 * tone(3.5)) as f32
+        })
+        .collect();
+    let rpm = RpmCurve::constant(780.0);
+    let balance = track_windowed(&samples, fs, &rpm, &[3.5, 4.0], 65_536).line_balance(4.0);
+    let half = balance.at(3.5).expect("resolved");
+    assert!((half + 20.0).abs() < 0.3, "{half} dB");
+    assert!(track(&samples, fs, &rpm, &[3.5, 4.0])
+        .line_balance(4.0)
+        .at(3.5)
+        .is_none());
+}

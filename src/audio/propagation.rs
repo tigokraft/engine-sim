@@ -28,6 +28,10 @@
 use std::f32::consts::PI;
 
 use crate::audio::filters::{DelayLine, OnePole};
+use crate::audio::ground::{SoftGround, GRASS_FLOW_RESISTIVITY};
+use crate::audio::listening::AcousticEnvironment;
+use crate::audio::reflections::RoomAcoustics;
+use crate::audio::room::{Body, Room};
 
 /// Speed of sound in ambient air at reference conditions (20 °C, 101.3 kPa) [m/s].
 pub const SPEED_OF_SOUND_AIR: f32 = 343.2;
@@ -265,7 +269,8 @@ pub struct Listener {
 }
 
 impl Default for Listener {
-    /// Default listener position 1.8 m behind vehicle center, 1.2 m above ground.
+    /// Beside the car: 1 m right of and 0.5 m behind the vehicle centre, 1.2 m
+    /// above the ground, with no cabin around it.
     fn default() -> Self {
         Self {
             position: [1.0, -0.5, 1.2],
@@ -318,6 +323,10 @@ pub struct AperturePath {
     right_ground: DelayLine,
     left_ground_filter: OnePole,
     right_ground_filter: OnePole,
+    left_ground_directivity: OnePole,
+    right_ground_directivity: OnePole,
+    left_ground_air: OnePole,
+    right_ground_air: OnePole,
     pub ground_reflection: bool,
     pub directivity: bool,
     /// Velocity vector of the aperture [m/s] (X right, Y forward, Z up).
@@ -329,7 +338,9 @@ impl AperturePath {
     pub fn new(aperture: Aperture, sample_rate: f32) -> Self {
         let max_samples =
             (MAX_PROPAGATION_DISTANCE / SPEED_OF_SOUND_AIR * sample_rate) as usize + 64;
-        let max_ground_samples = (10.0 / SPEED_OF_SOUND_AIR * sample_rate) as usize + 64;
+        // A bounce off the ground travels further than the direct sound, by up
+        // to twice the lower of the two heights.
+        let max_ground_samples = max_samples + (10.0 / SPEED_OF_SOUND_AIR * sample_rate) as usize;
         Self {
             aperture,
             sample_rate,
@@ -343,6 +354,10 @@ impl AperturePath {
             right_ground: DelayLine::with_max_delay(max_ground_samples),
             left_ground_filter: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
             right_ground_filter: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
+            left_ground_directivity: OnePole::new(sample_rate, 0.45 * sample_rate),
+            right_ground_directivity: OnePole::new(sample_rate, 0.45 * sample_rate),
+            left_ground_air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
+            right_ground_air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
             ground_reflection: true,
             directivity: true,
             velocity: [0.0, 0.0, 0.0],
@@ -400,6 +415,10 @@ impl AperturePath {
         self.right_ground.reset();
         self.left_ground_filter.reset();
         self.right_ground_filter.reset();
+        self.left_ground_directivity.reset();
+        self.right_ground_directivity.reset();
+        self.left_ground_air.reset();
+        self.right_ground_air.reset();
     }
 
     /// Delays one input sample by the physical path length to each ear.
@@ -422,7 +441,11 @@ impl AperturePath {
         (self.left_delay.read(d_left), self.right_delay.read(d_right))
     }
 
-    /// Propagates sample through ground reflection, path delay, directivity, air absorption, and distance attenuation.
+    /// Propagates a sample to each ear: directly, and by way of the ground.
+    ///
+    /// The bounce is sound from the source's image below the road, so it has
+    /// that longer path's delay, spreading, air absorption and direction out of
+    /// the aperture, and on top of them what the road takes.
     #[inline]
     pub fn step_propagated(&mut self, sample: f32, listener: &Listener) -> (f32, f32) {
         let (left_ear, right_ear) = listener.ears();
@@ -431,52 +454,19 @@ impl AperturePath {
         let angle_left = self.aperture.angle_to(left_ear);
         let angle_right = self.aperture.angle_to(right_ear);
 
-        let (ground_left, ground_right) =
-            if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
-                let delta_r_left = ground_path_difference(self.aperture.position, left_ear);
-                let delta_r_right = ground_path_difference(self.aperture.position, right_ear);
-
-                let comp = self.left_ground_filter.phase_delay_samples();
-                let d_ground_left = (1.0
-                    + path_delay_samples(delta_r_left, SPEED_OF_SOUND_AIR, self.sample_rate)
-                    - comp)
-                    .clamp(1.0, self.left_ground.max_delay());
-                let d_ground_right = (1.0
-                    + path_delay_samples(delta_r_right, SPEED_OF_SOUND_AIR, self.sample_rate)
-                    - comp)
-                    .clamp(1.0, self.right_ground.max_delay());
-
-                self.left_ground.push(sample);
-                self.right_ground.push(sample);
-
-                let refl_l = self
-                    .left_ground_filter
-                    .process(self.left_ground.read(d_ground_left));
-                let refl_r = self
-                    .right_ground_filter
-                    .process(self.right_ground.read(d_ground_right));
-
-                (
-                    sample + GROUND_REFLECTION_COEFF * refl_l,
-                    sample + GROUND_REFLECTION_COEFF * refl_r,
-                )
-            } else {
-                (sample, sample)
-            };
-
         let d_left = (1.0 + path_delay_samples(r_left, SPEED_OF_SOUND_AIR, self.sample_rate))
             .clamp(1.0, self.left_delay.max_delay());
         let d_right = (1.0 + path_delay_samples(r_right, SPEED_OF_SOUND_AIR, self.sample_rate))
             .clamp(1.0, self.right_delay.max_delay());
 
-        self.left_delay.push(ground_left);
-        self.right_delay.push(ground_right);
+        self.left_delay.push(sample);
+        self.right_delay.push(sample);
 
         let del_left = self.left_delay.read(d_left);
         let del_right = self.right_delay.read(d_right);
 
+        let fc = self.aperture.corner_hz(SPEED_OF_SOUND_AIR);
         let (dir_left, dir_right) = if self.directivity {
-            let fc = self.aperture.corner_hz(SPEED_OF_SOUND_AIR);
             self.left_directivity.set_cutoff(
                 self.sample_rate,
                 directivity_cutoff(angle_left, fc, self.sample_rate),
@@ -499,8 +489,54 @@ impl AperturePath {
         self.right_air
             .set_cutoff(self.sample_rate, air_absorption_cutoff(r_right));
 
-        let left = self.left_air.process(dir_left) * distance_attenuation(r_left);
-        let right = self.right_air.process(dir_right) * distance_attenuation(r_right);
+        let mut left = self.left_air.process(dir_left) * distance_attenuation(r_left);
+        let mut right = self.right_air.process(dir_right) * distance_attenuation(r_right);
+
+        if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
+            // Each ear as the source's image sees it.
+            let below = |ear: [f32; 3]| [ear[0], ear[1], -ear[2]];
+            let (left_image, right_image) = (below(left_ear), below(right_ear));
+            let comp = self.left_ground_filter.phase_delay_samples();
+            let sample_rate = self.sample_rate;
+            let aperture = self.aperture;
+            let directivity = self.directivity;
+
+            let bounce = |image: [f32; 3],
+                          delay: &mut DelayLine,
+                          road: &mut OnePole,
+                          beam: &mut OnePole,
+                          air: &mut OnePole| {
+                let r = aperture.distance_to(image);
+                let d = (1.0 + path_delay_samples(r, SPEED_OF_SOUND_AIR, sample_rate) - comp)
+                    .clamp(1.0, delay.max_delay());
+                delay.push(sample);
+                let mut x = road.process(delay.read(d));
+                if directivity {
+                    beam.set_cutoff(
+                        sample_rate,
+                        directivity_cutoff(aperture.angle_to(image), fc, sample_rate),
+                    );
+                    x = beam.process(x);
+                }
+                air.set_cutoff(sample_rate, air_absorption_cutoff(r));
+                GROUND_REFLECTION_COEFF * air.process(x) * distance_attenuation(r)
+            };
+
+            left += bounce(
+                left_image,
+                &mut self.left_ground,
+                &mut self.left_ground_filter,
+                &mut self.left_ground_directivity,
+                &mut self.left_ground_air,
+            );
+            right += bounce(
+                right_image,
+                &mut self.right_ground,
+                &mut self.right_ground_filter,
+                &mut self.right_ground_directivity,
+                &mut self.right_ground_air,
+            );
+        }
 
         (left, right)
     }
@@ -585,6 +621,38 @@ impl Default for AperturePositions {
     }
 }
 
+/// What the surroundings add to the direct paths.
+#[derive(Debug, Clone)]
+enum Surroundings {
+    Ground(Box<SoftGround>),
+    Room(Box<RoomAcoustics>),
+}
+
+impl Surroundings {
+    #[inline]
+    fn push(&mut self, source: usize, sample: f32) {
+        match self {
+            Self::Ground(ground) => ground.push(source, sample),
+            Self::Room(room) => room.push(source, sample),
+        }
+    }
+
+    #[inline]
+    fn mix(&mut self) -> (f32, f32) {
+        match self {
+            Self::Ground(ground) => ground.mix(),
+            Self::Room(room) => room.mix(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Ground(ground) => ground.reset(),
+            Self::Room(room) => room.reset(),
+        }
+    }
+}
+
 /// Acoustic propagation model placing vehicle radiator apertures in 3D space relative to a listener.
 #[derive(Debug, Clone)]
 pub struct PropagationModel {
@@ -596,6 +664,13 @@ pub struct PropagationModel {
     pub intake_path: AperturePath,
     /// Acoustic path from engine block structure.
     pub block_path: AperturePath,
+    surroundings: Option<Surroundings>,
+    /// Whether the paths above do their own bounce off the road. Every other
+    /// environment solves its floor among its surroundings.
+    path_ground: bool,
+    /// Whether the paths above reach the listener at all. A closed cabin stands
+    /// in their way.
+    direct_path: bool,
 }
 
 impl PropagationModel {
@@ -618,7 +693,58 @@ impl PropagationModel {
             tailpipe_paths,
             intake_path,
             block_path,
+            surroundings: None,
+            path_ground: true,
+            direct_path: true,
         }
+    }
+
+    /// Puts the car and the listener, where they now stand, in `environment`.
+    ///
+    /// Open air over asphalt is what [`Self::new`] already models. The walls
+    /// and ground of the others are solved here, once, so they suit a car that
+    /// is not moving. Whether the listener can be there at all is
+    /// [`crate::audio::listening::Listening::listener`]'s question, asked before
+    /// this.
+    pub fn with_environment(mut self, environment: AcousticEnvironment) -> Self {
+        let sample_rate = self.intake_path.sample_rate;
+        let sources: Vec<Aperture> = self
+            .tailpipe_paths
+            .iter()
+            .chain([&self.intake_path, &self.block_path])
+            .map(|path| path.aperture)
+            .collect();
+        let room = |room: Room| {
+            Surroundings::Room(Box::new(RoomAcoustics::new(
+                &room,
+                &sources,
+                &self.listener,
+                sample_rate,
+            )))
+        };
+        self.surroundings = match environment {
+            AcousticEnvironment::Asphalt => None,
+            AcousticEnvironment::Grass => Some(Surroundings::Ground(Box::new(SoftGround::new(
+                &sources,
+                &self.listener,
+                GRASS_FLOW_RESISTIVITY,
+                sample_rate,
+            )))),
+            AcousticEnvironment::Garage => Some(room(Room::garage())),
+            AcousticEnvironment::Dyno => Some(room(Room::dyno_cell())),
+            AcousticEnvironment::Street => Some(room(Room::street())),
+            AcousticEnvironment::Cabin => Some(Surroundings::Room(Box::new(RoomAcoustics::cabin(
+                &Room::cabin(),
+                &Body::car(),
+                &sources,
+                &self.listener,
+                sample_rate,
+            )))),
+        };
+        self.path_ground = environment == AcousticEnvironment::Asphalt;
+        self.direct_path = environment != AcousticEnvironment::Cabin;
+        self.set_direct_monitoring(false);
+        self
     }
 
     /// Resets all internal delay lines and filters.
@@ -628,6 +754,9 @@ impl PropagationModel {
         }
         self.intake_path.reset();
         self.block_path.reset();
+        if let Some(surroundings) = &mut self.surroundings {
+            surroundings.reset();
+        }
     }
 
     /// Sets common vehicle velocity vector [m/s] for all engine apertures.
@@ -651,13 +780,14 @@ impl PropagationModel {
     /// Configures direct monitoring (dyno / open-air / near-field),
     /// which bypasses off-axis aperture directivity shadowing and ground comb filtering.
     pub fn set_direct_monitoring(&mut self, direct: bool) {
+        let ground = self.path_ground && !direct;
         for path in &mut self.tailpipe_paths {
-            path.ground_reflection = !direct;
+            path.ground_reflection = ground;
             path.directivity = !direct;
         }
-        self.intake_path.ground_reflection = !direct;
+        self.intake_path.ground_reflection = ground;
         self.intake_path.directivity = !direct;
-        self.block_path.ground_reflection = !direct;
+        self.block_path.ground_reflection = ground;
         self.block_path.directivity = !direct;
     }
 
@@ -684,7 +814,21 @@ impl PropagationModel {
         let mut left = 0.0f32;
         let mut right = 0.0f32;
 
+        // Sources are numbered tailpipes first, then intake, then block, as
+        // `with_environment` listed them.
+        let mut emit = |source: usize, sample: f32, path: &mut AperturePath| {
+            if let Some(surroundings) = &mut self.surroundings {
+                surroundings.push(source, sample);
+            }
+            if self.direct_path {
+                let (l, r) = path.step_propagated(sample, &self.listener);
+                left += l;
+                right += r;
+            }
+        };
+
         let num_paths = self.tailpipe_paths.len().max(1);
+        let tailpipes = self.tailpipe_paths.len();
         for (i, path) in self.tailpipe_paths.iter_mut().enumerate() {
             let mut sample = 0.0f32;
             for (bank_idx, &p) in tailpipe_pressures.iter().enumerate() {
@@ -692,22 +836,16 @@ impl PropagationModel {
                     sample += p;
                 }
             }
-            let (l, r) = path.step_propagated(sample, &self.listener);
+            emit(i, sample, path);
+        }
+        emit(tailpipes, intake_pressure, &mut self.intake_path);
+        emit(tailpipes + 1, block_pressure, &mut self.block_path);
+
+        if let Some(surroundings) = &mut self.surroundings {
+            let (l, r) = surroundings.mix();
             left += l;
             right += r;
         }
-
-        let (in_l, in_r) = self
-            .intake_path
-            .step_propagated(intake_pressure, &self.listener);
-        left += in_l;
-        right += in_r;
-
-        let (bl_l, bl_r) = self
-            .block_path
-            .step_propagated(block_pressure, &self.listener);
-        left += bl_l;
-        right += bl_r;
 
         (left, right)
     }
@@ -1167,6 +1305,85 @@ mod tests {
         );
     }
 
+    /// The direct sound and the bounce, summed exactly: each a delay, `1/r`
+    /// spreading and the one-pole filters that path's distance and angle call
+    /// for.
+    fn two_paths(aperture: &Aperture, ear: [f32; 3], hz: f64, sample_rate: f32) -> (f64, f64) {
+        let turn = std::f64::consts::TAU * hz / f64::from(sample_rate);
+        // Response of `y += a (x - y)` as (magnitude, phase).
+        let one_pole = |cutoff: f32| {
+            let cutoff = f64::from(cutoff.clamp(1.0, 0.45 * sample_rate));
+            let a = 1.0 - (-std::f64::consts::TAU * cutoff / f64::from(sample_rate)).exp();
+            let (re, im) = (1.0 - (1.0 - a) * turn.cos(), (1.0 - a) * turn.sin());
+            (a / re.hypot(im), -im.atan2(re))
+        };
+        let path = |point: [f32; 3], lead: f32, extra: (f64, f64), gain: f64| {
+            let r = aperture.distance_to(point);
+            let beam = one_pole(directivity_cutoff(
+                aperture.angle_to(point),
+                aperture.corner_hz(SPEED_OF_SOUND_AIR),
+                sample_rate,
+            ));
+            let air = one_pole(air_absorption_cutoff(r));
+            let magnitude = gain * beam.0 * air.0 * extra.0 * f64::from(distance_attenuation(r));
+            // The line holds the newest sample at a delay of one.
+            let delay = f64::from(r / SPEED_OF_SOUND_AIR * sample_rate - lead);
+            let phase = beam.1 + air.1 + extra.1 - turn * delay;
+            (magnitude * phase.cos(), magnitude * phase.sin())
+        };
+        let direct = path(ear, 0.0, (1.0, 0.0), 1.0);
+        let road = OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ);
+        let bounce = path(
+            [ear[0], ear[1], -ear[2]],
+            road.phase_delay_samples(),
+            one_pole(GROUND_ABSORPTION_CUTOFF_HZ),
+            f64::from(GROUND_REFLECTION_COEFF),
+        );
+        (direct.0 + bounce.0, direct.1 + bounce.1)
+    }
+
+    #[test]
+    fn the_output_is_the_sum_of_the_direct_path_and_the_bounce() {
+        let sample_rate = 48_000.0;
+        // A mouth facing down, so that the two paths leave it at very different
+        // angles, heard from over it and from along the road.
+        let aperture = Aperture::new([0.0, 0.0, 0.35], PI * 0.03 * 0.03, [0.0, 0.0, -1.0]);
+        for position in [
+            [0.0, 0.0, 0.5],
+            [0.0, -1.0, 0.8],
+            [3.0, -4.0, 1.2],
+            [0.0, -30.0, 1.5],
+        ] {
+            // The fractional delay is an allpass, which holds an ideal delay up
+            // to a few kilohertz.
+            for hz in [100.0, 440.0, 1_000.0, 3_000.0, 5_000.0] {
+                let listener = Listener {
+                    position,
+                    ear_spacing: 0.0,
+                };
+                let mut path = AperturePath::new(aperture, sample_rate);
+                // Correlate a whole number of seconds once everything has
+                // arrived.
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                let settle = 12_000;
+                for n in 0..settle + 48_000 {
+                    let angle = std::f64::consts::TAU * hz * n as f64 / f64::from(sample_rate);
+                    let (y, _) = path.step_propagated(angle.sin() as f32, &listener);
+                    if n >= settle {
+                        re += f64::from(y) * angle.sin() / 24_000.0;
+                        im += f64::from(y) * angle.cos() / 24_000.0;
+                    }
+                }
+                let (x, y) = two_paths(&aperture, position, hz, sample_rate);
+                let error = (re - x).hypot(im - y) * f64::from(aperture.distance_to(position));
+                assert!(
+                    error < 0.02,
+                    "{position:?} at {hz} Hz: ({re:.4}, {im:.4}) against ({x:.4}, {y:.4})"
+                );
+            }
+        }
+    }
+
     #[test]
     fn ground_reflection_absorbs_high_frequencies() {
         // Road roughness and porous ground attenuate high-frequency specular reflections.
@@ -1199,5 +1416,84 @@ mod tests {
         }
         assert!(!model.intake_path.ground_reflection);
         assert!(!model.intake_path.directivity);
+    }
+
+    fn model(listener: Listener) -> PropagationModel {
+        let layout = AperturePositions::front_engine_dual();
+        let at = |p: [f64; 3], area: f32, facing: [f32; 3]| {
+            Aperture::new([p[0] as f32, p[1] as f32, p[2] as f32], area, facing)
+        };
+        PropagationModel::new(
+            listener,
+            layout
+                .tailpipes
+                .iter()
+                .map(|&p| at(p, 2.0e-3, [0.0, -1.0, 0.0]))
+                .collect(),
+            at(layout.intake, 4.0e-3, [0.0, 1.0, 0.0]),
+            at(layout.block, 1.0e-6, [0.0, 0.0, 1.0]),
+            48_000.0,
+        )
+    }
+
+    fn drive(model: &mut PropagationModel, samples: usize) -> Vec<(f32, f32)> {
+        (0..samples)
+            .map(|n| {
+                let x = if n == 0 { 1.0 } else { 0.0 };
+                model.step(&[x, x], x, x)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn open_air_over_asphalt_is_the_model_as_it_was_to_the_bit() {
+        let mut plain = model(Listener::default());
+        let mut placed = model(Listener::default()).with_environment(AcousticEnvironment::Asphalt);
+        let (a, b) = (drive(&mut plain, 4_096), drive(&mut placed, 4_096));
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(
+                (x.0.to_bits(), x.1.to_bits()),
+                (y.0.to_bits(), y.1.to_bits())
+            );
+        }
+    }
+
+    #[test]
+    fn every_environment_sounds_and_then_dies_away() {
+        for environment in AcousticEnvironment::ALL {
+            let listener = Listener::new([-0.37, -0.3, 1.15]);
+            let mut model = model(listener).with_environment(environment);
+            let response = drive(&mut model, 48_000);
+            assert!(response.iter().all(|s| s.0.is_finite() && s.1.is_finite()));
+            assert!(
+                response.iter().any(|s| s.0 != 0.0),
+                "{environment} is silent"
+            );
+            model.reset();
+            assert_eq!(drive(&mut model, 48_000), response, "{environment}");
+        }
+    }
+
+    #[test]
+    fn a_room_adds_to_the_direct_sound_and_leaves_its_arrival_alone() {
+        let listener = Listener::new([0.0, -3.4, 0.35]);
+        let pipe = model(listener).tailpipe_paths[0].aperture;
+        let nearest = distance(pipe.position, listener.ears().0);
+        let arrival = (nearest / SPEED_OF_SOUND_AIR * 48_000.0) as usize;
+        for environment in [
+            AcousticEnvironment::Garage,
+            AcousticEnvironment::Dyno,
+            AcousticEnvironment::Street,
+        ] {
+            let response = drive(&mut model(listener).with_environment(environment), 2_000);
+            let first = response
+                .iter()
+                .position(|s| s.0.abs() > 1e-4)
+                .expect("something arrives");
+            assert!(
+                first.abs_diff(arrival) <= 2,
+                "{environment}: {first} against {arrival}"
+            );
+        }
     }
 }
