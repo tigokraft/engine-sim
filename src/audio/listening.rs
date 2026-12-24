@@ -254,6 +254,16 @@ pub struct Listening {
 }
 
 impl Listening {
+    /// Whether the car's outline stands between its sources and this listener.
+    /// With the bonnet open there is nothing over the engine to hear it
+    /// through, and inside the car the cabin's own panels are the body.
+    pub fn behind_body(&self) -> bool {
+        !matches!(
+            self.position,
+            ListeningPosition::EngineBay | ListeningPosition::Driver
+        ) && self.environment != AcousticEnvironment::Cabin
+    }
+
     /// The listener this pair puts in the world, or why it cannot exist.
     pub fn listener(&self, apertures: &AperturePositions) -> Result<Listener, ListeningError> {
         let listener = Listener::new(self.position.point(apertures));

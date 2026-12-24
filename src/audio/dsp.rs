@@ -3661,9 +3661,14 @@ impl EngineSynth {
             .listening
             .listener(&config.aperture_positions)
             .unwrap_or_else(|error| panic!("{error}"));
+        let body = config
+            .aperture_positions
+            .car_body()
+            .filter(|_| config.listening.behind_body());
         let propagation =
             PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
                 .with_intake_mouths(other_mouths)
+                .with_body(body)
                 .with_environment(config.listening.environment);
 
         let mut synth = Self {
