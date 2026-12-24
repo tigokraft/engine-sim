@@ -19,6 +19,7 @@ pub mod engine_block;
 pub mod gas_mixture;
 pub mod intake;
 pub mod plumbing;
+pub mod scatter;
 pub mod rotor;
 pub mod thermal;
 pub mod thermodynamics;
