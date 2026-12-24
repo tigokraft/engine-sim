@@ -2159,6 +2159,18 @@ impl Driveline {
         self.idle * (1.0 + self.cold_idle_rise * block.thermal.cold_fraction())
     }
 
+    /// Runs the idle governor for one frame: opens the block's bypass for the
+    /// current speed and tells the ECU what idle it is holding. Returns the
+    /// bypass position [-].
+    pub fn govern_idle(&mut self, block: &mut EngineBlock, dt: f64) -> f64 {
+        let target = self.idle_target(block);
+        self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
+        let bypass = self.idle_governor.update(target, self.rpm, dt);
+        block.idle_bypass = bypass;
+        block.ecu.set_idle_target(target);
+        bypass
+    }
+
     /// Road speed implied by the driven side, or `0` in neutral, where
     /// nothing couples the crank to a road at all [m/s].
     pub fn vehicle_speed_mps(&self) -> f64 {
@@ -2264,11 +2276,7 @@ impl Driveline {
                 // torque, so what it does reaches the cylinder as charge —
                 // which is the only reason the loop through reversion and
                 // burn completeness closes at all. See [`IdleGovernor`].
-                let target = self.idle_target(block);
-                self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
-                let bypass = self.idle_governor.update(target, self.rpm, dt);
-                block.idle_bypass = bypass;
-                block.ecu.set_idle_target(target);
+                let bypass = self.govern_idle(block, dt);
                 // Only meaningful while the governor is the thing holding the
                 // speed. A driver on the pedal swings the engine far harder
                 // than any lope, and calling that a limit cycle would be a

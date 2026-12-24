@@ -2503,6 +2503,9 @@ fn the_gas_exhaust_receives_the_limiter_cut() {
     assert!(!block.is_firing());
     for (fired, cut) in fired.evo.iter().zip(&cut.evo) {
         assert!(cut.pressure < 0.6 * fired.pressure, "{fired:?} {cut:?}");
-        assert!(cut.temperature < 0.6 * fired.temperature, "{fired:?} {cut:?}");
+        assert!(
+            cut.temperature < 0.6 * fired.temperature,
+            "{fired:?} {cut:?}"
+        );
     }
 }
