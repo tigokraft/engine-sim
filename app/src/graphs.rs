@@ -3,8 +3,9 @@
 //! Plots are read-only: no dragging, zooming or scrolling, so the axes always
 //! show the engine's full speed range.
 
-use eframe::egui::{self, Color32};
-use egui_plot::{AxisHints, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine};
+use eframe::egui::{self, Align2, Color32, FontId};
+use egui_plot::{AxisHints, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine};
+use rust_engine_sim::ui::spectrum::{SpectrumAnalyzer, FLOOR_DB};
 use rust_engine_sim::ui::telemetry::Telemetry;
 
 /// Torque colour, solid for a pull and faint for the live curve.
@@ -133,5 +134,136 @@ fn top_value(values: impl Iterator<Item = f64>) -> f64 {
         highest * HEADROOM
     } else {
         1.0
+    }
+}
+
+/// Colour of the cylinder pressure loop.
+const PRESSURE: Color32 = Color32::from_rgb(230, 120, 90);
+/// Lowest frequency on the spectrum axis [Hz].
+const AXIS_LOW_HZ: f64 = 20.0;
+/// Highest frequency on the spectrum axis [Hz].
+const AXIS_HIGH_HZ: f64 = 16_000.0;
+/// Colour of the spectrum trace.
+const LEVEL: Color32 = Color32::from_rgb(120, 210, 150);
+/// Frequencies labelled on the spectrum's log axis [Hz].
+const LABELLED_HZ: [f64; 10] = [
+    20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 16_000.0,
+];
+
+/// Cylinder pressure against volume, from the logged cycle.
+///
+/// `pv` holds (volume [cc], pressure [bar]) pairs.
+pub fn cylinder_pressure(ui: &mut egui::Ui, telemetry: &Telemetry) {
+    let loop_points: Vec<[f64; 2]> = telemetry
+        .pv
+        .iter()
+        .map(|&(volume, pressure)| [volume, pressure])
+        .collect();
+    Plot::new("cylinder_pressure")
+        .allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .x_axis_label("volume [cc]")
+        .y_axis_label("pressure [bar]")
+        .include_y(0.0)
+        .show(ui, |plot_ui| {
+            plot_ui.line(
+                Line::new("pressure", PlotPoints::new(loop_points))
+                    .color(PRESSURE)
+                    .width(2.0),
+            );
+        });
+}
+
+/// The spectrum of the audio on a log frequency axis, in dB, with the firing
+/// frequency and its second and third multiples marked.
+pub fn spectrum(ui: &mut egui::Ui, analyzer: &SpectrumAnalyzer, telemetry: &Telemetry) {
+    let points: Vec<[f64; 2]> = analyzer
+        .bands()
+        .iter()
+        .enumerate()
+        .map(|(index, &level)| {
+            let hz = f64::from(SpectrumAnalyzer::band_frequency(index));
+            [log_hz(hz), level_db(level)]
+        })
+        .collect();
+    let firing = firing_frequency(telemetry.rpm, telemetry.cylinders);
+    let axis_low = log_hz(AXIS_LOW_HZ);
+    let axis_high = log_hz(AXIS_HIGH_HZ);
+
+    let response = Plot::new("spectrum")
+        .allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .x_axis_label("frequency [Hz]")
+        .y_axis_label("level [dB]")
+        .x_axis_formatter(|mark, _range| format_hz(10f64.powf(mark.value)))
+        .x_grid_spacer(|_input| {
+            LABELLED_HZ
+                .iter()
+                .map(|&hz| GridMark {
+                    value: log_hz(hz),
+                    step_size: 1.0,
+                })
+                .collect()
+        })
+        .include_x(axis_low)
+        .include_x(axis_high)
+        .include_y(f64::from(FLOOR_DB))
+        .include_y(0.0)
+        .show(ui, |plot_ui| {
+            plot_ui.line(
+                Line::new("level", PlotPoints::new(points))
+                    .color(LEVEL)
+                    .width(1.5),
+            );
+            for harmonic in 1..=3u32 {
+                let hz = firing * f64::from(harmonic);
+                if hz.is_finite() && hz > 0.0 {
+                    plot_ui.vline(
+                        VLine::new(format!("{harmonic}x firing"), log_hz(hz))
+                            .color(Color32::from_rgba_unmultiplied(200, 200, 200, 60))
+                            .width(1.0),
+                    );
+                }
+            }
+        });
+
+    if !analyzer.is_live() {
+        ui.painter().text(
+            response.response.rect.center(),
+            Align2::CENTER_CENTER,
+            "no sound",
+            FontId::proportional(16.0),
+            Color32::from_gray(140),
+        );
+    }
+}
+
+/// Firing frequency of a four-stroke engine [Hz]: each cylinder fires every two revolutions.
+pub fn firing_frequency(rpm: f64, cylinders: usize) -> f64 {
+    rpm / 120.0 * cylinders as f64
+}
+
+/// Position of a frequency on the log axis: its base-10 logarithm.
+pub fn log_hz(hz: f64) -> f64 {
+    hz.log10()
+}
+
+/// Decibels of a band level stored as `0..=1` over the analyser's floor.
+fn level_db(level: f32) -> f64 {
+    f64::from(FLOOR_DB) + f64::from(level) * f64::from(-FLOOR_DB)
+}
+
+/// A frequency label: hertz below a kilohertz, kilohertz above.
+fn format_hz(hz: f64) -> String {
+    if hz >= 1_000.0 {
+        format!("{:.0}k", hz / 1_000.0)
+    } else {
+        format!("{hz:.0}")
     }
 }

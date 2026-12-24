@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use eframe::egui::{
-    self, Align, Align2, Color32, ColorImage, FontId, Key, Layout, Pos2, Rect, RichText, Stroke,
-    StrokeKind, UiBuilder, Vec2,
+    self, Align, ColorImage, Key, Layout, Pos2, Rect, RichText, UiBuilder, Vec2,
 };
+use rust_engine_sim::audio::AudioScope;
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::vehicle::Gear;
 use rust_engine_sim::session::Session;
+use rust_engine_sim::ui::spectrum::SpectrumAnalyzer;
 use rust_engine_sim::ui::telemetry::{AudioHealth, Command, SimEvent, Telemetry};
 
 use crate::{graphs, tach, throttle, Options};
@@ -33,6 +34,10 @@ pub struct Bench {
     presets: Vec<&'static str>,
     telemetry: Telemetry,
     audio_status: String,
+    /// The tap on the rendered sound, once a stream has opened.
+    scope: Option<AudioScope>,
+    /// Spectrum of the tapped sound.
+    analyzer: SpectrumAnalyzer,
     /// Pedal position this window is driving, 0..=1.
     pedal: f64,
     /// Last pedal position sent to the engine.
@@ -63,6 +68,8 @@ impl Bench {
             presets,
             telemetry: Telemetry::default(),
             audio_status: "audio: starting".to_string(),
+            scope: None,
+            analyzer: SpectrumAnalyzer::default(),
             pedal: pinned.unwrap_or(0.0),
             sent: 0.0,
             hold: pinned.is_some(),
@@ -79,9 +86,22 @@ impl Bench {
     fn drain_events(&mut self) {
         while let Ok(event) = self.session.events().try_recv() {
             self.audio_status = match event {
-                SimEvent::AudioReady { .. } => "audio: on".to_string(),
-                SimEvent::AudioFailed(reason) => format!("audio: off ({reason})"),
-                SimEvent::Stopped => "audio: stopped".to_string(),
+                SimEvent::AudioReady { scope, .. } => {
+                    self.analyzer.set_sample_rate(scope.sample_rate() as f32);
+                    self.analyzer.reset();
+                    self.scope = Some(*scope);
+                    "audio: on".to_string()
+                }
+                SimEvent::AudioFailed(reason) => {
+                    self.scope = None;
+                    self.analyzer.reset();
+                    format!("audio: off ({reason})")
+                }
+                SimEvent::Stopped => {
+                    self.scope = None;
+                    self.analyzer.reset();
+                    "audio: stopped".to_string()
+                }
             };
         }
     }
@@ -129,6 +149,7 @@ impl eframe::App for Bench {
         self.session.read_telemetry(&mut self.telemetry);
         self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
+        self.analyzer.update(self.scope.as_mut(), dt as f32);
         let (pedal_key, start, cut, mute, exhaust, pull) = ui.input(|i| {
             (
                 i.key_down(Key::W) || i.key_down(Key::ArrowUp),
@@ -210,7 +231,8 @@ impl eframe::App for Bench {
         egui::Panel::right("readouts")
             .exact_size(280.0)
             .show(ui, |ui| readouts(ui, telemetry));
-        egui::CentralPanel::default().show(ui, |ui| centre(ui, telemetry));
+        let analyzer = &self.analyzer;
+        egui::CentralPanel::default().show(ui, |ui| centre(ui, telemetry, analyzer));
 
         if let Some(position) = set {
             self.pedal = position;
@@ -228,7 +250,7 @@ const GAP: f32 = 6.0;
 
 /// The centre area: the rev counter with the torque and power graph beside it,
 /// and cylinder pressure with the spectrum below, the two lower panes equal.
-fn centre(ui: &mut egui::Ui, telemetry: &Telemetry) {
+fn centre(ui: &mut egui::Ui, telemetry: &Telemetry, analyzer: &SpectrumAnalyzer) {
     let area = ui.max_rect();
     let width = area.width();
     let top_height = (area.height() - GAP) / 2.0;
@@ -257,26 +279,12 @@ fn centre(ui: &mut egui::Ui, telemetry: &Telemetry) {
     ui.scope_builder(UiBuilder::new().max_rect(curve_rect), |ui| {
         graphs::curve(ui, telemetry)
     });
-    pane(ui, pressure_rect, "cylinder pressure");
-    pane(ui, spectrum_rect, "spectrum");
-}
-
-/// An empty framed pane with its name in the middle, until its graph is drawn.
-fn pane(ui: &mut egui::Ui, rect: Rect, name: &str) {
-    let painter = ui.painter_at(rect);
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, Color32::from_gray(70)),
-        StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        name,
-        FontId::proportional(14.0),
-        Color32::from_gray(120),
-    );
+    ui.scope_builder(UiBuilder::new().max_rect(pressure_rect), |ui| {
+        graphs::cylinder_pressure(ui, telemetry)
+    });
+    ui.scope_builder(UiBuilder::new().max_rect(spectrum_rect), |ui| {
+        graphs::spectrum(ui, analyzer, telemetry)
+    });
 }
 
 /// The column of numbers on the right, label left and value with unit right.
