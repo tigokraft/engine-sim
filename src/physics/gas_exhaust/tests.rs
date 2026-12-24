@@ -674,3 +674,215 @@ fn a_crossover_sits_behind_the_silencers_it_is_told_to() {
         check_balance(&exhaust, &BANKS, false);
     }
 }
+
+/// The valve and its cylinder, on their own: one cylinder, its valve held open
+/// on a pipe closed at the far end, no walls and no second valve.
+mod coupling {
+    use super::super::*;
+    use crate::bench::EnginePreset;
+    use crate::environment::Environment;
+    use crate::physics::gas_duct::{GasDuct, Primitive};
+    use crate::physics::gas_junction::GasNetwork;
+
+    const PRESSURE: f64 = 101_325.0;
+    const TEMPERATURE: f64 = 300.0;
+
+    /// A pipe `length` long in `cells` cells behind a valve of effective area
+    /// `area`, the cylinder full of the pipe's gas at `crank`, turning at
+    /// `omega`.
+    fn rig(
+        length: f64,
+        cells: usize,
+        area: f64,
+        geometry: CylinderGeometry,
+        crank: f64,
+        omega: f64,
+    ) -> GasExhaust {
+        let block = EnginePreset::cross_plane_v8().block(Environment::default());
+        let coarse = Grid {
+            cell_length: 0.04,
+            cfl: 0.8,
+        };
+        let mut rig = GasExhaust::new(&block, 48_000.0, coarse, false);
+        let pipe = std::f64::consts::PI * 0.02 * 0.02;
+        let mut network = GasNetwork::new(rig.gas);
+        let duct = network.add_duct(GasDuct::new(length, &vec![pipe; cells + 1], rig.gas));
+        let valve = network.add_valve((duct, End::Left));
+        rig.ducts = ExhaustDucts {
+            network,
+            valves: vec![valve],
+            primaries: vec![duct],
+            tailpipes: Vec::new(),
+            ducts: Vec::new(),
+            entries: Vec::new(),
+        };
+        // Seat-limited, so the area is the same all the time it is open.
+        rig.valve.open_angle = 0.1;
+        rig.valve.duration = CYCLE_ANGLE - 0.2;
+        rig.valve.max_lift = 100.0;
+        rig.valve.diameter = (4.0 * area / std::f64::consts::PI).sqrt();
+        rig.valve.count = 1;
+        rig.valve.discharge_coefficient = 1.0;
+        rig.geometry = geometry;
+        rig.frame.intake_flow.fill(0.0);
+        rig.frame.motored_intake_flow.fill(0.0);
+        rig.frame.wall_loss.fill(0.0);
+        rig.frame.motored_wall_loss.fill(0.0);
+        rig.jet_noise = false;
+        rig.crank = crank;
+        rig.omega = omega;
+        let volume = geometry.safe_volume(crank);
+        let mass = PRESSURE * volume / (rig.gas.r(0.0) * TEMPERATURE);
+        rig.cylinders = vec![Reservoir {
+            open: true,
+            mass,
+            energy: mass * rig.gas.internal_energy(TEMPERATURE, 0.0),
+            angle: crank,
+            volume,
+            ..Reservoir::default()
+        }];
+        rig
+    }
+
+    /// With the piston still, no wave can gain: the cylinder and pipe are a
+    /// closed box. The acoustic energy is quadratic in disturbances of 200 Pa
+    /// on 101 kPa, so what that form leaves out is of order 0.2 %, and the
+    /// half substep between the pressure and velocity samples is smaller; 1 %
+    /// covers both. The lag made it grow severalfold in the half second.
+    #[test]
+    fn a_held_open_valve_does_not_feed_the_waves() {
+        const PULSE: f64 = 200.0;
+        for volume in [0.06e-3, 0.35e-3, 0.65e-3] {
+            for area in [2.0e-4, 4.0e-4, 8.0e-4] {
+                // At bottom dead centre with a compression ratio of 2, the
+                // cylinder holds its bore times its stroke, taken twice.
+                let side = (volume * 2.0 / std::f64::consts::PI).cbrt();
+                let geometry = CylinderGeometry::new(side, side, 2.0 * side, 2.0);
+                // Half a metre of pipe in the 20 mm cells the engines run.
+                let (length, cells) = (0.5, 25);
+                let mut rig = rig(length, cells, area, geometry, std::f64::consts::PI, 0.0);
+                let volume = geometry.safe_volume(std::f64::consts::PI);
+                let duct = rig.ducts.primaries[0];
+                let gas = rig.gas;
+                let gamma = gas.gamma(TEMPERATURE, 0.0);
+                let density = gas.density(PRESSURE, TEMPERATURE, 0.0);
+                for i in 0..cells {
+                    let x = (i as f64 + 0.5) / cells as f64;
+                    let p = PRESSURE + PULSE * (0.5 * std::f64::consts::PI * x).sin().powi(2);
+                    rig.ducts.network.duct_mut(duct).set_cell(
+                        i,
+                        Primitive {
+                            density: density * (p / PRESSURE).powf(1.0 / gamma),
+                            velocity: 0.0,
+                            pressure: p,
+                            burned_fraction: 0.0,
+                        },
+                    );
+                }
+                let stiffness = gamma * PRESSURE;
+                let energy = |rig: &GasExhaust| {
+                    let pipe = rig.ducts.network.duct(duct);
+                    let waves: f64 = (0..cells)
+                        .map(|i| {
+                            let w = pipe.cell(i);
+                            let p = w.pressure - PRESSURE;
+                            pipe.cell_area(i)
+                                * pipe.dx()
+                                * (0.5 * p * p / stiffness
+                                    + 0.5 * density * w.velocity * w.velocity)
+                        })
+                        .sum();
+                    let p = rig.state(&rig.cylinders[0]).pressure - PRESSURE;
+                    waves + 0.5 * p * p * volume / stiffness
+                };
+                let totals = |rig: &GasExhaust| {
+                    let c = rig.cylinders[0];
+                    [
+                        c.mass + rig.ducts.network.total_mass(),
+                        c.energy + rig.ducts.network.total_energy(),
+                    ]
+                };
+                let (start, held) = (energy(&rig), totals(&rig));
+                let mut most: f64 = 0.0;
+                while rig.time < 0.5 {
+                    rig.substep().unwrap();
+                    most = most.max(energy(&rig));
+                }
+                println!(
+                    "{:.2} L, {:.0} cm2: at most {:.3}, at the end {:.3}",
+                    volume * 1e3,
+                    area * 1e4,
+                    most / start,
+                    energy(&rig) / start
+                );
+                assert!(
+                    most < 1.01 * start,
+                    "{volume:e} m3, {area:e} m2: {}",
+                    most / start
+                );
+                for (now, was) in totals(&rig).iter().zip(held) {
+                    assert!((now / was - 1.0).abs() < 1e-9, "{now} from {was}");
+                }
+            }
+        }
+    }
+
+    /// The pressure of the cylinder at `times`, the piston going once round
+    /// from bottom dead centre, its pipe in `cells` cells.
+    fn turned(rpm: f64, cells: usize, times: &[f64]) -> Vec<f64> {
+        let geometry = CylinderGeometry::new(0.092, 0.0752, 0.141, 12.0);
+        let omega = rpm / 60.0 * std::f64::consts::TAU;
+        let mut rig = rig(0.1, cells, 8.0e-4, geometry, std::f64::consts::PI, omega);
+        let mut record = vec![(0.0, PRESSURE)];
+        while rig.time < times[times.len() - 1] || record.len() < 4 {
+            rig.substep().unwrap();
+            record.push((rig.time, rig.state(&rig.cylinders[0]).pressure));
+        }
+        // Cubic between substeps, far finer than what is being compared.
+        times
+            .iter()
+            .map(|&t| {
+                let after = record.partition_point(|r| r.0 < t);
+                let first = after.saturating_sub(2).min(record.len() - 4);
+                let four = &record[first..first + 4];
+                four.iter()
+                    .enumerate()
+                    .map(|(i, &(ti, p))| {
+                        four.iter()
+                            .enumerate()
+                            .filter(|&(j, _)| j != i)
+                            .fold(p, |p, (_, &(tj, _))| p * (t - tj) / (ti - tj))
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    /// The substep follows the cells, so halving both quarters the error of a
+    /// second-order solve and only halves that of one with a lag. Halving the
+    /// substep on fixed cells would not do: the pipe scheme's own error then
+    /// falls at first order, however the valve is coupled. Three is between
+    /// two and four, below four by what the orifice's kink where the flow
+    /// turns can cost.
+    #[test]
+    fn a_moving_piston_is_followed_at_second_order() {
+        for rpm in [3_000.0, 7_000.0] {
+            let turn = 60.0 / rpm;
+            let times: Vec<f64> = (1..=200).map(|i| turn * f64::from(i) / 200.0).collect();
+            let [full, half, quarter] = [10, 20, 40].map(|cells| turned(rpm, cells, &times));
+            let apart = |a: &[f64], b: &[f64]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
+            let (coarse, fine) = (apart(&full, &half), apart(&half, &quarter));
+            println!(
+                "{rpm} rpm: ratio {:.2}, {coarse:.3e} to {fine:.3e}",
+                coarse / fine
+            );
+            assert!(coarse / fine > 3.0, "{rpm} rpm: ratio {}", coarse / fine);
+        }
+    }
+}
