@@ -29,6 +29,7 @@
 
 use std::f64::consts::PI;
 
+use crate::audio::structure::BORE_SPACING_RATIO;
 use crate::environment::Environment;
 use crate::physics::burn;
 use crate::physics::control::{
@@ -1496,6 +1497,8 @@ pub struct EngineBlock {
     pub intake_system: IntakeSystem,
     /// Dressed mass of the engine block [kg].
     pub block_mass: f64,
+    /// Distance between neighbouring bore axes along a bank [m].
+    pub bore_spacing: f64,
     /// Block temperature, and the chamber wall the solver runs against.
     pub thermal: EngineThermal,
     /// Driver throttle demand, `0..=1` [-].
@@ -1624,6 +1627,7 @@ impl EngineBlock {
             exhaust,
             intake_system,
             block_mass: 180.0,
+            bore_spacing: model.geometry.bore * BORE_SPACING_RATIO,
             thermal,
             throttle: 1.0,
             idle_bypass: 0.0,

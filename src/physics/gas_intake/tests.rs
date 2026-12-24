@@ -2,7 +2,7 @@ use super::build::*;
 use super::GasIntake;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
-use crate::physics::engine_block::EngineBlock;
+use crate::physics::engine_block::{EngineBlock, FiringOrder};
 use crate::physics::gas_duct::{Ideal, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
@@ -31,6 +31,14 @@ fn system(throttle: ThrottleLayout) -> IntakeSystem {
         trumpet_flanged: false,
     }
 }
+
+/// An inline row of `n` cylinders.
+fn row(n: u8) -> FiringOrder {
+    FiringOrder::new(&(1..=n).collect::<Vec<_>>(), &|_| 0)
+}
+
+/// Bore spacing of the rows built here [m].
+const SPACING: f64 = 0.098;
 
 /// Lets the network ring for `seconds` and returns the frequency of the
 /// strongest line of what `probe` reads, between `low` and `high` hertz.
@@ -78,7 +86,15 @@ fn raised(pressure: f64) -> Primitive {
 fn a_trumpet_on_a_shut_valve_rings_at_a_quarter_wave() {
     let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
     geometry.airbox = None;
-    let mut ducts = build(&geometry, 4, AIR, AMBIENT, Grid::default(), false);
+    let mut ducts = build(
+        &geometry,
+        &row(4),
+        SPACING,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
     assert_eq!(ducts.mouths.len(), 4);
     let runner = ducts.runners[0];
     for i in 0..ducts.network.duct(runner).cells() {
@@ -107,7 +123,15 @@ fn an_airbox_and_its_inlet_are_a_helmholtz_resonator() {
     geometry.runners = vec![PipeSection::from_diameter(0.08, 0.020, 300.0)];
     let inlet = PipeSection::from_diameter(0.40, 0.050, 300.0);
     geometry.snorkel = Some(inlet);
-    let mut ducts = build(&geometry, 1, AIR, AMBIENT, Grid::default(), false);
+    let mut ducts = build(
+        &geometry,
+        &row(1),
+        SPACING,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
     let chamber = ducts.chamber.expect("an airbox");
     let mut state = ducts.network.junction_state(chamber);
     state.pressure = 1.001 * AMBIENT.pressure;
@@ -142,7 +166,15 @@ fn every_layout_builds() {
                     if !snorkel {
                         geometry.snorkel = None;
                     }
-                    let mut ducts = build(&geometry, 4, AIR, AMBIENT, Grid::default(), forced);
+                    let mut ducts = build(
+                        &geometry,
+                        &row(4),
+                        SPACING,
+                        AIR,
+                        AMBIENT,
+                        Grid::default(),
+                        forced,
+                    );
                     ducts.set_throttle(1.0e-3);
                     for _ in 0..50 {
                         ducts.network.advance(f64::INFINITY).unwrap();

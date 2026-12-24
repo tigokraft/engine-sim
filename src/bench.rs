@@ -197,6 +197,7 @@ impl EnginePreset {
         block.exhaust = self.exhaust.clone();
         block.intake_system = self.intake.clone();
         block.set_block_mass(self.block_mass);
+        block.bore_spacing = self.bore_spacing;
         block.rebuild_exhaust_banks();
         block.rebuild_intake_throttle();
         block.idle_valve_area = idle_valve_area(self.displacement(), self.idle, &environment);

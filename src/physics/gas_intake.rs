@@ -193,7 +193,8 @@ impl GasIntake {
         };
         let ducts = build::build(
             &block.intake_system,
-            block.firing.len(),
+            &block.firing,
+            block.bore_spacing,
             gas,
             ambient,
             grid,
@@ -273,8 +274,8 @@ impl GasIntake {
         }
     }
 
-    /// Pressure in the plenum or airbox chamber, if the runners meet in one
-    /// [Pa].
+    /// Pressure in the plenum, or in the airbox at the place nearest its inlet,
+    /// if the runners have either [Pa].
     pub fn chamber_pressure(&self) -> Option<f64> {
         let chamber = self.ducts.chamber?;
         Some(self.ducts.network.junction_state(chamber).pressure)
