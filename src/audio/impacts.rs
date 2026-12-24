@@ -146,8 +146,8 @@ struct SeatedValve {
     remaining: f64,
     /// This cycle's offset from `at`.
     jitter: f32,
-    /// Impulse per unit of nominal seating speed: `m (1 + e)` with the
-    /// valve's own build spread [kg].
+    /// Impulse per unit of a stock cam's seating speed: `m (1 + e)` with the
+    /// valve's own build spread and its cam's ramp rate [kg].
     momentum: f32,
     /// Contact length [samples].
     contact: f32,
@@ -221,6 +221,15 @@ impl ValveImpacts {
             sample_rate,
             speed_factor: 1.0,
         }
+    }
+
+    /// Lands each side's valves `rates` times as fast as a stock cam's ramp
+    /// would, intake then exhaust.
+    pub fn with_ramp_rates(mut self, rates: [f32; 2]) -> Self {
+        for valve in &mut self.valves {
+            valve.momentum *= rates[valve.side].max(0.0);
+        }
+        self
     }
 
     /// Moves each side's closing to where the cam now puts it.
@@ -739,6 +748,16 @@ mod tests {
         let each: f64 = impacts.valves.iter().map(|v| f64::from(v.momentum)).sum();
         let want = f64::from(cycles) * speed * each;
         assert!((total / want - 1.0).abs() < 0.02, "{total} against {want}");
+    }
+
+    #[test]
+    fn a_steeper_ramp_lands_its_own_side_harder() {
+        let stock = impacts(&[0.0]);
+        let steep = impacts(&[0.0]).with_ramp_rates([3.0, 1.0]);
+        for (a, b) in stock.valves.iter().zip(&steep.valves) {
+            let want = if a.side == 0 { 3.0 } else { 1.0 };
+            assert!((b.momentum / a.momentum - want).abs() < 1e-6);
+        }
     }
 
     #[test]

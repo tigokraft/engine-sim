@@ -225,6 +225,16 @@ impl EnginePreset {
         if mechanical.float_rpm.is_none() {
             mechanical.float_rpm = Some(self.float_rpm as f32);
         }
+        // A steeper closing ramp lands its valve faster.
+        let valves = self.model.valves;
+        for (voice, event) in [
+            (&mut mechanical.intake_valve, valves.intake),
+            (&mut mechanical.exhaust_valve, valves.exhaust),
+        ] {
+            if let Some(voice) = voice {
+                voice.level *= event.ramp_rate() as f32;
+            }
+        }
         let mut config = SynthConfig::from_block(block, sample_rate)
             .with_induction(self.induction)
             .with_mechanical(mechanical);

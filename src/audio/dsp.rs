@@ -804,8 +804,10 @@ impl ImpulsiveSpec {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MechanicalSpec {
     /// Whether the intake valves seat. Their impacts are computed by
-    /// [`crate::audio::impacts`] from the valve train: only presence is read,
-    /// never the level or the rate.
+    /// [`crate::audio::impacts`] from the valve train. The rate is not read,
+    /// and the level is the seating speed over that of a stock cam's closing
+    /// ramp, which the engine's own cam scales by
+    /// [`crate::physics::thermodynamics::ValveEvent::ramp_rate`].
     pub intake_valve: Option<ImpulsiveSpec>,
     /// Whether the exhaust valves seat, read as [`Self::intake_valve`] is.
     pub exhaust_valve: Option<ImpulsiveSpec>,
@@ -3705,7 +3707,15 @@ impl EngineSynth {
                 sizes
                     .iter()
                     .any(Option::is_some)
-                    .then(|| ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases))
+                    .then(|| {
+                        let ramps = [
+                            config.mechanical.intake_valve,
+                            config.mechanical.exhaust_valve,
+                        ]
+                        .map(|v| v.map_or(0.0, |v| v.level));
+                        ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases)
+                            .with_ramp_rates(ramps)
+                    })
             },
             casting: CastingRadiator::new(
                 fs,
