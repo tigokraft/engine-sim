@@ -866,7 +866,15 @@ fn watchdog_recovers_the_solver_from_an_injected_nan() {
     let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
     st.cylinder.temperature = f64::NAN;
 
-    let report = solver.step_frame(&model, &mut st, omega, 1.0 / 60.0, &ports, &env, |_, _| {});
+    let report = solver.step_frame(
+        &model,
+        &mut st,
+        omega,
+        1.0 / 60.0,
+        &ports,
+        &env,
+        |_, _, _| {},
+    );
     assert!(report.watchdog_tripped);
     assert!(!st.is_corrupt());
     assert!(st
@@ -1036,7 +1044,7 @@ fn first_law_residual(
     let mut advance = |model: &mut CylinderModel, st: &mut ThermoState| {
         retime(model, count);
         count += 1;
-        solver.step_frame(model, st, omega, h, &ports, &env, |_, _| {});
+        solver.step_frame(model, st, omega, h, &ports, &env, |_, _, _| {});
     };
     for _ in 0..6 * steps {
         advance(&mut model, &mut st);
@@ -1286,7 +1294,7 @@ fn a_change_made_mid_burn_waits_for_the_next_cycle() {
         let ports = PortConditions::from_environment(&env, &model.gas);
         let mut solver = Rk4Solver::default();
         let mut advance = |model: &CylinderModel, st: &mut ThermoState| {
-            solver.step_frame(model, st, omega, h, &ports, &env, |_, _| {});
+            solver.step_frame(model, st, omega, h, &ports, &env, |_, _, _| {});
         };
         let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
         for _ in 0..3 * 720 {

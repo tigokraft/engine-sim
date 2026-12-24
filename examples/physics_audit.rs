@@ -311,7 +311,7 @@ fn ledger(b: &EngineBlock, rpm: f64, step_deg: f64) -> Ledger {
     let h = deg(step_deg) / omega;
     let vd = model.geometry.displacement();
     let mut advance = |st: &mut ThermoState| {
-        solver.step_frame(&model, st, omega, h, &ports, &b.environment, |_, _| {});
+        solver.step_frame(&model, st, omega, h, &ports, &b.environment, |_, _, _| {});
     };
     // Align to cycle start, then converge.
     st.cylinder.theta = 0.0;

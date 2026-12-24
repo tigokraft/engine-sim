@@ -2109,3 +2109,47 @@ fn load_is_full_before_the_first_intake_close_and_holds_on_a_stopped_crank() {
     assert!(block.model.fuel_cut);
     assert!(block.load_fraction() > running);
 }
+
+#[test]
+fn a_shut_plate_idle_does_not_depend_on_the_substep() {
+    use crate::bench::EnginePreset;
+    // Near top dead centre with a valve open the cylinder equalises with the
+    // port in less than a substep, on the two engines with the most overlap.
+    for preset in [
+        EnginePreset::big_cam_chopping_v8(),
+        EnginePreset::two_rotor_wankel(),
+    ] {
+        // Mean manifold pressure, trapped mass and residual over the last second.
+        let idle = |substep: Option<f64>| {
+            let mut block = preset.block(Environment::default());
+            block.throttle = 0.0;
+            if let Some(substep) = substep {
+                block.solver.budget.base_dtheta = substep;
+                block.solver.budget.target_substeps = block.solver.budget.max_substeps;
+            }
+            let ivc = block.model.valves.intake.close_angle();
+            let mut sum = [0.0f64; 3];
+            // Twenty crank degrees a frame.
+            for k in 0..810 {
+                block.update(1.0 / 270.0, 900.0);
+                if k >= 540 {
+                    sum[0] += block.intake.pressure() / 270.0;
+                    sum[1] += block.ring.sample(ivc).mass / 270.0;
+                    sum[2] += block.master.latch.dilution / 270.0;
+                }
+            }
+            sum
+        };
+        let (coarse, fine) = (idle(None), idle(Some(deg(0.1))));
+        for (name, (a, b)) in ["MAP", "trapped mass", "residual"]
+            .into_iter()
+            .zip(coarse.into_iter().zip(fine))
+        {
+            assert!(
+                (a - b).abs() < 0.02 * b,
+                "{}: {name} is {a:.6} at the default substep and {b:.6} at 0.1 degrees",
+                preset.name
+            );
+        }
+    }
+}

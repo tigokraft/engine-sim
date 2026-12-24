@@ -1691,6 +1691,15 @@ impl ThermoState {
     }
 }
 
+/// Mass flux through a cylinder's two valves, positive into it [kg/s].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PortFlows {
+    /// Intake valve.
+    pub intake: f64,
+    /// Exhaust valve.
+    pub exhaust: f64,
+}
+
 /// Time derivatives of the integrated vector.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Derivatives {
@@ -1702,6 +1711,8 @@ pub struct Derivatives {
     pub dburned: f64,
     /// `dI/dt` [1/s].
     pub dknock: f64,
+    /// Mass flux through each valve, positive into the cylinder [kg/s].
+    pub ports: PortFlows,
 }
 
 /// Instantaneous energy and mass audit at one crank angle, for instrumentation.
@@ -2005,6 +2016,10 @@ impl CylinderModel {
             dmass,
             dburned,
             dknock,
+            ports: PortFlows {
+                intake: intake.mass_flow,
+                exhaust: exhaust.mass_flow,
+            },
         }
     }
 
@@ -2270,6 +2285,260 @@ const CORNER_TOLERANCE: f64 = 1e-7;
 /// How far inside a step its end stages are evaluated [rad].
 const CORNER_NUDGE: f64 = 1e-9;
 
+/// Diagonal coefficient of the two-stage L-stable SDIRK, `1 - 1/sqrt(2)`.
+const SDIRK_GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+
+/// Largest difference between a gas exchange step and its two halves that is
+/// let stand: of the trapped mass and temperature, relative, and of the burnt
+/// fraction [-].
+///
+/// A numerical accuracy setting. At `1e-2` the closed-throttle residual of the
+/// two-rotor at one-degree substeps is 5 % from its converged value, at `1e-3`
+/// under 1 %.
+const STEP_TOLERANCE: f64 = 1e-3;
+
+/// Deepest a gas exchange step is halved, a safety stop.
+const MAX_HALVINGS: u32 = 10;
+
+/// Relative width of the pressure bracket at which a stage is solved [-].
+const PRESSURE_TOLERANCE: f64 = 1e-10;
+
+/// What the valves conserve: the gas in the cylinder.
+#[derive(Debug, Clone, Copy)]
+struct Holdings {
+    /// [kg]
+    mass: f64,
+    /// Burnt mass [kg].
+    burned: f64,
+    /// Sensible internal energy [J].
+    energy: f64,
+}
+
+impl Holdings {
+    fn of(state: &CylinderState, mixture: &GasMixture) -> Self {
+        let (mass, x) = (state.mass, state.burned_fraction);
+        Self {
+            mass,
+            burned: mass * x,
+            energy: mass * mixture.internal_energy(state.temperature, x),
+        }
+    }
+
+    /// `self + factor (other - self)`.
+    fn towards(&self, other: &Self, factor: f64) -> Self {
+        let step = |a: f64, b: f64| a + factor * (b - a);
+        Self {
+            mass: step(self.mass, other.mass),
+            burned: step(self.burned, other.burned),
+            energy: step(self.energy, other.energy),
+        }
+    }
+}
+
+/// A solved implicit stage.
+struct Solved {
+    holdings: Holdings,
+    temperature: f64,
+    /// Flux through each valve at the stage [kg/s].
+    ports: PortFlows,
+}
+
+/// Everything an implicit stage holds fixed.
+struct StageFlow<'a> {
+    model: &'a CylinderModel,
+    burn: &'a CycleCombustion,
+    latch: &'a CycleLatch,
+    omega: f64,
+    ports: &'a PortConditions,
+    /// Burnt fraction released by combustion per second.
+    burn_rate: f64,
+}
+
+impl StageFlow<'_> {
+    /// Solves `y = base + a F(y)` at the angle of `guess`.
+    ///
+    /// The unknown is the cylinder pressure alone. At a trial pressure the
+    /// flows are known, so mass, burnt mass and energy follow, and the gas law
+    /// is left to close. More pressure means less flows in and more flows out,
+    /// so the residual rises with it and a bracket always finds the one root,
+    /// however steep the flow function is. `None` if there is no bracket.
+    fn solve(&self, base: &Holdings, a: f64, guess: CylinderState) -> Option<Solved> {
+        let mixture = &self.burn.mixture;
+        let theta = guess.theta;
+        let volume = self.model.geometry.safe_volume(theta);
+        let swept = self.model.geometry.dvolume_dtheta(theta) * self.omega;
+
+        let mut temperature = guess.temperature.max(1.0);
+        let mut x = guess.burned_fraction;
+        let mut residual = |pressure: f64| -> (f64, Solved) {
+            let (mass, ports) = self.balance(
+                base,
+                a,
+                pressure,
+                volume,
+                swept,
+                theta,
+                &mut temperature,
+                &mut x,
+            );
+            let r = pressure * volume - mass * mixture.r(x) * temperature;
+            let solved = Solved {
+                holdings: Holdings {
+                    mass,
+                    burned: mass * x,
+                    energy: mass * mixture.internal_energy(temperature, x),
+                },
+                temperature,
+                ports,
+            };
+            (r, solved)
+        };
+
+        let start = (guess.mass * mixture.r(guess.burned_fraction) * guess.temperature / volume)
+            .clamp(1.0, 1e9);
+        let (mut r_start, _) = residual(start);
+        // Walk away from the last pressure, faster each time, to a sign change.
+        let (mut near, mut far, mut factor) = (start, start, 1.01_f64);
+        let mut r_far = r_start;
+        while r_far.signum() == r_start.signum() && r_far != 0.0 {
+            if !(1e-3..=1e11).contains(&far) || !r_far.is_finite() {
+                return None;
+            }
+            (near, r_start) = (far, r_far);
+            far = if r_start > 0.0 {
+                far / factor
+            } else {
+                far * factor
+            };
+            factor = (factor * factor).min(4.0);
+            r_far = residual(far).0;
+        }
+
+        // Regula falsi with the Illinois correction.
+        let (mut p0, mut r0, mut p1, mut r1) = (near, r_start, far, r_far);
+        for _ in 0..100 {
+            if (p1 - p0).abs() <= PRESSURE_TOLERANCE * p1.abs() || r1 == 0.0 {
+                break;
+            }
+            let mut p = p1 - r1 * (p1 - p0) / (r1 - r0);
+            if !(p > p0.min(p1) && p < p0.max(p1)) {
+                p = 0.5 * (p0 + p1);
+            }
+            let r = residual(p).0;
+            if r.signum() != r1.signum() {
+                (p0, r0) = (p1, r1);
+            } else {
+                r0 *= 0.5;
+            }
+            (p1, r1) = (p, r);
+        }
+        let solved = residual(p1).1;
+        (solved.holdings.mass > 0.0).then_some(solved)
+    }
+
+    /// The mass the balances leave at a trial pressure, updating the
+    /// temperature and burnt fraction that go with it.
+    #[allow(clippy::too_many_arguments)]
+    fn balance(
+        &self,
+        base: &Holdings,
+        a: f64,
+        pressure: f64,
+        volume: f64,
+        swept: f64,
+        theta: f64,
+        temperature: &mut f64,
+        x: &mut f64,
+    ) -> (f64, PortFlows) {
+        let model = self.model;
+        let mixture = &self.burn.mixture;
+        let mut mass = base.mass;
+        let mut ports = PortFlows::default();
+        for _ in 0..20 {
+            let gas = CylinderGas {
+                pressure,
+                temperature: *temperature,
+                gas_constant: mixture.r(*x),
+                gamma: mixture.gamma(*temperature, *x),
+                enthalpy: mixture.enthalpy(*temperature, *x),
+                burned_fraction: *x,
+            };
+            let intake = port_flux(
+                model.valves.intake.effective_area(theta),
+                &self.ports.intake,
+                &gas,
+                mixture,
+            );
+            let exhaust = port_flux(
+                model.valves.exhaust.effective_area(theta),
+                &self.ports.exhaust,
+                &gas,
+                mixture,
+            );
+            ports = PortFlows {
+                intake: intake.mass_flow,
+                exhaust: exhaust.mass_flow,
+            };
+
+            // Inflow brings the port's gas; outflow takes the cylinder's own.
+            let (mut entering, mut burnt, mut heat, mut leaving) = (0.0, 0.0, 0.0, 0.0);
+            for flux in [&intake, &exhaust] {
+                if flux.mass_flow > 0.0 {
+                    entering += flux.mass_flow;
+                    burnt += flux.mass_flow * flux.burned_fraction;
+                    heat += flux.mass_flow * flux.enthalpy;
+                } else {
+                    leaving -= flux.mass_flow;
+                }
+            }
+            let held = base.mass + a * entering;
+            let gone = a * leaving;
+            mass = held - gone;
+            if held <= 0.0 {
+                break;
+            }
+            let released = mass.max(0.0) * (1.0 - self.latch.dilution) * self.burn_rate;
+            let next_x = ((base.burned + a * (burnt + released)) / held).clamp(0.0, 1.0);
+
+            let mut trial = CylinderState {
+                theta,
+                temperature: *temperature,
+                mass: mass.max(MASS_FLOOR),
+                burned_fraction: next_x,
+            };
+            trial.sanitize();
+            let state = ThermoState {
+                cylinder: trial,
+                knock_integral: 0.0,
+                latch: *self.latch,
+            };
+            let motored = self.latch.motored_pressure(volume);
+            let w = model.woschni_velocity(theta, pressure, motored, self.omega, &state, self.burn);
+            let wall = model
+                .heat
+                .coefficient(&model.geometry, pressure, *temperature, w)
+                * model.heat.surface_area(&model.geometry, theta)
+                * (*temperature - model.heat.wall_temperature);
+            let chemical =
+                self.latch.fuel_mass * model.fuel_lhv * self.burn.efficiency * self.burn_rate;
+            let supplied = base.energy + a * (heat + chemical - wall - pressure * swept);
+
+            let r = mixture.r(next_x);
+            let error = held * mixture.internal_energy(*temperature, next_x)
+                + gone * r * *temperature
+                - supplied;
+            let change = error / (held * mixture.cv(*temperature, next_x) + gone * r);
+            let settled = change.abs() <= 1e-10 * *temperature && (next_x - *x).abs() <= 1e-12;
+            *temperature = (*temperature - change).clamp(1.0, 6000.0);
+            *x = next_x;
+            if settled {
+                break;
+            }
+        }
+        (mass, ports)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The RK4 solver
 // ---------------------------------------------------------------------------
@@ -2340,19 +2609,169 @@ impl Rk4Solver {
         dtheta: f64,
         ports: &PortConditions,
     ) -> ThermoState {
+        self.advance(model, st, omega, dtheta, ports).0
+    }
+
+    /// [`Self::substep`], also returning the mass that crossed each valve [kg].
+    fn advance(
+        &self,
+        model: &CylinderModel,
+        st: &ThermoState,
+        omega: f64,
+        dtheta: f64,
+        ports: &PortConditions,
+    ) -> (ThermoState, PortFlows) {
+        let mut moved = PortFlows::default();
         if omega.abs() < 1e-9 || dtheta == 0.0 {
-            return *st;
+            return (*st, moved);
         }
         let mut state = *st;
         let mut remaining = dtheta;
-        while let Some(piece) = model.next_corner(&state.latch, state.cylinder.theta, remaining) {
-            state = self.rk4_step(model, &state, omega, piece, ports);
+        loop {
+            let corner = model.next_corner(&state.latch, state.cylinder.theta, remaining);
+            let piece = corner.unwrap_or(remaining);
+            // Pieces end on valve events, so a valve open at the middle of
+            // one is open throughout it.
+            let middle = wrap_cycle(state.cylinder.theta + 0.5 * piece);
+            let breathing = model.valves.intake.effective_area(middle) > 0.0
+                || model.valves.exhaust.effective_area(middle) > 0.0;
+            let (next, mass) = if breathing {
+                self.controlled_step(model, &state, omega, piece, ports, None, 0)
+            } else {
+                self.rk4_step(model, &state, omega, piece, ports)
+            };
+            state = next;
+            moved.intake += mass.intake;
+            moved.exhaust += mass.exhaust;
+            if corner.is_none() {
+                return (state, moved);
+            }
             remaining -= piece;
         }
-        self.rk4_step(model, &state, omega, remaining, ports)
     }
 
-    /// One RK4 step over an interval with no corner inside it.
+    /// [`Self::implicit_step`], halved until it agrees with itself.
+    ///
+    /// The step is taken whole and as two halves. Where they differ by more
+    /// than [`STEP_TOLERANCE`], which is just after a port pressure has moved
+    /// with little gas in the cylinder, each half is treated the same way.
+    /// `whole` is the whole step, if the caller has already taken it.
+    #[allow(clippy::too_many_arguments)]
+    fn controlled_step(
+        &self,
+        model: &CylinderModel,
+        st: &ThermoState,
+        omega: f64,
+        dtheta: f64,
+        ports: &PortConditions,
+        whole: Option<(ThermoState, PortFlows)>,
+        depth: u32,
+    ) -> (ThermoState, PortFlows) {
+        let whole = whole.unwrap_or_else(|| self.implicit_step(model, st, omega, dtheta, ports));
+        let half = 0.5 * dtheta;
+        let first = self.implicit_step(model, st, omega, half, ports);
+        let second = self.implicit_step(model, &first.0, omega, half, ports);
+
+        let (one, two) = (&whole.0.cylinder, &second.0.cylinder);
+        let error = ((one.mass - two.mass) / two.mass)
+            .abs()
+            .max(((one.temperature - two.temperature) / two.temperature).abs())
+            .max((one.burned_fraction - two.burned_fraction).abs());
+        // Written so that a state gone non-finite ends here too.
+        let refine = error > STEP_TOLERANCE && depth < MAX_HALVINGS;
+        let (left, right) = if refine {
+            let left = self.controlled_step(model, st, omega, half, ports, Some(first), depth + 1);
+            let right = self.controlled_step(model, &left.0, omega, half, ports, None, depth + 1);
+            (left, right)
+        } else {
+            (first, second)
+        };
+        let moved = PortFlows {
+            intake: left.1.intake + right.1.intake,
+            exhaust: left.1.exhaust + right.1.exhaust,
+        };
+        (right.0, moved)
+    }
+
+    /// One step over an interval with a valve open, with no corner inside it.
+    ///
+    /// The flow through an orifice goes as the square root of the pressure
+    /// across it, so near equal pressures its slope is unbounded, and with the
+    /// piston near top dead centre the little gas there levels with the port in
+    /// less than a substep. No explicit step is stable through that. This is
+    /// Alexander's two-stage diagonally implicit Runge-Kutta (second order,
+    /// L-stable) on the quantities the valves conserve: mass, burnt mass and
+    /// internal energy. What crosses each valve is exactly the change in them.
+    fn implicit_step(
+        &self,
+        model: &CylinderModel,
+        st: &ThermoState,
+        omega: f64,
+        dtheta: f64,
+        ports: &PortConditions,
+    ) -> (ThermoState, PortFlows) {
+        let h = dtheta / omega;
+        let from = st.cylinder.theta;
+        let burn = model.combustion_of(&st.latch);
+        let burn_rate = if st.latch.fuel_mass > 0.0 {
+            burn.increment(from, dtheta) / h
+        } else {
+            0.0
+        };
+        let flow = StageFlow {
+            model,
+            burn: &burn,
+            latch: &st.latch,
+            omega,
+            ports,
+            burn_rate,
+        };
+        let start = Holdings::of(&st.cylinder, &burn.mixture);
+        let at = |fraction: f64| {
+            let mut guess = st.cylinder;
+            // The end of the step is read just inside it, as RK4's is.
+            guess.theta = wrap_cycle(from + fraction * dtheta - CORNER_NUDGE.copysign(dtheta));
+            guess
+        };
+
+        let gamma = SDIRK_GAMMA;
+        let two_stages = || {
+            let first = flow.solve(&start, gamma * h, at(gamma))?;
+            // `y0 + (1 - gamma) h F(first)`, written without the fluxes.
+            let base = start.towards(&first.holdings, (1.0 - gamma) / gamma);
+            let second = flow.solve(&base, gamma * h, at(1.0))?;
+            let moved = PortFlows {
+                intake: h * ((1.0 - gamma) * first.ports.intake + gamma * second.ports.intake),
+                exhaust: h * ((1.0 - gamma) * first.ports.exhaust + gamma * second.ports.exhaust),
+            };
+            Some((second, moved))
+        };
+        // The second stage starts from an extrapolation, which can ask for more
+        // gas than the ports could put back. Backward Euler cannot.
+        let solved = two_stages().or_else(|| {
+            let only = flow.solve(&start, h, at(1.0))?;
+            let moved = PortFlows {
+                intake: h * only.ports.intake,
+                exhaust: h * only.ports.exhaust,
+            };
+            Some((only, moved))
+        });
+
+        let mut out = *st;
+        out.cylinder.theta = wrap_cycle(from + dtheta);
+        let Some((end, moved)) = solved else {
+            // Nothing solves a non-finite state; the watchdog will see to it.
+            out.cylinder.temperature = f64::NAN;
+            return (out, PortFlows::default());
+        };
+        out.cylinder.mass = end.holdings.mass;
+        out.cylinder.temperature = end.temperature;
+        out.cylinder.burned_fraction = end.holdings.burned / end.holdings.mass.max(MASS_FLOOR);
+        out.cylinder.sanitize();
+        (out, moved)
+    }
+
+    /// One RK4 step over a sealed interval with no corner inside it.
     fn rk4_step(
         &self,
         model: &CylinderModel,
@@ -2360,7 +2779,7 @@ impl Rk4Solver {
         omega: f64,
         dtheta: f64,
         ports: &PortConditions,
-    ) -> ThermoState {
+    ) -> (ThermoState, PortFlows) {
         let h = dtheta / omega;
         // The end stages are taken a hair inside the step, so that each reads
         // its own side of a corner the step starts or ends on.
@@ -2417,13 +2836,30 @@ impl Rk4Solver {
 
         out.cylinder.sanitize();
         out.knock_integral = out.knock_integral.max(0.0);
-        out
+        let moved = PortFlows {
+            intake: weight(
+                k1.ports.intake,
+                k2.ports.intake,
+                k3.ports.intake,
+                k4.ports.intake,
+            ),
+            exhaust: weight(
+                k1.ports.exhaust,
+                k2.ports.exhaust,
+                k3.ports.exhaust,
+                k4.ports.exhaust,
+            ),
+        };
+        (out, moved)
     }
 
     /// Advances one wall-clock frame, latching the cycle references and running
     /// the watchdog.
     ///
     /// `observer` is called after every substep with the freshly advanced state,
+    /// the angle it started from and the mean flow through each valve over it,
+    /// which is the mass the cylinder actually exchanged and not a sample of
+    /// the flux,
     /// which is how the phase ring in
     /// [`engine_block`](super::engine_block) gets a crank-angle-resolved trace
     /// without the solver knowing anything about the ring.
@@ -2439,7 +2875,7 @@ impl Rk4Solver {
         mut observer: F,
     ) -> StepReport
     where
-        F: FnMut(&ThermoState, f64),
+        F: FnMut(&ThermoState, f64, PortFlows),
     {
         let plan = self.budget.plan(frame_dt, omega);
         let mut knocked = false;
@@ -2451,6 +2887,7 @@ impl Rk4Solver {
             // The references are read from the charge as it stands at intake
             // valve close, part way through the substep that reaches it.
             let ivc = model.valves.intake.close_angle();
+            let moved;
             if crossed(previous_theta, plan.dtheta, ivc) {
                 let distance = wrap_cycle(ivc - previous_theta);
                 // A hair behind the start wraps to nearly a whole cycle.
@@ -2459,11 +2896,17 @@ impl Rk4Solver {
                 } else {
                     0.0
                 };
-                *st = self.substep(model, st, omega, before, ports);
+                let (reached, first) = self.advance(model, st, omega, before, ports);
+                *st = reached;
                 self.latch_cycle(model, st, omega);
-                *st = self.substep(model, st, omega, plan.dtheta - before, ports);
+                let (next, rest) = self.advance(model, st, omega, plan.dtheta - before, ports);
+                *st = next;
+                moved = PortFlows {
+                    intake: first.intake + rest.intake,
+                    exhaust: first.exhaust + rest.exhaust,
+                };
             } else {
-                *st = self.substep(model, st, omega, plan.dtheta, ports);
+                (*st, moved) = self.advance(model, st, omega, plan.dtheta, ports);
             }
 
             // The exhaust valve cracking open ends the cycle's knock window.
@@ -2481,7 +2924,12 @@ impl Rk4Solver {
             }
             knocked |= st.is_knocking();
 
-            observer(st, previous_theta);
+            let seconds = plan.dtheta / omega.abs();
+            let mean = PortFlows {
+                intake: moved.intake / seconds,
+                exhaust: moved.exhaust / seconds,
+            };
+            observer(st, previous_theta, mean);
         }
 
         StepReport {
