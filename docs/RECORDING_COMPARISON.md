@@ -151,3 +151,39 @@ The gas columns include the valve and mouth jet noise, which moved no band by
 more than 0.2 dB. From 500 Hz up both sources are well short of the recording,
 and the valve jet as the control-valve standard sizes it does not close that.
 
+
+## Results against the S65 idle with the S65's own engine file
+
+Same window and places, `--preset engines/bmw_s65.toml --gas`. That file is a
+cross-plane V8, as BMW's training document has it (90 degree crank pin offset,
+firing order 1-5-4-8-7-2-6-3), with many dimensions estimated. At full load it
+makes about 330 Nm and 250 kW against the published 400 Nm and 309 kW.
+
+| Hz | recording | S65, mix levels | S65, block and intake in pascals |
+|---|---|---|---|
+| 63 | -9.1 | -1.2..-0.5 | -1.2..-0.5 |
+| 125 | -4.2 | -13.6..-9.6 | -13.6..-9.5 |
+| 250 | -8.2 | -17.3..-9.6 | -17.1..-9.5 |
+| 500 | -7.8 | -30.1..-18.5 | -26.0..-18.3 |
+| 1000 | -8.5 | -38.3..-26.2 | -38.1..-26.0 |
+| 2000 | -15.5 | -44.5..-32.6 | -44.2..-32.4 |
+| 4000 | -20.8 | -48.5..-39.0 | -46.5..-38.8 |
+| 8000 | -37.5 | -57.3..-48.4 | -54.2..-47.9 |
+
+One exhaust valve of 34 mm in place of two of 30 mm costs 2 to 4 dB at 500 and
+1000 Hz and nothing above.
+
+Block and intake, A-weighted at 1 m:
+
+| | idle, mix | idle, pascals | 2000 rpm full load, mix | pascals |
+|---|---|---|---|---|
+| block | 66.8 | 80.5 | 71.4 | 85.1 |
+| intake | 35.7 | 56.8 | 74.2 | 95.3 |
+
+The block is anchored to one published level (`BLOCK_PASCALS`), the intake's
+mouths radiate as the exhaust's do. The block's level rises only 4 to 5 dB from
+idle to 2000 rpm where published engines rise by well over 10, so at idle it is
+probably too loud now. The intake has no air box on individual throttle bodies.
+At idle the two pipes give 93.5 dBA at 1 m between them, which is likely far
+too loud for a silenced road car: the gas solver has no catalyst and no
+packing loss.
