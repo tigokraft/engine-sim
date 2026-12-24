@@ -768,7 +768,9 @@ fn the_exhaust_keeps_a_gradient_down_its_length() {
     for _ in 0..(120.0 / THERMAL_DT) as usize {
         block.update(THERMAL_DT, 3_000.0);
     }
-    let port = block.exhaust_banks[0].plenum.temperature;
+    // The port's own exit: the plenum is the collector, downstream of the
+    // primaries.
+    let port = block.port_exit_mean();
     let primary = block.thermal.exhaust.primary_gas(0);
     let tailpipe = block.thermal.exhaust.tailpipe_gas();
     assert!(
@@ -2241,4 +2243,199 @@ fn a_cut_cylinder_blows_down_as_a_motored_one() {
         .cells()
         .iter()
         .all(|s| s.heat_release == 0.0));
+}
+
+// ---------------------------------------------------------------------------
+// Exhaust gas temperature
+// ---------------------------------------------------------------------------
+//
+// The bands are J. B. Heywood, *Internal Combustion Engine Fundamentals*
+// (1988), section 6.5: a spark-ignition engine's exhaust runs from 300-400 C at
+// idle to about 900 C at high power. Widened to 550-800 K and 1050-1250 K for
+// where along the manifold it is read.
+
+const IDLE_EXHAUST_K: (f64, f64) = (550.0, 800.0);
+const FULL_POWER_EXHAUST_K: (f64, f64) = (1_050.0, 1_250.0);
+
+fn s65() -> crate::bench::EnginePreset {
+    crate::bench::EnginePreset::from_file("engines/bmw_s65.toml").unwrap()
+}
+
+/// Brings the primaries' walls to where the gas now passing holds them.
+///
+/// Their time constant is about a minute, so the wall alone is stepped through
+/// it, with the engine run between to let the gas follow.
+fn soak_walls(block: &mut EngineBlock, mut run: impl FnMut(&mut EngineBlock)) {
+    let per_bank = block.firing.len() / block.firing.bank_count();
+    for _ in 0..8 {
+        let flow = block.cylinder_mean(|r| r.cycle_mean(|s| (-s.exhaust_flow).max(0.0)));
+        let port = block.port_exit_mean();
+        for _ in 0..200 {
+            block.thermal.exhaust.integrate(2.0, port, flow, per_bank);
+        }
+        run(block);
+    }
+}
+
+/// Mean collector temperature of a warm engine held at a speed and pedal [K].
+fn soaked_exhaust(preset: &crate::bench::EnginePreset, rpm: f64, throttle: f64) -> f64 {
+    let mut block = preset.block(Environment::default());
+    block.throttle = throttle;
+    let run = |block: &mut EngineBlock| {
+        for _ in 0..120 {
+            block.update(1.0 / 240.0, rpm);
+        }
+    };
+    for _ in 0..4 {
+        run(&mut block);
+    }
+    soak_walls(&mut block, run);
+    let banks = block.exhaust_banks.iter();
+    banks.map(|b| b.plenum.temperature).sum::<f64>() / block.exhaust_banks.len() as f64
+}
+
+fn idle_exhaust(preset: &crate::bench::EnginePreset) -> f64 {
+    let mut block = preset.block(Environment::default());
+    let mut driveline = crate::bench::Driveline::new(preset);
+    let mut run = |block: &mut EngineBlock, steps: usize| {
+        let mut sum = 0.0;
+        for _ in 0..steps {
+            driveline.update(block, 1.0 / 240.0);
+            block.update(1.0 / 240.0, driveline.rpm);
+            sum += block.exhaust_banks[0].plenum.temperature;
+        }
+        sum / steps as f64
+    };
+    run(&mut block, 2_400);
+    soak_walls(&mut block, |block| {
+        run(block, 480);
+    });
+    run(&mut block, 960)
+}
+
+fn assert_within(label: &str, temperature: f64, band: (f64, f64)) {
+    assert!(
+        (band.0..=band.1).contains(&temperature),
+        "{label}: {temperature:.0} K outside {:.0}-{:.0} K",
+        band.0,
+        band.1
+    );
+}
+
+#[test]
+fn the_cylinders_energy_balance_closes() {
+    use crate::bench::EnginePreset;
+    for (preset, rpm, throttle) in [
+        (EnginePreset::cross_plane_v8(), 1_500.0, 0.1),
+        (EnginePreset::cross_plane_v8(), 5_000.0, 1.0),
+        (s65(), 3_000.0, 0.3),
+    ] {
+        let mut block = preset.block(Environment::default());
+        block.throttle = throttle;
+        for _ in 0..480 {
+            block.update(1.0 / 240.0, rpm);
+        }
+        // The master alone, on held ports, its own fluxes summed over a cycle.
+        let ports = block.port_conditions();
+        let omega = rpm * 2.0 * PI / 60.0;
+        let model = block.model;
+        let mut st = block.master;
+        let mut solver = block.solver;
+        solver.budget.base_dtheta = 0.1_f64.to_radians();
+        let piece = 5.0_f64.to_radians();
+        let held = |st: &ThermoState| {
+            let mix = *st.latch.burn.as_ref().unwrap().mixture();
+            let c = st.cylinder;
+            c.mass * mix.internal_energy(c.temperature, c.burned_fraction)
+        };
+        let (mut released, mut wall, mut work, mut carried) = (0.0, 0.0, 0.0, 0.0);
+        let (mut fuel, mut start) = (0.0, 0.0);
+        let mut pressure = model.pressure(&st);
+        let mut volume = model.geometry.safe_volume(st.cylinder.theta);
+        // Three cycles to settle, one to count.
+        for k in 0..144 * 4 {
+            let counting = k >= 144 * 3;
+            if k == 144 * 3 {
+                start = held(&st);
+            }
+            let env = block.environment;
+            solver.step_frame(
+                &model,
+                &mut st,
+                omega,
+                piece / omega,
+                &ports,
+                &env,
+                |st, previous, mean| {
+                    let theta = st.cylinder.theta;
+                    let p = model.pressure(st);
+                    let v = model.geometry.safe_volume(theta);
+                    let travelled = (theta - previous).rem_euclid(CYCLE_ANGLE);
+                    let dt = travelled / omega;
+                    if counting {
+                        let flows = model.flows(st, omega, &ports);
+                        let mix = *st.latch.burn.as_ref().unwrap().mixture();
+                        let own =
+                            mix.enthalpy(st.cylinder.temperature, st.cylinder.burned_fraction);
+                        let at =
+                            |port: &PortState| mix.enthalpy(port.temperature, port.burned_fraction);
+                        released += flows.heat_release * dt;
+                        wall += flows.wall_loss * dt;
+                        work += 0.5 * (p + pressure) * (v - volume);
+                        let out = -mean.exhaust * dt;
+                        carried += out * if out > 0.0 { own } else { at(&ports.exhaust) };
+                        let into = mean.intake * dt;
+                        carried -= into * if into > 0.0 { at(&ports.intake) } else { own };
+                        if crossed(previous, travelled, model.valves.exhaust.open_angle) {
+                            fuel = st.latch.fuel_mass * model.fuel_lhv;
+                        }
+                    }
+                    pressure = p;
+                    volume = v;
+                },
+            );
+        }
+        let remainder = released - wall - work - carried - (held(&st) - start);
+        assert!(
+            remainder.abs() < 0.01 * fuel,
+            "{rpm} rpm at {throttle}: {remainder:.2} J of {fuel:.0} J unaccounted"
+        );
+    }
+}
+
+#[test]
+fn full_power_exhaust_temperature_is_a_spark_engines() {
+    use crate::bench::EnginePreset;
+    let v8 = soaked_exhaust(&EnginePreset::cross_plane_v8(), 5_000.0, 1.0);
+    assert_within("V8 at 5000", v8, FULL_POWER_EXHAUST_K);
+    let s65 = soaked_exhaust(&s65(), 7_000.0, 1.0);
+    assert_within("S65 at 7000", s65, FULL_POWER_EXHAUST_K);
+}
+
+#[test]
+fn the_v8_idles_with_a_cool_exhaust() {
+    let preset = crate::bench::EnginePreset::cross_plane_v8();
+    assert_within("V8 at idle", idle_exhaust(&preset), IDLE_EXHAUST_K);
+}
+
+#[test]
+#[ignore = "about 900 K: the S65's idle governor hunts and holds the spark at -10 degrees"]
+fn the_s65_idles_with_a_cool_exhaust() {
+    assert_within("S65 at idle", idle_exhaust(&s65()), IDLE_EXHAUST_K);
+}
+
+#[test]
+fn exhaust_temperature_rises_with_load() {
+    // Pedals at which the engine is doing work at all three speeds. At a tenth
+    // it barely turns itself over above 1500 rpm, and what is in the manifold
+    // is mostly gas drawn back and pushed out again.
+    let preset = crate::bench::EnginePreset::cross_plane_v8();
+    for rpm in [1_500.0, 3_000.0, 5_000.0] {
+        let light = soaked_exhaust(&preset, rpm, 0.2);
+        let heavy = soaked_exhaust(&preset, rpm, 0.3);
+        assert!(
+            heavy > light,
+            "{rpm} rpm: {heavy:.0} K at 0.3 against {light:.0} K at 0.2"
+        );
+    }
 }

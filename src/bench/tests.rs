@@ -433,9 +433,8 @@ fn the_four_port_profiles_are_distinguishable_in_the_octave_band_table() {
     // listener can tell apart. Rendered at a speed every named profile
     // actually sustains — idle is where the peripheral port is *supposed*
     // to fail, which is a different test — the four render distinct
-    // audio, and the fast-opening end of the range carries more
-    // high-frequency content than the gentle end.
-    use crate::analysis::orders::octave_bands;
+    // audio, and the fast-opening end of the range pushes more
+    // high-frequency content through its port than the gentle end.
     use crate::analysis::render::RenderPlan;
     use crate::analysis::script::{RenderScript, Segment};
 
@@ -446,7 +445,7 @@ fn the_four_port_profiles_are_distinguishable_in_the_octave_band_table() {
         ("peripheral", crate::physics::rotor::peripheral_port()),
     ];
 
-    let mut renders: Vec<(&str, Vec<f32>, [f64; 10])> = Vec::new();
+    let mut renders: Vec<(&str, Vec<f32>)> = Vec::new();
     for (name, valves) in profiles {
         let mut preset = EnginePreset::two_rotor_wankel();
         preset.model.valves = valves;
@@ -456,9 +455,7 @@ fn the_four_port_profiles_are_distinguishable_in_the_octave_band_table() {
             vec![Segment::hold(1.0, 4_500.0, 1.0)],
         );
         let render = RenderPlan::new(&preset, &script).render();
-        let mono = render.mono();
-        let table = octave_bands(&mono, render.sample_rate as f64);
-        renders.push((name, mono, table));
+        renders.push((name, render.mono()));
     }
 
     for i in 0..renders.len() {
@@ -471,33 +468,53 @@ fn the_four_port_profiles_are_distinguishable_in_the_octave_band_table() {
         }
     }
 
-    // The top two octave bands (8 kHz, 16 kHz) are where a sharper
-    // blowdown edge shows up first; the peripheral port's edge is the
-    // fastest of the four (see `physics::rotor::tests::\
-    // peripheral_port_opens_faster_than_side_port`) and should read
-    // higher there than the side port's.
-    // The 2 kHz band is where the ordering shows most cleanly: a
-    // sharper blowdown edge puts more energy up there, and it rises
-    // monotonically side < bridge < half-bridge < peripheral, tracking
-    // the opening-rate ordering measured in
+    // A sharper blowdown edge puts more energy up high, rising side <
+    // bridge < half-bridge < peripheral with the opening rate measured in
     // `physics::rotor::tests::peripheral_port_opens_faster_than_side_port`.
-    const BAND_2K: usize = 6;
-    let band_2k: Vec<f64> = renders.iter().map(|(_, _, t)| t[BAND_2K]).collect();
+    // That is a claim about the port, so it is read off the gas crossing it,
+    // before any pipe: a band of the rendered sound also reports whichever
+    // resonances the exhaust temperature has put there.
+    let levels =
+        profiles.map(|(name, valves)| (name, port_flow_level(valves, 4_500.0, 1_414.0, 2_828.0)));
     assert!(
-        band_2k.windows(2).all(|w| w[0] < w[1]),
-        "the 2 kHz band must rise side < bridge < half-bridge < peripheral: {:?}",
-        renders
-            .iter()
-            .map(|(n, _, t)| (*n, t[BAND_2K]))
-            .collect::<Vec<_>>()
+        levels.windows(2).all(|w| w[0].1 < w[1].1),
+        "the port flow's 2 kHz octave must rise side < bridge < half-bridge < peripheral: \
+         {levels:?}"
     );
     assert!(
-        band_2k[3] > band_2k[0] + 2.0,
-        "the peripheral port must carry measurably more 2 kHz content than the side port: \
-         {:.1} dB against {:.1} dB",
-        band_2k[3],
-        band_2k[0]
+        levels[3].1 > levels[0].1 + 2.0,
+        "the peripheral port must push measurably more 2 kHz through itself than the side \
+         port: {levels:?}"
     );
+}
+
+/// Level of one band of the gas crossing the first rotor's exhaust port [dB re
+/// 1 kg/s], at full throttle and a held speed, from the harmonics of the logged
+/// cycle that fall inside it.
+fn port_flow_level(valves: ValveTrain, rpm: f64, lo_hz: f64, hi_hz: f64) -> f64 {
+    let mut preset = EnginePreset::two_rotor_wankel();
+    preset.model.valves = valves;
+    let mut block = preset.block(Environment::default());
+    block.throttle = 1.0;
+    for _ in 0..900 {
+        block.update(1.0 / 240.0, rpm);
+    }
+    let cells = block.ring_of(0).cells();
+    let cycle_hz = rpm / 120.0;
+    let power: f64 = (1..cells.len() / 2)
+        .filter(|&n| (lo_hz..hi_hz).contains(&(n as f64 * cycle_hz)))
+        .map(|n| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (k, cell) in cells.iter().enumerate() {
+                let angle = std::f64::consts::TAU * (n * k) as f64 / cells.len() as f64;
+                re += cell.exhaust_flow * angle.cos();
+                im -= cell.exhaust_flow * angle.sin();
+            }
+            // Twice, for the matching negative frequency.
+            2.0 * (re * re + im * im) / (cells.len() * cells.len()) as f64
+        })
+        .sum();
+    10.0 * power.log10()
 }
 
 #[test]
@@ -1631,6 +1648,8 @@ enum Path {
 /// a block and the diesel has one where the atmospheric four does not.
 fn radiated_through(preset: &EnginePreset, rpm: f64, path: Path) -> f64 {
     use crate::audio::dsp::EngineSynth;
+    use crate::audio::gas_path::GasPath;
+    use crate::physics::gas_exhaust::build::Grid;
 
     let fs = 48_000.0;
     let block = primed(preset, rpm);
@@ -1651,10 +1670,15 @@ fn radiated_through(preset: &EnginePreset, rpm: f64, path: Path) -> f64 {
     }
 
     let mut synth = EngineSynth::new(config);
+    // The pipe is the gas solver's, as renders play it: the turbine is in it,
+    // and it and the block are both in pascals.
+    synth.set_gas_exhaust(GasPath::new(&block, fs, Grid::default()));
+    synth.update_gas_exhaust(&block);
     synth.set_snapshot(&snapshot);
     let mut buffer = vec![0.0f32; 2 * 48_000];
     synth.render(&mut buffer, 2); // settle the pipes and the smoothers
     synth.render(&mut buffer, 2);
+    assert_eq!(synth.gas_exhaust_failure(), None);
     let power: f64 = buffer
         .chunks(2)
         .map(|frame| {
@@ -1706,14 +1730,8 @@ fn the_diesel_radiates_through_its_block_and_the_petrol_four_through_its_pipe() 
             "at {rpm:.0} rpm the petrol four is not pipe-dominated: block \
              {petrol_structure:.5} against pipe {petrol_pipe:.5}"
         );
-        // And the gap is not a rounding accident. It used to measure four
-        // and a half, consistently, across the range; Stage T5 gave the
-        // inline-four's own expansion chamber a real loss term, which
-        // quietens exactly its pipe path and so narrows the gap — to as
-        // little as 2.8x at 3000 rpm — without touching the diesel side,
-        // which has no reactive chamber to lose energy from. 2.5x is
-        // comfortably under the new range and still an order away from
-        // "too much alike".
+        // And the gap is not a rounding accident: 2.9x at the narrowest,
+        // 3000 rpm.
         assert!(
             diesel_ratio > 2.5 * petrol_ratio,
             "at {rpm:.0} rpm the two engines radiate too much alike: diesel \
@@ -1721,17 +1739,8 @@ fn the_diesel_radiates_through_its_block_and_the_petrol_four_through_its_pipe() 
         );
     }
 
-    // Structure-dominated across the range it works in. Taken over the
-    // range and not speed by speed, because at the bottom of it the pipe
-    // still just edges the block — 0.96 against 1.0 — and the reason is
-    // named in the preset: the network has no turbine in it. A VGT takes
-    // most of what a blowdown pulse carries and turns it into shaft work,
-    // and what stands in for one here is the housing volume alone, which
-    // can only reflect. The absolute claim used to hold at 1500 rpm
-    // because the exhaust was damped everywhere else instead — a wall loss
-    // several times what a pipe measures, and a valve that bled the bottom
-    // of the band into the cylinder. Those were wrong, they are fixed, and
-    // what they were covering for is this.
+    // Structure-dominated across the range it works in, taken over the range
+    // and not speed by speed: the margin over the pipe is thinnest at 3000.
     let mean = diesel_ratios.iter().sum::<f64>() / diesel_ratios.len() as f64;
     assert!(
         mean > 1.0,
