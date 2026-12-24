@@ -768,7 +768,9 @@ fn the_exhaust_keeps_a_gradient_down_its_length() {
     for _ in 0..(120.0 / THERMAL_DT) as usize {
         block.update(THERMAL_DT, 3_000.0);
     }
-    let port = block.exhaust_banks[0].plenum.temperature;
+    // The port's own exit: the plenum is the collector, downstream of the
+    // primaries.
+    let port = block.port_exit_mean();
     let primary = block.thermal.exhaust.primary_gas(0);
     let tailpipe = block.thermal.exhaust.tailpipe_gas();
     assert!(
