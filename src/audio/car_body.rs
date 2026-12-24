@@ -839,3 +839,6 @@ fn solve<const N: usize>(a: &mut [[f32; N]; N], b: &mut [f32; N]) {
         b[column] /= a[column][column];
     }
 }
+
+#[cfg(test)]
+mod tests;
