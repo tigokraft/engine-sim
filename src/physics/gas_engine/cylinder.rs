@@ -23,6 +23,8 @@
 //! Its mixture has to be the one the networks were built with, or the two count
 //! energy from different gas.
 
+use std::f64::consts::PI;
+
 use crate::environment::Environment;
 use crate::physics::cylinder::{wrap_cycle, CylinderState};
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
@@ -58,12 +60,29 @@ pub struct CycleTally {
     pub expelled: f64,
     /// Net total enthalpy brought in through both valves [J].
     pub enthalpy_in: f64,
+    /// The part of `work` done in the exhaust and intake strokes, bottom dead
+    /// centre to bottom dead centre [J].
+    pub pumping_work: f64,
     /// Highest pressure at the end of any part of a step [Pa].
     pub peak_pressure: f64,
+    /// Crank angle of it, in cycle coordinates [rad].
+    pub peak_angle: f64,
     /// The gas as the exhaust valve opened, once it has.
     pub exhaust_opening: Option<ValveCylinder>,
     /// Indicated mean effective pressure, net, of a finished cycle [Pa].
     pub imep: f64,
+}
+
+/// Work and heat since the cylinder was built, never reset: what the books of a
+/// whole engine are kept with.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Totals {
+    /// Work done by the gas on the piston [J].
+    pub work: f64,
+    /// Heat released by combustion [J].
+    pub heat: f64,
+    /// Heat lost to the walls [J].
+    pub wall_heat: f64,
 }
 
 /// What the two valves bring into the cylinder, per second.
@@ -105,6 +124,7 @@ pub struct GasCylinder {
     clamped: u64,
     tally: CycleTally,
     last: Option<CycleTally>,
+    totals: Totals,
 }
 
 impl GasCylinder {
@@ -124,6 +144,7 @@ impl GasCylinder {
             clamped: 0,
             tally: CycleTally::default(),
             last: None,
+            totals: Totals::default(),
         };
         cylinder.set_state(state);
         cylinder
@@ -254,6 +275,11 @@ impl GasCylinder {
         self.last.as_ref()
     }
 
+    /// Work and heat since the cylinder was built.
+    pub fn totals(&self) -> &Totals {
+        &self.totals
+    }
+
     pub fn watchdog(&self) -> &Watchdog {
         &self.watchdog
     }
@@ -283,6 +309,7 @@ impl GasCylinder {
             trapped_fuel: state.latch.fuel_mass,
             residual,
             peak_pressure: self.model.pressure(state),
+            peak_angle: state.cylinder.theta,
             ..CycleTally::default()
         }
     }
@@ -376,13 +403,24 @@ impl GasCylinder {
         self.tally.work += full.work;
         self.tally.heat += full.heat;
         self.tally.wall_heat += full.wall_heat;
+        self.totals.work += full.work;
+        self.totals.heat += full.heat;
+        self.totals.wall_heat += full.wall_heat;
+        // Cycle angle zero is the top dead centre between exhaust and intake.
+        let at = wrap_cycle(middle.cylinder.theta);
+        if !(PI..3.0 * PI).contains(&at) {
+            self.tally.pumping_work += full.work;
+        }
         // A state gone non-finite is left as it is for the watchdog.
         if !in_range && !next.is_corrupt() {
             self.clamped += 1;
             next.cylinder.sanitize();
         }
         let pressure = self.model.pressure(&next);
-        self.tally.peak_pressure = self.tally.peak_pressure.max(pressure);
+        if pressure > self.tally.peak_pressure {
+            self.tally.peak_pressure = pressure;
+            self.tally.peak_angle = next.cylinder.theta;
+        }
         self.state = next;
     }
 
