@@ -344,6 +344,8 @@ fn readouts(ui: &mut egui::Ui, telemetry: &Telemetry, commands: &mut Vec<Command
         .auto_shrink([false, false])
         .show(ui, |ui| {
             controls::dyno(ui, telemetry, commands);
+            ui.separator();
+            controls::tuning(ui, telemetry, commands);
         });
 }
 
