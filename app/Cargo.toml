@@ -1,0 +1,12 @@
+[package]
+name = "engine-bench"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+description = "Desktop engine test bench for the rust-engine-sim simulator"
+license = "MIT"
+
+[dependencies]
+rust-engine-sim = { path = ".." }
+eframe = "0.35"
+anyhow = "1.0"

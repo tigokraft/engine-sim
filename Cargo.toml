@@ -5,6 +5,9 @@ edition = "2021"
 description = "Zero-dimensional thermodynamic engine simulator with real-time audio synthesis"
 license = "MIT"
 
+[workspace]
+members = ["app"]
+
 [dependencies]
 anyhow = "1.0"
 cpal = "0.15"
