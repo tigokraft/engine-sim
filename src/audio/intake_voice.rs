@@ -159,28 +159,17 @@ impl ResistiveSheet {
 ///
 /// As the piston descends with the intake valve open, it pulls air into the cylinder,
 /// launching a negative pressure (rarefaction) wave up the runner toward the mouth.
+///
+/// This is the whole of what the valve does to the runner. The inertia of the
+/// column, which drives the pressure up as the valve closes on it, is what the
+/// waveguide does with this wave; a term in $\mathrm{d}\dot m / \mathrm{d}t$
+/// beside it would count that inertia twice.
 #[inline]
 pub fn induction_rarefaction_pa(mass_flow: f32, runner_area: f32, speed_of_sound: f32) -> f32 {
     if runner_area <= 1e-7 {
         0.0
     } else {
         -speed_of_sound * mass_flow.max(0.0) / runner_area
-    }
-}
-
-/// Acoustic water hammer pressure pulse from intake valve closing slam [Pa]:
-///
-/// $$\Delta p_{\text{slam}} = \frac{L}{A} \max\left(0, -\frac{d\dot{m}}{dt}\right)$$
-///
-/// At intake valve closing (IVC), the inertia of the moving air column in the runner
-/// slams into the shutting valve, converting kinetic energy into a sharp positive
-/// pressure wavefront that travels up the runner and radiates from the mouth.
-#[inline]
-pub fn valve_slam_pa(d_mdot_dt: f32, runner_length: f32, runner_area: f32) -> f32 {
-    if runner_area <= 1e-7 {
-        0.0
-    } else {
-        (runner_length.max(0.0) / runner_area) * (-d_mdot_dt).max(0.0)
     }
 }
 
@@ -902,13 +891,7 @@ mod tests {
             let phase_in_event = n % period_samples;
             if phase_in_event < 120 {
                 let flow = 0.05 * (std::f32::consts::PI * phase_in_event as f32 / 120.0).sin();
-                let d_flow = if phase_in_event > 100 {
-                    -0.05 * fs / 20.0
-                } else {
-                    0.0
-                };
-                excits[cyl] = induction_rarefaction_pa(flow, 0.0014, 343.0)
-                    + valve_slam_pa(d_flow, 0.25, 0.0014);
+                excits[cyl] = induction_rarefaction_pa(flow, 0.0014, 343.0);
             }
             out.push(network.step(&excits));
         }
@@ -1093,9 +1076,7 @@ mod tests {
             let phase = n % period;
             if phase < 120 {
                 let flow = 0.05 * (std::f32::consts::PI * phase as f32 / 120.0).sin();
-                let d_flow = if phase > 100 { -0.05 * fs / 20.0 } else { 0.0 };
-                excits[cyl] = induction_rarefaction_pa(flow, 0.0015, 343.0)
-                    + valve_slam_pa(d_flow, 0.20, 0.0015);
+                excits[cyl] = induction_rarefaction_pa(flow, 0.0015, 343.0);
             }
             out_itb.push(net_itb.step(&excits));
             out_single.push(net_single.step(&excits));
@@ -1196,35 +1177,6 @@ mod tests {
 
         // Zero mass flow produces no pressure pulse
         assert_eq!(induction_rarefaction_pa(0.0, area, c), 0.0);
-    }
-
-    #[test]
-    fn valve_slam_scales_with_flow_derivative_and_runner_length() {
-        let d_mdot = -15.0f32;
-        let l1 = 0.25f32;
-        let l2 = 0.50f32;
-        let area = 0.0014f32;
-
-        let p1 = valve_slam_pa(d_mdot, l1, area);
-        let p2 = valve_slam_pa(d_mdot, l2, area);
-
-        assert!(
-            p1 > 0.0,
-            "water hammer slam must be a positive pressure surge"
-        );
-        assert!(
-            (p2 - 2.0 * p1).abs() < 1e-4,
-            "doubling runner length must double water hammer amplitude"
-        );
-
-        let p_double_derivative = valve_slam_pa(2.0 * d_mdot, l1, area);
-        assert!(
-            (p_double_derivative - 2.0 * p1).abs() < 1e-4,
-            "doubling flow shutoff rate must double water hammer amplitude"
-        );
-
-        // Opening valve (flow increasing) produces zero slam pulse
-        assert_eq!(valve_slam_pa(15.0, l1, area), 0.0);
     }
 
     #[test]
@@ -1468,5 +1420,74 @@ mod tests {
             single.pascals(fs),
             crate::audio::gas_path::mouth_pascals(corner, fs)
         );
+    }
+
+    /// One cylinder's runner, open to the air, driven by a known valve flow.
+    ///
+    /// At a shut valve the flow is all there is to say: the wave launched is
+    /// $c \dot m / A$, and the pipe supplies the inertia and the echoes. The
+    /// pressure at 1 m is then the monopole $\rho \, \dot U / (4 \pi r)$ of the
+    /// volume velocity leaving the mouth, which for a source at the closed end
+    /// of a pipe is $U_s / (\cos k'L + j (ka)^2 / 4 \sin k'L)$, with $L$ end
+    /// corrected and $k' = k - j\alpha$ carrying the wall loss.
+    #[test]
+    fn an_open_runner_radiates_the_monopole_its_valve_flow_predicts() {
+        use std::f64::consts::{PI, TAU};
+        let fs = 48_000.0f32;
+        let (length, radius) = (0.25f64, 0.024f64);
+        let area = PI * radius * radius;
+        let system = IntakeSystem {
+            runners: vec![crate::physics::PipeSection::new(length, area, 300.0)],
+            plenum_volume: 0.0,
+            throttle: ThrottleLayout::IndividualBodies { bore: 2.0 * radius },
+            airbox: None,
+            snorkel: None,
+            trumpet_flanged: false,
+        };
+        let c = speed_of_sound(INTAKE_AIR_GAMMA, INTAKE_GAS_CONSTANT, 300.0);
+        let rho = 101_325.0 / (287.0 * 300.0);
+        let (mean, swing) = (0.02f32, 0.01f32);
+        let measured = |hz: f64| {
+            let mut network = IntakeNetwork::new(&system, 1, fs);
+            network.set_throttle(1.0);
+            let pascals = network.pascals(fs);
+            let out: Vec<f32> = (0..96_000)
+                .map(|n| {
+                    let w = TAU * hz * n as f64 / fs as f64;
+                    let flow = mean + swing * w.sin() as f32;
+                    let source = induction_rarefaction_pa(flow, area as f32, c);
+                    network.step(&[source]) * pascals
+                })
+                .collect();
+            magnitude_at(&out[48_000..], hz as f32, fs) as f64
+        };
+        let analytic = |hz: f64| {
+            let k = TAU * hz / c as f64;
+            let kl = k * (length + 0.6133 * radius);
+            let alpha_l = crate::audio::waveguide::viscothermal_alpha(
+                hz, radius, c as f64, 1.57e-5, 1.4, 0.71,
+            ) * length;
+            let loss = (k * radius).powi(2) / 4.0;
+            let re = kl.cos() * alpha_l.cosh() + loss * kl.cos() * alpha_l.sinh();
+            let im = kl.sin() * alpha_l.sinh() + loss * kl.sin() * alpha_l.cosh();
+            let source = swing as f64 / rho;
+            rho * TAU * hz * source / (4.0 * PI) / re.hypot(im)
+        };
+        let resonance = c as f64 / (4.0 * (length + 0.6133 * radius));
+        let peak = |f: &dyn Fn(f64) -> f64| {
+            (-40..=40)
+                .map(|i| f(resonance + i as f64))
+                .fold(0.0f64, f64::max)
+        };
+        let db = |a: f64, b: f64| 20.0 * (a / b).log10();
+        let below = db(measured(60.0), analytic(60.0));
+        let at = db(peak(&measured), peak(&analytic));
+        let above = db(measured(2.0 * resonance), analytic(2.0 * resonance));
+        println!(
+            "resonance {resonance:.0} Hz: below {below:.2} dB, at {at:.2} dB, above {above:.2} dB"
+        );
+        assert!(below.abs() < 1.0, "below resonance, {below:.2} dB");
+        assert!(at.abs() < 3.0, "at resonance, {at:.2} dB");
+        assert!(above.abs() < 1.5, "above resonance, {above:.2} dB");
     }
 }
