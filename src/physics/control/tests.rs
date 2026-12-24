@@ -647,3 +647,54 @@ fn a_sequential_valve_opens_and_shuts_with_hysteresis_and_a_bounded_ramp() {
     }
     assert!(valve.fraction() < 0.01, "valve did not settle shut");
 }
+
+#[test]
+fn fuel_cut_sits_above_the_idle_target_with_hysteresis() {
+    let mut ecu = EngineControlUnit::default();
+    ecu.set_idle_target(1_100.0);
+    assert!(ecu.dfco_recover_threshold > 1_100.0 * 1.3);
+    assert!(ecu.dfco_rpm_threshold > ecu.dfco_recover_threshold + 300.0);
+    assert!(!ecu.update_dfco(0.0, 1_600.0), "cut fuel on an idle flare");
+}
+
+#[test]
+fn idle_spark_advances_under_the_target_and_retards_over_it() {
+    let mut ecu = EngineControlUnit::default();
+    ecu.set_idle_target(900.0);
+    let at = |rpm| ecu.schedule_spark_advance_with_throttle(0.2, rpm, 0.0);
+    assert_eq!(at(900.0), ecu.idle_advance);
+    assert!(at(800.0) > at(900.0));
+    assert!(at(1_000.0) < at(900.0));
+    // The load reading has no say at idle.
+    assert_eq!(
+        ecu.schedule_spark_advance_with_throttle(0.9, 900.0, 0.0),
+        at(900.0)
+    );
+}
+
+#[test]
+fn governor_gains_follow_flywheel_over_swept_volume() {
+    let stock = IdleGovernor::default();
+    let light = stock.for_engine(0.1, 4.0e-3);
+    let heavy = stock.for_engine(0.4, 4.0e-3);
+    assert!((heavy.proportional / light.proportional - 4.0).abs() < 1e-9);
+    assert!((heavy.integral / light.integral - 4.0).abs() < 1e-9);
+    assert_eq!(light.position, light.feed_forward);
+}
+
+#[test]
+fn governor_learns_nothing_from_the_pedal_or_a_long_fall() {
+    let dt = 1.0 / 480.0;
+    let mut governor = IdleGovernor::default().for_engine(0.3, 4.0e-3);
+    governor.held = true;
+    for _ in 0..480 {
+        governor.update(900.0, 700.0, dt);
+    }
+    assert_eq!(governor.error_integral, 0.0);
+    governor.held = false;
+    for _ in 0..480 {
+        governor.update(900.0, 4_000.0, dt);
+    }
+    assert_eq!(governor.error_integral, 0.0);
+    assert_eq!(governor.command, governor.feed_forward);
+}

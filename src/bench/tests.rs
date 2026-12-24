@@ -2215,3 +2215,64 @@ fn gt3_cup_collection_contains_valid_race_engines() {
     assert!((cup_997.displacement() * 1e3 - 3.8).abs() < 0.1);
     assert_eq!(cup_997.redline, 8_500.0);
 }
+
+/// Runs a driveline for `seconds` and returns the speeds over the last five.
+fn last_five_seconds(driveline: &mut Driveline, block: &mut EngineBlock, seconds: f64) -> Vec<f64> {
+    let dt = 1.0 / 480.0;
+    let frames = (seconds / dt) as usize;
+    let mut rpms = Vec::new();
+    for frame in 0..frames {
+        driveline.update(block, dt);
+        block.update(dt, driveline.rpm);
+        if frame as f64 * dt >= seconds - 5.0 {
+            rpms.push(driveline.rpm);
+        }
+    }
+    rpms
+}
+
+#[test]
+fn a_warm_engine_idles_on_its_target() {
+    // A big plenum and individual bodies: the two air paths that hunted.
+    for preset in [
+        EnginePreset::cross_plane_v8(),
+        EnginePreset::ferrari_458_gt3(),
+    ] {
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::new(&preset);
+        let rpms = last_five_seconds(&mut driveline, &mut block, 20.0);
+        let mean = rpms.iter().sum::<f64>() / rpms.len() as f64;
+        let low = rpms.iter().cloned().fold(f64::MAX, f64::min);
+        let high = rpms.iter().cloned().fold(f64::MIN, f64::max);
+        assert!(
+            (mean / preset.idle - 1.0).abs() < 0.05,
+            "{} idles at {mean:.0} against {:.0}",
+            preset.name,
+            preset.idle
+        );
+        assert!(
+            high - low < 0.10 * preset.idle,
+            "{} hunts between {low:.0} and {high:.0}",
+            preset.name
+        );
+    }
+}
+
+#[test]
+fn a_big_single_starts_from_cold() {
+    let preset = EnginePreset::big_single();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 3) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    assert!(!driveline.starter.engaged, "never caught");
+    assert!(
+        driveline.rpm > preset.idle,
+        "caught and fell to {:.0} rpm",
+        driveline.rpm
+    );
+}
