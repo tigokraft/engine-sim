@@ -1140,6 +1140,19 @@ impl EngineControlUnit {
             return -self.anti_lag_retard;
         }
 
+        // At idle the load reading is noise and spark is a control input.
+        let idle = self.idle_target_rpm;
+        if idle > 0.0
+            && !self.cranking
+            && throttle <= self.dfco_throttle_threshold
+            && rpm < self.dfco_rpm_threshold
+        {
+            let correction = (IDLE_SPARK_GAIN * (idle - rpm) / idle)
+                .clamp(-IDLE_SPARK_AUTHORITY.0, IDLE_SPARK_AUTHORITY.1);
+            let total = self.idle_advance + correction - self.knock_retard + self.spark_trim;
+            return total.clamp(-10.0, self.max_advance);
+        }
+
         let rpm_frac = ((rpm - 800.0) / 5_200.0).clamp(0.0, 1.0);
         let speed_advance =
             self.idle_advance + rpm_frac * (self.base_spark_advance - self.idle_advance);
