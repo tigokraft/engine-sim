@@ -16,11 +16,15 @@ const POWER: Color32 = Color32::from_rgb(90, 170, 230);
 const FAINT: u8 = 70;
 /// Headroom above the highest torque, so the legend in the top band never sits on a curve.
 const HEADROOM: f64 = 1.6;
+/// Gridline divisions on the torque and power axes; both axes share them.
+const DIVISIONS: usize = 5;
 
 /// Draws torque [N m] and power [kW] against speed [rev/min] from 0 to redline.
 ///
 /// The power is drawn scaled onto the torque axis; the right-hand axis shows
-/// kilowatts by undoing that scale, so both readings share one plot.
+/// kilowatts by undoing that scale, so both readings share one plot. Both axes
+/// use round 1/2/5 steps with the same number of divisions, so the kilowatt
+/// labels fall on round values too.
 pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
     let redline = if telemetry.redline.is_finite() && telemetry.redline > 0.0 {
         telemetry.redline
@@ -43,9 +47,14 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
             .map(|p| p.power)
             .chain(pull_points().map(|p| p.power_kw)),
     );
-    // Peak power lands on the peak torque line; the axis top is HEADROOM above it.
-    let scale = torque_max / power_max;
-    let torque_top = torque_max * HEADROOM;
+    let divisions = DIVISIONS as f64;
+    let torque_step = nice_step(torque_max * HEADROOM / divisions);
+    let power_step = nice_step(power_max * HEADROOM / divisions);
+    // One power step lands exactly on one torque gridline, so the power labels
+    // on the torque gridlines read as round kilowatts.
+    let scale = torque_step / power_step;
+    let torque_top = torque_step * divisions;
+    let power_decimals = (-power_step.log10()).ceil().max(0.0) as usize;
 
     let faint = |colour: Color32| {
         if pull.is_some() {
@@ -59,7 +68,7 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
         AxisHints::new_y()
             .label("power [kW]")
             .placement(HPlacement::Right)
-            .formatter(move |mark, _range| format!("{:.0}", mark.value / scale)),
+            .formatter(move |mark, _range| format!("{:.*}", power_decimals, mark.value / scale)),
     ];
 
     Plot::new("torque_power")
@@ -73,6 +82,14 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
             .label("speed [rev/min]")
             .label_spacing(40.0..=100.0)])
         .custom_y_axes(axes)
+        .y_grid_spacer(move |_input| {
+            (0..=DIVISIONS)
+                .map(|k| GridMark {
+                    value: k as f64 * torque_step,
+                    step_size: torque_step,
+                })
+                .collect()
+        })
         .include_x(0.0)
         .include_x(redline)
         .include_y(0.0)
@@ -120,12 +137,28 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
                     .width(2.0),
                 );
             }
+            // Unnamed, so the legend skips it (egui_plot hides empty names).
             plot_ui.vline(
-                VLine::new("rpm now", telemetry.rpm)
+                VLine::new("", telemetry.rpm)
                     .color(Color32::from_gray(200))
                     .width(1.0),
             );
         });
+}
+
+/// The smallest 1, 2 or 5 times a power of ten that is at least `raw`.
+///
+/// Falls back to 1 for a value that is not a positive number, so a step always exists.
+fn nice_step(raw: f64) -> f64 {
+    if !(raw.is_finite() && raw > 0.0) {
+        return 1.0;
+    }
+    let magnitude = 10f64.powf(raw.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|multiple| multiple * magnitude)
+        .find(|step| *step >= raw)
+        .unwrap_or(10.0 * magnitude)
 }
 
 /// The highest finite value, or 1 when there is none above zero, so a scale always exists.
@@ -219,11 +252,15 @@ pub fn spectrum(ui: &mut egui::Ui, analyzer: &SpectrumAnalyzer, telemetry: &Tele
         .include_y(f64::from(FLOOR_DB))
         .include_y(0.0)
         .show(ui, |plot_ui| {
-            plot_ui.line(
-                Line::new("level", PlotPoints::new(points))
-                    .color(LEVEL)
-                    .width(1.5),
-            );
+            // With no sound the analyzer holds the floor, which would draw a
+            // misleading flat line, so the trace is left out.
+            if analyzer.is_live() {
+                plot_ui.line(
+                    Line::new("level", PlotPoints::new(points))
+                        .color(LEVEL)
+                        .width(1.5),
+                );
+            }
             for harmonic in 1..=3u32 {
                 let hz = firing * f64::from(harmonic);
                 if hz.is_finite() && hz > 0.0 {
@@ -308,5 +345,15 @@ mod tests {
         let span = log_hz(16_000.0) - log_hz(20.0);
         assert!((span - (800.0_f64).log10()).abs() < 1e-12);
         assert!((span - 2.903).abs() < 1e-3);
+    }
+
+    #[test]
+    fn grid_steps_are_round_and_cover_the_value() {
+        assert_eq!(nice_step(0.7), 1.0);
+        assert_eq!(nice_step(2.0), 2.0);
+        assert_eq!(nice_step(3.1), 5.0);
+        assert_eq!(nice_step(61.0), 100.0);
+        assert_eq!(nice_step(0.0), 1.0);
+        assert_eq!(nice_step(f64::NAN), 1.0);
     }
 }
