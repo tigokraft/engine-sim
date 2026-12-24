@@ -1585,11 +1585,9 @@ fn combustion_variation_draws_match_the_requested_sigma() {
     let spacing = 1.0 / 8.0;
 
     let n = 40_000;
-    let mut amplitudes = Vec::with_capacity(n);
     let mut phases = Vec::with_capacity(n);
     for _ in 0..n {
         synth.reroll_variation(0, depth);
-        amplitudes.push(synth.variation[0].amplitude_scale);
         phases.push(synth.variation[0].phase_offset);
     }
 
@@ -1599,21 +1597,9 @@ fn combustion_variation_draws_match_the_requested_sigma() {
         let var = v.iter().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / n;
         (mean as f32, var.sqrt() as f32)
     };
-
-    // Amplitude: unbiased around nominal, with the requested spread (reduced
-    // to the stochastic remainder, half the total depth). The tolerance on
-    // the mean is three standard errors of the estimator itself, sigma/sqrt(n).
-    let amplitude_sigma = 0.5 * depth;
-    let standard_error = amplitude_sigma / (n as f32).sqrt();
-    let (mean, sigma) = stats(&amplitudes);
-    assert!(
-        (mean - 1.0).abs() < 3.0 * standard_error,
-        "amplitude draw is biased: {mean}"
-    );
-    assert!(
-        (sigma - amplitude_sigma).abs() < 0.004,
-        "amplitude sigma {sigma}, want {amplitude_sigma}"
-    );
+    // The tolerance on the mean is three standard errors of the estimator
+    // itself, sigma/sqrt(n).
+    let standard_error = depth / (n as f32).sqrt();
 
     // Phase: sigma is the depth as a fraction of the firing interval, so at
     // 8 % on a V8 it is 8 % of 45 crank degrees — about 3.6 degrees.
@@ -1629,15 +1615,11 @@ fn combustion_variation_draws_match_the_requested_sigma() {
     );
 
     // Nothing ever escapes the guard rails.
-    assert!(amplitudes.iter().all(|a| (1.0 - CCV_MAX_AMPLITUDE_EXCURSION
-        ..=1.0 + CCV_MAX_AMPLITUDE_EXCURSION)
-        .contains(a)));
     let bound = CCV_MAX_PHASE_FRACTION * spacing;
     assert!(phases.iter().all(|p| p.abs() <= bound));
 
     // Zero depth is the nominal cycle, exactly.
     synth.reroll_variation(0, 0.0);
-    assert_eq!(synth.variation[0].amplitude_scale, 1.0);
     assert_eq!(synth.variation[0].phase_offset, 0.0);
 }
 

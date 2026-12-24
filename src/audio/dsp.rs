@@ -54,7 +54,8 @@
 //! reason why:
 //!
 //! - A fixed firing table produces an impulse train periodic to the sample,
-//!   which no machine is. [`CycleVariation`] jitters amplitude and phase.
+//!   which no machine is. [`CycleVariation`] jitters the phase; how hard each
+//!   cycle fires is the physics' own scatter, read off each blowdown pressure.
 //! - A lossless waveguide excited a handful of times a second flanges rather
 //!   than resonates. Nothing closes it down by schedule any more: the wall loss
 //!   follows `alpha(f)`, the mouth sheds vorticity into its own jet, and the
@@ -903,8 +904,7 @@ pub struct SynthConfig {
     pub reciprocating: CylinderGeometry,
     /// Standard deviation of cycle-to-cycle variation at the threshold speed [-].
     ///
-    /// See [`CCV_THRESHOLD_RPM`]. Applied to both the blowdown amplitude and the
-    /// firing phase.
+    /// See [`CCV_THRESHOLD_RPM`]. Applied to the firing phase.
     pub combustion_variation_min: f64,
     /// Standard deviation of cycle-to-cycle variation at idle and below [-].
     pub combustion_variation_max: f64,
@@ -1754,14 +1754,13 @@ impl CyclePlayer {
 /// physical object makes, and the ear is extremely good at hearing it: the
 /// spectrum is a perfect harmonic comb with no skirt on any partial, which is
 /// the signature of a synthesiser rather than a machine. Jittering the timing
-/// broadens each partial; jittering the amplitude puts a slow wander on the
-/// envelope. Together they are the lope.
+/// broadens each partial. The wander in the envelope is not drawn here: the
+/// physics varies each cylinder's work per cycle and it arrives in the
+/// blowdown pressure the snapshot carries.
 ///
 /// The draw is bounded, not truly Gaussian — see [`Noise::next_gaussian`].
 #[derive(Debug, Clone, Copy)]
 struct CycleVariation {
-    /// Multiplier on this cylinder's next blowdown amplitude [-].
-    amplitude_scale: f32,
     /// Signed offset on the phase this cylinder reads the cycle at [-].
     ///
     /// Zero-mean, in cycle fraction. A slower burn peaks later and is still at
@@ -1772,10 +1771,9 @@ struct CycleVariation {
 }
 
 impl Default for CycleVariation {
-    /// The nominal cycle: full amplitude, dead on the firing table.
+    /// The nominal cycle: dead on the firing table.
     fn default() -> Self {
         Self {
-            amplitude_scale: 1.0,
             phase_offset: 0.0,
         }
     }
@@ -1796,9 +1794,6 @@ impl Default for CycleVariation {
 /// schedule to delay any more, so the retard has gone and only the variation —
 /// which is the audible half, and the only stochastic one — is left.
 const CCV_MAX_PHASE_FRACTION: f32 = 0.3;
-
-/// Widest amplitude excursion allowed, as a fraction of nominal [-].
-const CCV_MAX_AMPLITUDE_EXCURSION: f32 = 0.75;
 
 // ---------------------------------------------------------------------------
 // Mechanical noise floor
@@ -3503,7 +3498,7 @@ pub struct EngineSynth {
     /// Allocated once at construction — the only heap the synth owns besides the
     /// delay lines, and like them it is never resized.
     variation: Vec<CycleVariation>,
-    /// Gaussian sigma currently applied to amplitude and phase [-].
+    /// Gaussian sigma currently applied to the firing phase [-].
     ///
     /// Recomputed at the control rate and read by the firing path, so a firing
     /// never has to work out the schedule for itself.
@@ -3916,7 +3911,7 @@ impl EngineSynth {
         (lo + (hi - lo) * t).max(0.0)
     }
 
-    /// Draws cylinder `index`'s amplitude and phase for its *next* firing.
+    /// Draws cylinder `index`'s phase for its *next* firing.
     ///
     /// Called immediately after that cylinder fires, which is the one moment in
     /// the cycle when moving its trigger phase is provably safe: the crank is
@@ -3933,16 +3928,8 @@ impl EngineSynth {
             return;
         }
         let spacing = 1.0 / self.config.cylinders.len().max(1) as f32;
-        // The thermodynamic solver carries per-cylinder blowdown pressure,
-        // so deterministic cylinder differences are physical. The synthetic
-        // amplitude variation is reduced to the genuinely stochastic remainder.
-        let amplitude = 1.0 + (0.5 * depth) * self.noise.next_gaussian();
         let phase = depth * spacing * self.noise.next_gaussian();
         self.variation[index] = CycleVariation {
-            amplitude_scale: amplitude.clamp(
-                1.0 - CCV_MAX_AMPLITUDE_EXCURSION,
-                1.0 + CCV_MAX_AMPLITUDE_EXCURSION,
-            ),
             phase_offset: phase.clamp(
                 -CCV_MAX_PHASE_FRACTION * spacing,
                 CCV_MAX_PHASE_FRACTION * spacing,
@@ -3980,8 +3967,6 @@ impl EngineSynth {
         self.network.set_turbine_shaft_rpm(self.snapshot.turbo_rpm);
         self.variation_depth = self.variation_depth_at(rpm);
         if let Some(gas) = &mut self.gas {
-            // Half the depth, as `reroll_variation` draws the amplitude.
-            gas.set_variation(0.5 * self.variation_depth);
             gas.tune();
         }
         self.mechanical
@@ -4303,7 +4288,6 @@ impl EngineSynth {
             let amplitude = if alive {
                 (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0)
                     * launch
-                    * variation.amplitude_scale
             } else {
                 0.0
             };
@@ -4314,7 +4298,7 @@ impl EngineSynth {
             // reason: a cycle whose flame took longer to develop reaches the
             // block late as well as reaching the port late.
             if alive {
-                rise += self.cycle.pressure_slope_at(combustion, blend) * variation.amplitude_scale;
+                rise += self.cycle.pressure_slope_at(combustion, blend);
             }
             // Reciprocating inertia force, at the bare cylinder phase rather
             // than `combustion`'s: the piston does not wait for the flame to
