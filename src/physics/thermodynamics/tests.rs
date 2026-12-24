@@ -1377,3 +1377,31 @@ fn the_end_gas_is_the_bulk_gas_until_the_spark() {
         st.knock_integral
     );
 }
+
+#[test]
+fn the_knock_integral_stops_at_95_percent_of_the_fresh_charge() {
+    let model = adiabatic_model();
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let omega = rpm_to_omega(3000.0);
+    let residual = 0.2;
+
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = PI;
+    st.cylinder.burned_fraction = residual;
+    st.latch = model.latch(&st.cylinder, omega);
+    st.cylinder.theta = deg(380.0);
+    st.cylinder.temperature = 2_000.0;
+
+    let solver = Rk4Solver::default();
+    let mut counted_at = |fresh_burnt: f64| {
+        st.cylinder.burned_fraction = residual + (1.0 - residual) * fresh_burnt;
+        solver
+            .substep(&model, &st, omega, deg(0.001), &ports)
+            .knock_integral
+    };
+    // The residual takes the whole charge's burnt fraction past 0.95 while the
+    // fresh charge is still short of it.
+    assert!(counted_at(0.94) > 0.0, "end gas is left at 94 % burnt");
+    assert_eq!(counted_at(0.96), 0.0, "and is counted as gone at 96 %");
+}

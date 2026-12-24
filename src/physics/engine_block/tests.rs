@@ -1964,14 +1964,20 @@ fn knock_control_settles_the_same_at_every_physics_frame_rate() {
     // until the knock integral sits at one, so a difference of 0.4 % in the
     // integral decides whether a cycle takes its step, and a single step can
     // land a cycle apart between two frame rates. Seven speeds round the same
-    // point, so that no one of them happens to miss or to hit.
+    // point, so that no one of them happens to miss or to hit. On a 45 C day,
+    // so that the loop holds enough retard for one such cycle to be under 1 %
+    // of its mean.
+    let hot = Environment {
+        temperature: 318.15,
+        ..Environment::default()
+    };
     for rpm in [
         3_800.0, 3_900.0, 3_950.0, 4_000.0, 4_050.0, 4_100.0, 4_200.0,
     ] {
         // Six seconds from a fresh block, read at the instants all four rates
         // have a frame ending on.
         let run = |hz: f64| {
-            let mut block = crate::bench::EnginePreset::big_single().block(Environment::default());
+            let mut block = crate::bench::EnginePreset::big_single().block(hot);
             let per_reading = (hz / 240.0) as usize;
             let (mut retard, mut imep) = (0.0, 0.0);
             let readings = (6.0 * 240.0) as usize;
