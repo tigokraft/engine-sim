@@ -121,3 +121,29 @@ fn an_engine_file_can_say_where_it_is_heard_from() {
     let bad = format!("{plain}\n[listening]\nposition = \"moon\"\n");
     assert!(EnginePreset::from_toml(&bad).is_err());
 }
+
+#[test]
+fn an_open_bonnet_and_the_cabin_are_not_behind_the_body() {
+    let heard = |position, environment| {
+        Listening {
+            position,
+            environment,
+        }
+        .behind_body()
+    };
+    let open = AcousticEnvironment::Asphalt;
+    assert!(!heard(ListeningPosition::EngineBay, open));
+    assert!(!heard(ListeningPosition::Driver, open));
+    assert!(!heard(
+        ListeningPosition::Driver,
+        AcousticEnvironment::Cabin
+    ));
+    assert!(heard(ListeningPosition::Tailpipe, open));
+    assert!(heard(ListeningPosition::Beside, AcousticEnvironment::Garage));
+}
+
+#[test]
+fn open_headers_on_a_bench_have_no_body() {
+    assert!(AperturePositions::dyno_headers().car_body().is_none());
+    assert!(AperturePositions::front_engine_dual().car_body().is_some());
+}
