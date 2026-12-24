@@ -28,8 +28,8 @@
 //! Offline mode needs no audio hardware, so it is the mode to run in CI.
 //!
 //! Offline only: `--gas` plays the exhaust from the gas solver (`--cell-mm L`
-//! sets its grid, 20 by default), `--preset NAME` takes a catalogue engine
-//! instead of the demo's, and `--rpm R` holds that speed at `--throttle T`
+//! sets its grid, 20 by default), `--preset NAME` takes a catalogue engine or
+//! an engine file (`.toml`) instead of the demo's, and `--rpm R` holds that speed at `--throttle T`
 //! (0.06 by default) instead of running the drive cycle.
 
 use std::env;
@@ -257,6 +257,8 @@ fn main() -> Result<()> {
 
     let mut preset = match &named {
         None => demo_preset(),
+        Some(name) if name.ends_with(".toml") => EnginePreset::from_file(name)
+            .map_err(|error| anyhow::anyhow!("{name}: {error}"))?,
         Some(name) => EnginePreset::catalogue()
             .into_iter()
             .find(|p| p.name.eq_ignore_ascii_case(name))
