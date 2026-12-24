@@ -81,19 +81,53 @@ pub struct LiveOptions {
 }
 
 impl Default for LiveOptions {
-    /// Four threads, or fewer where that would not leave two cores for the
-    /// physics, the callback and everything else. `ENGINE_SIM_GAS_THREADS`
-    /// overrides it.
+    /// As many threads as [`default_threads`] gives this machine's cores.
+    /// `ENGINE_SIM_GAS_THREADS` overrides it.
     fn default() -> Self {
-        let cores = thread::available_parallelism().map_or(1, usize::from);
         let threads = std::env::var("ENGINE_SIM_GAS_THREADS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| cores.saturating_sub(2).clamp(1, 4));
+            .unwrap_or_else(|| default_threads(physical_cores()));
         Self {
             threads,
             grids: LIVE_GRIDS.to_vec(),
         }
+    }
+}
+
+/// Solver threads for a machine of `cores` physical ones. The helpers spin, so
+/// they must leave the physics, the callback and the rest of the machine room:
+/// half the cores and at most three of them up to eight, and four beyond that,
+/// past which the hand-offs cost more than the work saved.
+pub fn default_threads(cores: usize) -> usize {
+    if cores > 8 {
+        4
+    } else {
+        (cores / 2).clamp(1, 3)
+    }
+}
+
+/// Physical cores this process may run on, as near as can be told.
+fn physical_cores() -> usize {
+    let logical = thread::available_parallelism().map_or(1, usize::from);
+    let topology = |cpu: usize, name: &str| {
+        let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/{name}");
+        std::fs::read_to_string(path).ok()
+    };
+    let cores: std::collections::HashSet<_> = (0..1_024)
+        .map_while(|cpu| {
+            Some((
+                topology(cpu, "physical_package_id")?,
+                topology(cpu, "core_id")?,
+            ))
+        })
+        .collect();
+    match cores.len() {
+        // Where the system does not say, a large count is taken to be two to
+        // a core.
+        0 if logical > 6 => logical / 2,
+        0 => logical,
+        n => n.min(logical),
     }
 }
 
@@ -337,6 +371,9 @@ impl Solver {
         let mut seen = 0;
         let (mut target_hz, mut cycle_hz, mut variation, mut cutout) = (0.0, 0.0, 0.0, false);
         let mut grid = 0;
+        let mut threads = self.threads;
+        let mut stepped_down = false;
+        let coarsest = self.paths.len() - 1;
         // The path being solved, by grid and cutout.
         let mut current: Option<(usize, usize)> = None;
         let (mut busy, mut measured, mut slow) = (Duration::ZERO, 0usize, 0);
@@ -377,7 +414,7 @@ impl Solver {
                     // Lets the helpers of the path left behind go.
                     self.paths[g][c].set_threads(1);
                 }
-                self.paths[wanted.0][wanted.1].set_threads(self.threads);
+                self.paths[wanted.0][wanted.1].set_threads(threads);
                 self.stats.grid.store(grid, Ordering::Relaxed);
                 current = Some(wanted);
                 warming = WARM_UP;
@@ -431,15 +468,24 @@ impl Solver {
                     s if s < COMFORT => slow + 1,
                     _ => 0,
                 };
-                if slow >= 2 && grid + 1 < self.paths.len() {
+                if slow >= 2 && grid < coarsest {
                     grid += 1;
                 }
                 (busy, measured) = (Duration::ZERO, 0);
             }
-            // Fast enough on average and still late: the machine is uneven, and
-            // a coarser grid buys it room.
-            if self.stats.underruns() >= late + 2 && grid + 1 < self.paths.len() {
-                grid += 1;
+            // Fast enough on average and still late: something else wants the
+            // cores, so give one back, once; after that a coarser grid buys
+            // room.
+            if self.stats.underruns() >= late + 2 {
+                if !stepped_down && threads > 1 {
+                    stepped_down = true;
+                    threads -= 1;
+                    late = self.stats.underruns();
+                    path.set_threads(threads);
+                    self.stats.threads.store(threads, Ordering::Relaxed);
+                } else if grid < coarsest {
+                    grid += 1;
+                }
             }
         }
     }

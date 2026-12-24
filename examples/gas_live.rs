@@ -197,10 +197,12 @@ fn main() -> Result<()> {
     let wall = started.elapsed().as_secs_f64();
     let busy = thread_seconds();
     println!(
-        "gas heard {:.0} % of the time, fell behind {} times, about {:.0} ms ahead of playback",
+        "gas heard {:.0} % of the time, fell behind {} times, about {:.0} ms ahead of playback, \
+         ended on {} threads",
         100.0 * on_gas as f64 / callbacks as f64,
         stats.underruns(),
         1e3 * stats.target() as f64 / f64::from(RATE),
+        stats.threads(),
     );
     println!("processor use by thread, in cores:");
     for (name, seconds) in &busy {
