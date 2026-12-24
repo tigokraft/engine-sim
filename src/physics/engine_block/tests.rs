@@ -2126,6 +2126,25 @@ fn load_is_full_before_the_first_intake_close_and_holds_on_a_stopped_crank() {
     assert!(block.load_fraction() > running);
 }
 
+/// An engine on the overrun with its fuel cut is not pumped down to a vacuum:
+/// the ECU lets air past the plate, so the manifold stays near the pressure an
+/// idle holds instead of the few kPa a sealed plate would leave at speed.
+#[test]
+fn the_overrun_fuel_cut_does_not_pull_the_manifold_to_a_vacuum() {
+    use crate::bench::EnginePreset;
+    let mut block = EnginePreset::cross_plane_v8().block(Environment::default());
+    block.throttle = 0.0;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 4_000.0);
+    }
+    assert!(block.ecu.dfco_active);
+    let map = block.intake.pressure();
+    assert!(
+        (25_000.0..70_000.0).contains(&map),
+        "manifold at {map:.0} Pa"
+    );
+}
+
 #[test]
 fn a_shut_plate_idle_does_not_depend_on_the_substep() {
     use crate::bench::EnginePreset;
