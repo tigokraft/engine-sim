@@ -22,6 +22,7 @@ pub mod control;
 pub mod cylinder;
 pub mod engine_block;
 pub mod gas_duct;
+pub mod gas_exhaust;
 pub mod gas_junction;
 pub mod gas_mixture;
 pub mod gas_outlet;

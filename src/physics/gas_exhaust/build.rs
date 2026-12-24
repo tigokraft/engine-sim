@@ -1,0 +1,415 @@
+//! From [`ExhaustSystem`] geometry to ducts.
+//!
+//! Each bank runs from one valved primary per cylinder through its collector,
+//! the run to the crossover, the turbine, any secondary pipes and the silencers
+//! to a tailpipe of its own with an open end.
+//!
+//! What 1D gas dynamics does not have, and what stands in for it:
+//!
+//! - **Collector**: a chamber of the primaries' combined area times one primary
+//!   bore, then a duct tapering from that area to the outlet over the taper
+//!   length. A junction holds no momentum, so no pulse is carried past its
+//!   neighbours; see [`gas_junction`](crate::physics::gas_junction).
+//! - **X-pipe and 180-degree bundle**: one four-way chamber. The bundle's
+//!   chamber sits at the collector outlet. Banks beyond the first two have no
+//!   partner and run straight through.
+//! - **H-pipe**: a tee on each bank and a balance duct of
+//!   [`BALANCE_PIPE_LENGTH`] between them.
+//! - **Turbine**: two cells at the housing's throat area. It restricts and
+//!   dumps the jet but takes no work out, and its scrolls are not told apart.
+//! - **Expansion chamber**: ducts of the chamber's area between sudden steps,
+//!   stages joined by one bore of pipe.
+//! - **Helmholtz chamber**: a neck duct into a cavity duct as long as the cube
+//!   root of its volume. `q` and `resonant_mix` are not used: the damping is
+//!   whatever the gas does.
+//! - **Absorptive silencer**: its core only. The packing takes nothing.
+//! - **Open end**: the tailpipe is lengthened by the end correction and ends on
+//!   the ambient pressure, so it reflects everything. The loss to radiation is
+//!   missing inside the pipe.
+
+use crate::audio::radiation::end_correction;
+use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
+use crate::physics::gas_junction::{GasNetwork, Port};
+use crate::physics::plumbing::{Crossover, ExhaustSystem, PipeSection, Silencer};
+
+/// Length of an H-pipe's balance tube [m].
+pub const BALANCE_PIPE_LENGTH: f64 = 0.25;
+
+/// Grid and layout choices that are not part of the exhaust's geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grid {
+    /// Target cell length [m].
+    pub cell_length: f64,
+    /// Fraction of the CFL limit a substep may use.
+    pub cfl: f64,
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self {
+            cell_length: 0.020,
+            cfl: 0.8,
+        }
+    }
+}
+
+/// The ambient the tailpipes open onto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ambient {
+    /// Pressure [Pa].
+    pub pressure: f64,
+    /// Temperature [K].
+    pub temperature: f64,
+}
+
+/// Which wall temperature and share of the flow a duct has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Station {
+    /// The primary of this cylinder.
+    Primary(usize),
+    /// Between the collector and the silencers.
+    Collector,
+    /// The silencers and the tailpipe.
+    Tail,
+}
+
+/// A duct and where it sits.
+#[derive(Debug, Clone, Copy)]
+pub struct DuctInfo {
+    pub duct: usize,
+    pub station: Station,
+    /// Mean bore [m].
+    pub diameter: f64,
+}
+
+/// A built exhaust.
+#[derive(Debug, Clone)]
+pub struct ExhaustDucts {
+    pub network: GasNetwork,
+    /// The network's valve for each cylinder.
+    pub valves: Vec<usize>,
+    /// Each bank's tailpipe duct; its right end is the mouth.
+    pub tailpipes: Vec<usize>,
+    pub ducts: Vec<DuctInfo>,
+}
+
+/// What waits to be connected to the next duct of a bank.
+#[derive(Debug, Clone)]
+struct Pending {
+    ports: Vec<Port>,
+    /// Chamber volume where more than two ends meet [m^3].
+    volume: f64,
+}
+
+impl Pending {
+    fn end(port: Port) -> Self {
+        Self {
+            ports: vec![port],
+            volume: 0.0,
+        }
+    }
+}
+
+struct Builder {
+    network: GasNetwork,
+    gas: Gas,
+    grid: Grid,
+    ambient: Ambient,
+    ducts: Vec<DuctInfo>,
+}
+
+fn bore(area: f64) -> f64 {
+    2.0 * (area / std::f64::consts::PI).sqrt()
+}
+
+impl Builder {
+    /// A duct whose area runs linearly from `from` to `to`, filled with burnt
+    /// gas at rest at the ambient pressure and `temperature`.
+    fn duct(
+        &mut self,
+        length: f64,
+        from: f64,
+        to: f64,
+        station: Station,
+        temperature: f64,
+    ) -> usize {
+        let cells = ((length / self.grid.cell_length).round() as usize).max(2);
+        let areas: Vec<f64> = (0..=cells)
+            .map(|i| from + (to - from) * i as f64 / cells as f64)
+            .collect();
+        let mut duct = GasDuct::new(length, &areas, self.gas);
+        duct.set_cfl(self.grid.cfl);
+        duct.fill(Primitive {
+            density: self.gas.density(self.ambient.pressure, temperature, 1.0),
+            velocity: 0.0,
+            pressure: self.ambient.pressure,
+            burned_fraction: 1.0,
+        });
+        let id = self.network.add_duct(duct);
+        self.ducts.push(DuctInfo {
+            duct: id,
+            station,
+            diameter: bore(0.5 * (from + to)),
+        });
+        id
+    }
+
+    /// Connects what is pending to a duct's left end.
+    fn connect(&mut self, pending: &Pending, port: Port) {
+        match pending.ports.as_slice() {
+            [only] => self.network.join(*only, port),
+            many => {
+                let mut ports = many.to_vec();
+                ports.push(port);
+                self.network.add_junction(pending.volume, &ports);
+            }
+        }
+    }
+
+    /// Puts a duct after what is pending, and leaves its far end pending.
+    fn append(
+        &mut self,
+        pending: &mut Pending,
+        length: f64,
+        from: f64,
+        to: f64,
+        station: Station,
+        temperature: f64,
+    ) -> usize {
+        let id = self.duct(length, from, to, station, temperature);
+        self.connect(pending, (id, End::Left));
+        *pending = Pending::end((id, End::Right));
+        id
+    }
+
+    fn pipe(
+        &mut self,
+        pending: &mut Pending,
+        length: f64,
+        area: f64,
+        station: Station,
+        temperature: f64,
+    ) -> usize {
+        self.append(pending, length, area, area, station, temperature)
+    }
+
+    /// Hangs a side branch off the chain: the next duct joins it in a chamber
+    /// of one bore of the run.
+    fn tee(&mut self, pending: &mut Pending, branch: Port, run_area: f64) {
+        assert_eq!(pending.ports.len(), 1, "one branch at a time");
+        pending.ports.push(branch);
+        pending.volume = run_area * bore(run_area);
+    }
+
+    fn silencer(
+        &mut self,
+        pending: &mut Pending,
+        silencer: &Silencer,
+        area: f64,
+        temperature: f64,
+    ) {
+        let station = Station::Tail;
+        match silencer {
+            Silencer::Straight => {}
+            Silencer::ExpansionChamber {
+                length,
+                area_ratio,
+                stages,
+            } => {
+                let chamber = area * area_ratio.max(1.0);
+                for _ in 0..(*stages).max(1) {
+                    self.pipe(pending, *length, chamber, station, temperature);
+                    self.pipe(pending, bore(area), area, station, temperature);
+                }
+            }
+            Silencer::Absorptive {
+                length,
+                area: core,
+                packing_thickness: _,
+                packing_absorption: _,
+            } => {
+                self.pipe(pending, *length, *core, station, temperature);
+            }
+            Silencer::QuarterWaveStub {
+                length,
+                area: branch,
+            } => {
+                // Its far end stays the closed wall a new duct has.
+                let stub = self.duct(*length, *branch, *branch, station, temperature);
+                self.tee_after_run(pending, (stub, End::Left), area, temperature);
+            }
+            Silencer::Helmholtz(geometry) => {
+                let neck = geometry.neck_area;
+                let side = geometry.chamber_volume.cbrt();
+                let across = geometry.chamber_volume / side;
+                let n = self.duct(geometry.neck_length, neck, neck, station, temperature);
+                let cavity = self.duct(side, across, across, station, temperature);
+                self.network.join((n, End::Right), (cavity, End::Left));
+                self.tee_after_run(pending, (n, End::Left), area, temperature);
+            }
+        }
+    }
+
+    /// A tee needs a run coming in; where the chain already ends in a chamber,
+    /// one bore of pipe separates the two.
+    fn tee_after_run(&mut self, pending: &mut Pending, branch: Port, area: f64, temperature: f64) {
+        if pending.ports.len() > 1 {
+            self.pipe(pending, bore(area), area, Station::Tail, temperature);
+        }
+        self.tee(pending, branch, area);
+    }
+}
+
+/// Builds the network for an engine whose cylinder `i` exhausts into bank
+/// `banks[i]`. `open_cutout` bypasses the silencers of a system that has a
+/// cutout fitted.
+pub fn build(
+    exhaust: &ExhaustSystem,
+    banks: &[usize],
+    gas: impl Into<Gas>,
+    ambient: Ambient,
+    grid: Grid,
+    open_cutout: bool,
+) -> ExhaustDucts {
+    let gas = gas.into();
+    let bank_count = banks.iter().max().map_or(1, |b| b + 1);
+    let mut b = Builder {
+        network: GasNetwork::new(gas),
+        gas,
+        grid,
+        ambient,
+        ducts: Vec::new(),
+    };
+    let outlet = exhaust.collector.outlet_area;
+
+    let mut valves = vec![0; banks.len()];
+    let mut heads: Vec<Vec<(Port, PipeSection)>> = vec![Vec::new(); bank_count];
+    for (cylinder, &bank) in banks.iter().enumerate() {
+        let spec = if exhaust.primaries.is_empty() {
+            PipeSection::from_diameter(0.45, 0.040, 850.0)
+        } else {
+            exhaust.primaries[cylinder % exhaust.primaries.len()]
+        };
+        let id = b.duct(
+            spec.length,
+            spec.area,
+            spec.area,
+            Station::Primary(cylinder),
+            spec.wall_temperature,
+        );
+        valves[cylinder] = b.network.add_valve((id, End::Left));
+        heads[bank].push(((id, End::Right), spec));
+    }
+
+    let warm = exhaust
+        .primaries
+        .first()
+        .map_or(850.0, |p| p.wall_temperature);
+    let cool = exhaust.tailpipe.wall_temperature;
+
+    // Collectors.
+    let mut chains: Vec<Option<Pending>> = heads
+        .iter()
+        .map(|head| {
+            if head.is_empty() {
+                return None;
+            }
+            let area: f64 = head.iter().map(|(_, p)| p.area).sum();
+            let primary_bore = bore(area / head.len() as f64);
+            let mut pending = Pending {
+                ports: head.iter().map(|(port, _)| *port).collect(),
+                volume: area * primary_bore,
+            };
+            let from = if head.len() > 1 { area } else { outlet };
+            let taper = exhaust.collector.taper_length.max(grid.cell_length);
+            b.append(&mut pending, taper, from, outlet, Station::Collector, warm);
+            Some(pending)
+        })
+        .collect();
+
+    // The run to the crossover, and the crossover.
+    let position = match exhaust.crossover {
+        Crossover::None | Crossover::Balance180 => 0.0,
+        Crossover::HPipe { position, .. } | Crossover::XPipe { position } => position,
+    };
+    if position > 0.0 {
+        for pending in chains.iter_mut().flatten() {
+            b.pipe(pending, position, outlet, Station::Collector, warm);
+        }
+    }
+    if let (Some(Some(first)), Some(Some(second))) = (chains.first(), chains.get(1)) {
+        let (first, second) = (first.clone(), second.clone());
+        // One bore of pipe beyond the crossover, so that what follows has a
+        // single end to start from.
+        let lead = bore(outlet);
+        match exhaust.crossover {
+            Crossover::None => {}
+            Crossover::HPipe { area, .. } => {
+                let balance = b.duct(BALANCE_PIPE_LENGTH, area, area, Station::Collector, warm);
+                for (bank, mut pending, end) in [(0, first, End::Left), (1, second, End::Right)] {
+                    b.tee(&mut pending, (balance, end), outlet);
+                    b.pipe(&mut pending, lead, outlet, Station::Collector, warm);
+                    chains[bank] = Some(pending);
+                }
+            }
+            Crossover::XPipe { .. } | Crossover::Balance180 => {
+                let out = [0, 1].map(|_| b.duct(lead, outlet, outlet, Station::Collector, warm));
+                let mut ports = [first.ports, second.ports].concat();
+                ports.extend(out.map(|d| (d, End::Left)));
+                b.network.add_junction(2.0 * outlet * bore(outlet), &ports);
+                for (bank, d) in out.into_iter().enumerate() {
+                    chains[bank] = Some(Pending::end((d, End::Right)));
+                }
+            }
+        }
+    }
+
+    // Turbine, secondaries, silencers and tailpipe of each bank.
+    let tail = exhaust.tailpipe;
+    let mouth = end_correction(0.5 * tail.diameter(), exhaust.tailpipe_flanged);
+    let bypass = open_cutout && exhaust.cutout_fitted;
+    let mut tailpipes = Vec::with_capacity(bank_count);
+    for pending in chains.iter_mut().flatten() {
+        if let Some(turbine) = &exhaust.turbine {
+            let throat = outlet * turbine.throat_area_ratio();
+            b.pipe(
+                pending,
+                2.0 * grid.cell_length,
+                throat,
+                Station::Collector,
+                warm,
+            );
+        }
+        for section in &exhaust.secondary {
+            b.pipe(
+                pending,
+                section.length,
+                section.area,
+                Station::Collector,
+                section.wall_temperature,
+            );
+        }
+        if !bypass {
+            for silencer in &exhaust.silencers {
+                b.silencer(pending, silencer, outlet, cool);
+            }
+        }
+        let id = b.pipe(pending, tail.length + mouth, tail.area, Station::Tail, cool);
+        b.network.duct_mut(id).set_boundary(
+            End::Right,
+            Boundary::Open {
+                pressure: ambient.pressure,
+                temperature: ambient.temperature,
+                burned_fraction: 0.0,
+            },
+        );
+        tailpipes.push(id);
+    }
+
+    ExhaustDucts {
+        network: b.network,
+        valves,
+        tailpipes,
+        ducts: b.ducts,
+    }
+}
