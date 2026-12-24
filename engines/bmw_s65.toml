@@ -72,7 +72,7 @@ sequence = [1, 5, 4, 8, 7, 2, 6, 3]
 banks = [0, 1, 0, 1, 1, 0, 1, 0]
 
 # [BMW] per bank a 4-into-1 manifold, a catalyst about 20 cm behind it, then a
-# main catalyst, a front silencer and one rear muffler shared by both banks, the
+# main catalyst, a front silencer and one rear muffler for both banks, the
 # silencers of absorption design and 35 litres. [pub] four tips. Apart from the
 # 20 cm and the 35 litres no dimension of the exhaust was found: every other
 # length and diameter here is [est].
@@ -165,21 +165,23 @@ diameter = 0.063
 packing_thickness = 0.04
 packing_absorption = 0.6
 
-# Rear muffler: both banks and absorption [BMW], four ways out [pub]. The 35
-# litres [BMW] are read as this box's: the sentence could also mean them of both
-# silencers together. Its length and how the inside is laid out [est].
+# Rear muffler: absorption [BMW], 35 litres [BMW], read as this box's: the
+# sentence could also mean them of both silencers together. Taken as a
+# perforated pipe per bank through the box's whole length with the wool filling
+# the rest: half the box to each, 0.5 m long [est], is 74 mm of packing round a
+# 63 mm bore.
 [[exhaust.silencers]]
-type = "SharedMuffler"
-volume = 0.035
+type = "Absorptive"
 length = 0.5
-outlets = 4
-inlet = { length = 0.3, diameter = 0.063, packing_thickness = 0.04 }
-outlet = { length = 0.25, diameter = 0.05, packing_thickness = 0.03 }
+diameter = 0.063
+packing_thickness = 0.074
+packing_absorption = 0.6
 
-# Each of the four tips: length and bore [est].
+# Four tips [pub], two a bank. A bank's two are taken as one of their area
+# (75 mm each [est]), as the builder gives a bank one mouth.
 [exhaust.tailpipe]
 length = 0.3
-diameter = 0.075
+diameter = 0.106
 temperature = 600.0
 
 [intake]
