@@ -460,23 +460,26 @@ fn mouth_harmonics(block: &mut EngineBlock, rpm: f64) -> Vec<f64> {
         .collect()
 }
 
+/// At 5800 rpm, where the mouth passes the firing order strongly. Near
+/// 6000 rpm it all but cancels there, and a ratio to it reads substep jitter:
+/// anywhere from 0.03 to 0.3 at a point, by the grid and the history.
 #[test]
 fn runners_at_their_places_put_half_orders_in_the_mouth() {
     let preset = s65();
     let mut block = preset.block(Environment::default());
     block.throttle = 1.0;
     for _ in 0..600 {
-        block.update(1.0 / 240.0, 6000.0);
+        block.update(1.0 / 240.0, 5800.0);
     }
     // The odd harmonics of the cycle are the half orders of the crank, and the
     // eighth is the firing order.
     let half = |h: &[f64]| h.iter().step_by(2).map(|a| a * a).sum::<f64>().sqrt() / h[7];
-    let placed = half(&mouth_harmonics(&mut block, 6000.0));
+    let placed = half(&mouth_harmonics(&mut block, 5800.0));
     // A bank to each cylinder puts every runner at the one place.
     for (i, cylinder) in block.firing.cylinders.iter_mut().enumerate() {
         cylinder.bank = i as u8;
     }
-    let point = half(&mouth_harmonics(&mut block, 6000.0));
+    let point = half(&mouth_harmonics(&mut block, 5800.0));
     println!("half orders over the firing order: placed {placed:.5}, at a point {point:.5}");
     // What is left at a point is the valves' timing falling on substeps.
     assert!(point < 0.1, "at a point {point}");
