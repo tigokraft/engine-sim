@@ -2315,6 +2315,18 @@ struct Solved {
     ports: PortFlows,
 }
 
+/// The geometry of a stage, which no trial pressure moves.
+struct Fixed {
+    theta: f64,
+    /// `dV/dt` [m^3/s].
+    swept: f64,
+    intake_area: f64,
+    exhaust_area: f64,
+    /// Wetted wall area [m^2].
+    wall_area: f64,
+    motored_pressure: f64,
+}
+
 /// Everything an implicit stage holds fixed.
 struct StageFlow<'a> {
     model: &'a CylinderModel,
@@ -2337,22 +2349,21 @@ impl StageFlow<'_> {
     fn solve(&self, base: &Holdings, a: f64, guess: CylinderState) -> Option<Solved> {
         let mixture = &self.burn.mixture;
         let theta = guess.theta;
-        let volume = self.model.geometry.safe_volume(theta);
-        let swept = self.model.geometry.dvolume_dtheta(theta) * self.omega;
+        let model = self.model;
+        let volume = model.geometry.safe_volume(theta);
+        let fixed = Fixed {
+            theta,
+            swept: model.geometry.dvolume_dtheta(theta) * self.omega,
+            intake_area: model.valves.intake.effective_area(theta),
+            exhaust_area: model.valves.exhaust.effective_area(theta),
+            wall_area: model.heat.surface_area(&model.geometry, theta),
+            motored_pressure: self.latch.motored_pressure(volume),
+        };
 
         let mut temperature = guess.temperature.max(1.0);
         let mut x = guess.burned_fraction;
         let mut residual = |pressure: f64| -> (f64, Solved) {
-            let (mass, ports) = self.balance(
-                base,
-                a,
-                pressure,
-                volume,
-                swept,
-                theta,
-                &mut temperature,
-                &mut x,
-            );
+            let (mass, ports) = self.balance(base, a, pressure, &fixed, &mut temperature, &mut x);
             let r = pressure * volume - mass * mixture.r(x) * temperature;
             let solved = Solved {
                 holdings: Holdings {
@@ -2409,15 +2420,12 @@ impl StageFlow<'_> {
 
     /// The mass the balances leave at a trial pressure, updating the
     /// temperature and burnt fraction that go with it.
-    #[allow(clippy::too_many_arguments)]
     fn balance(
         &self,
         base: &Holdings,
         a: f64,
         pressure: f64,
-        volume: f64,
-        swept: f64,
-        theta: f64,
+        fixed: &Fixed,
         temperature: &mut f64,
         x: &mut f64,
     ) -> (f64, PortFlows) {
@@ -2434,18 +2442,8 @@ impl StageFlow<'_> {
                 enthalpy: mixture.enthalpy(*temperature, *x),
                 burned_fraction: *x,
             };
-            let intake = port_flux(
-                model.valves.intake.effective_area(theta),
-                &self.ports.intake,
-                &gas,
-                mixture,
-            );
-            let exhaust = port_flux(
-                model.valves.exhaust.effective_area(theta),
-                &self.ports.exhaust,
-                &gas,
-                mixture,
-            );
+            let intake = port_flux(fixed.intake_area, &self.ports.intake, &gas, mixture);
+            let exhaust = port_flux(fixed.exhaust_area, &self.ports.exhaust, &gas, mixture);
             ports = PortFlows {
                 intake: intake.mass_flow,
                 exhaust: exhaust.mass_flow,
@@ -2472,7 +2470,7 @@ impl StageFlow<'_> {
             let next_x = ((base.burned + a * (burnt + released)) / held).clamp(0.0, 1.0);
 
             let mut trial = CylinderState {
-                theta,
+                theta: fixed.theta,
                 temperature: *temperature,
                 mass: mass.max(MASS_FLOOR),
                 burned_fraction: next_x,
@@ -2483,16 +2481,22 @@ impl StageFlow<'_> {
                 knock_integral: 0.0,
                 latch: *self.latch,
             };
-            let motored = self.latch.motored_pressure(volume);
-            let w = model.woschni_velocity(theta, pressure, motored, self.omega, &state, self.burn);
+            let w = model.woschni_velocity(
+                fixed.theta,
+                pressure,
+                fixed.motored_pressure,
+                self.omega,
+                &state,
+                self.burn,
+            );
             let wall = model
                 .heat
                 .coefficient(&model.geometry, pressure, *temperature, w)
-                * model.heat.surface_area(&model.geometry, theta)
+                * fixed.wall_area
                 * (*temperature - model.heat.wall_temperature);
             let chemical =
                 self.latch.fuel_mass * model.fuel_lhv * self.burn.efficiency * self.burn_rate;
-            let supplied = base.energy + a * (heat + chemical - wall - pressure * swept);
+            let supplied = base.energy + a * (heat + chemical - wall - pressure * fixed.swept);
 
             let r = mixture.r(next_x);
             let error = held * mixture.internal_energy(*temperature, next_x)
