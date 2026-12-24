@@ -1480,6 +1480,9 @@ pub struct EngineBlock {
     /// the throttle body's leak area. Zero is a shut bypass, which is a stall
     /// on any engine whose plate is shut as well.
     pub idle_bypass: f64,
+    /// The driver's ignition cut. A compression-ignition engine, having no
+    /// spark to cut, loses its fuel instead.
+    pub ignition_cut: bool,
     /// How each cylinder's current cycle differs from the solved one.
     pub scatter: CombustionScatter,
     /// Flow area of the idle valve at full travel [m^2], see [`idle_valve_area`].
@@ -1591,6 +1594,7 @@ impl EngineBlock {
             thermal,
             throttle: 1.0,
             idle_bypass: 0.0,
+            ignition_cut: false,
             scatter: CombustionScatter::default(),
             idle_valve_area: idle_valve_area(
                 model.geometry.displacement() * firing.len() as f64,
@@ -1835,7 +1839,12 @@ impl EngineBlock {
         // go that starts the engine — the engine catches under the starter and
         // the starter notices afterwards.
         let no_sync = self.ecu.cranking && rpm.abs() < crate::physics::control::CRANK_SYNC_RPM;
-        self.model.fuel_cut = dfco || limiter == LimiterCut::Fuel || no_sync || self.ecu.motoring;
+        let spark_cut = self.ignition_cut || limiter == LimiterCut::Spark;
+        self.model.fuel_cut = dfco
+            || limiter == LimiterCut::Fuel
+            || no_sync
+            || self.ecu.motoring
+            || (spark_cut && !self.model.combustion.is_spark_ignited());
         let cold = self.thermal.cold_fraction();
         // Both spark topologies wet a port and both can misfire lean; a
         // compression-ignition engine injects straight into the cylinder and
@@ -1871,7 +1880,7 @@ impl EngineBlock {
             // with the rest of the charge — see [`CylinderModel::misfire`].
             self.ecu.misfiring =
                 !self.model.fuel_cut && effective > crate::physics::control::LEAN_MISFIRE_AFR;
-            self.model.misfire = self.ecu.misfiring;
+            self.model.misfire = self.ecu.misfiring || spark_cut;
             self.model.air_fuel_ratio = effective;
             effective
         } else {

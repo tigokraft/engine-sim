@@ -1,5 +1,6 @@
 use super::*;
 use crate::physics::engine_block::PHASE_CELLS;
+use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::vehicle::Gear;
 
 /// Runs a preset at a fixed speed until its phase ring has filled.
@@ -2459,4 +2460,49 @@ fn the_bmw_s65_breathes_through_one_air_collector() {
     let litres = collector.area * collector.length * 1e3;
     let swept = preset.model.geometry.displacement() * preset.firing.len() as f64 * 1e3;
     assert!(litres > swept, "{litres} l of box for {swept} l of engine");
+}
+
+#[test]
+fn a_manual_cut_at_idle_stalls_the_engine() {
+    let preset = EnginePreset::inline_four();
+    let mut block = primed(&preset, preset.idle);
+    let mut driveline = Driveline::new(&preset);
+    let dt = 1.0 / 240.0;
+    for _ in 0..(240 * 3) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    assert!(block.is_firing(), "not idling before the cut");
+
+    driveline.manual_cut = true;
+    for _ in 0..(240 * 10) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(!block.is_firing(), "a cut engine is still releasing heat");
+    assert!(
+        driveline.rpm < 1.0,
+        "a cut engine was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn the_gas_exhaust_receives_the_limiter_cut() {
+    let preset = EnginePreset::inline_four();
+    let mut block = primed(&preset, preset.redline - 500.0);
+    let fired = ExhaustFrame::new(&block);
+    // Every cylinder at once, so no cycle slips through between cuts.
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, preset.redline + 100.0);
+    }
+    let cut = ExhaustFrame::new(&block);
+
+    assert!(!block.is_firing());
+    for (fired, cut) in fired.evo.iter().zip(&cut.evo) {
+        assert!(cut.pressure < 0.6 * fired.pressure, "{fired:?} {cut:?}");
+        assert!(cut.temperature < 0.6 * fired.temperature, "{fired:?} {cut:?}");
+    }
 }

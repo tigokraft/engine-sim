@@ -2236,6 +2236,7 @@ impl Driveline {
 
     /// Advances the flywheel one frame from the block's solved torque.
     pub fn update(&mut self, block: &mut EngineBlock, dt: f64) {
+        block.ignition_cut = self.manual_cut;
         // A meshed starter overrides every loading mode: there is no dyno
         // absorber, no gear and no governor on an engine that is not running
         // yet, and the pedal does nothing a driver can hear.
