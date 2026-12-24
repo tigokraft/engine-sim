@@ -22,7 +22,10 @@
 //! - **Helmholtz chamber**: a neck duct into a cavity duct as long as the cube
 //!   root of its volume. `q` and `resonant_mix` are not used: the damping is
 //!   whatever the gas does.
-//! - **Absorptive silencer**: its core only. The packing takes nothing.
+//! - **Absorptive silencer**: its core, exchanging gas with the packed annulus
+//!   round it through a resistance; see
+//!   [`gas_elements`](crate::physics::gas_elements). The Sabine absorption
+//!   coefficient is the linear path's and is not used here.
 //! - **Catalyst**: two cones and a duct of the substrate's open area with the
 //!   channels' resistance; see [`gas_elements`](crate::physics::gas_elements).
 //! - **Open end**: the tailpipe is lengthened by the end correction and ends on
@@ -206,6 +209,13 @@ impl Builder {
         pending.volume = run_area * bore(run_area);
     }
 
+    /// Packing round a duct's perforated wall, where there is any.
+    fn line(&mut self, duct: usize, depth: f64) {
+        if depth > 0.0 {
+            self.network.add_lining(duct, depth);
+        }
+    }
+
     fn silencer(
         &mut self,
         pending: &mut Pending,
@@ -251,10 +261,11 @@ impl Builder {
             Silencer::Absorptive {
                 length,
                 area: core,
-                packing_thickness: _,
+                packing_thickness,
                 packing_absorption: _,
             } => {
-                self.pipe(pending, *length, *core, station, temperature);
+                let id = self.pipe(pending, *length, *core, station, temperature);
+                self.line(id, *packing_thickness);
             }
             Silencer::QuarterWaveStub {
                 length,

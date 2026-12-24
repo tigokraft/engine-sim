@@ -283,6 +283,12 @@ impl GasNetwork {
         self.elements.add_monolith(duct, channel_diameter);
     }
 
+    /// Wraps a duct's perforated wall in `depth` metres of packing; see
+    /// [`gas_elements`](super::gas_elements). Fill the duct first.
+    pub fn add_lining(&mut self, duct: usize, depth: f64) {
+        self.elements.add_lining(duct, &self.ducts[duct], depth);
+    }
+
     pub fn set_junction_state(&mut self, id: usize, state: JunctionState) {
         self.junctions[id].set(&self.gas, state);
     }
@@ -368,14 +374,14 @@ impl GasNetwork {
     /// Gas mass in the network [kg].
     pub fn total_mass(&self) -> f64 {
         let held: f64 = self.junctions.iter().map(|j| j.charge.mass).sum();
-        self.ducts.iter().map(GasDuct::total_mass).sum::<f64>() + held
+        self.ducts.iter().map(GasDuct::total_mass).sum::<f64>() + held + self.elements.held()[0]
     }
 
     /// Sensible internal plus kinetic energy in the network [J]; see
     /// [`GasDuct::total_energy`].
     pub fn total_energy(&self) -> f64 {
         let held: f64 = self.junctions.iter().map(|j| j.charge.energy).sum();
-        self.ducts.iter().map(GasDuct::total_energy).sum::<f64>() + held
+        self.ducts.iter().map(GasDuct::total_energy).sum::<f64>() + held + self.elements.held()[1]
     }
 
     /// Burnt-gas mass in the network [kg].
@@ -386,6 +392,7 @@ impl GasNetwork {
             .map(GasDuct::total_burned_mass)
             .sum::<f64>()
             + held
+            + self.elements.held()[2]
     }
 
     /// Substeps thrown away and retried at half length, since construction.
@@ -395,7 +402,7 @@ impl GasNetwork {
 
     /// Longest substep every member allows in the present state [s].
     pub fn stable_dt(&self) -> f64 {
-        let mut dt = f64::INFINITY;
+        let mut dt = self.elements.stable_dt();
         for duct in &self.ducts {
             dt = dt.min(duct.stable_dt());
         }

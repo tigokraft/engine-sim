@@ -33,6 +33,7 @@ fn duct(length: f64, area: f64) -> GasDuct {
 /// short pulse ahead of it, with `fit` having put whatever it likes on the
 /// section. Returns the samples and their spacing.
 fn pulse_behind(
+    dt: f64,
     length: f64,
     area: f64,
     fit: impl FnOnce(&mut GasNetwork, usize),
@@ -54,7 +55,6 @@ fn pulse_behind(
     network.join((ahead, End::Right), (section, End::Left));
     network.join((section, End::Right), (behind, End::Left));
     fit(&mut network, section);
-    let dt = 2.0e-5;
     // Before anything has come back from a closed end.
     let samples = ((3.0 + length + 1.0 + 3.0) / c / dt) as usize;
     let out = (0..samples)
@@ -119,8 +119,8 @@ fn a_monolith_loses_what_its_channels_resistance_says() {
     let (length, area) = (0.3, 6.0e-3);
     let d = channel_diameter(400.0, 0.8);
     assert!((d - 1.136e-3).abs() < 2e-6, "{d}");
-    let open = pulse_behind(length, area, |_, _| {});
-    let fitted = pulse_behind(length, area, |n, duct| n.add_monolith(duct, d));
+    let open = pulse_behind(2.0e-5, length, area, |_, _| {});
+    let fitted = pulse_behind(2.0e-5, length, area, |n, duct| n.add_monolith(duct, d));
     let c = gas().sound_speed(&still());
     for hz in [100.0, 300.0, 1_000.0] {
         let measured = 20.0 * (component(&open, hz) / component(&fitted, hz)).log10();
@@ -151,4 +151,96 @@ fn a_monolith_keeps_mass_and_energy() {
     }
     assert!((network.total_mass() / mass - 1.0).abs() < 1e-12);
     assert!((network.total_energy() / energy - 1.0).abs() < 1e-12);
+}
+
+/// Impedance of the holes and of the Delany-Bazley packing behind them, a plane
+/// layer `depth` deep against a rigid shell (Delany and Bazley, Applied
+/// Acoustics 3, 1970; `0.01 < rho f / sigma < 1`), as `Z / (rho c)` with the
+/// time factor `exp(j omega t)`.
+fn delany_bazley(omega: f64, depth: f64, c: f64) -> C {
+    let x = still().density * omega / (std::f64::consts::TAU * hot_resistivity());
+    let impedance = C(1.0 + 0.0571 * x.powf(-0.754), -0.087 * x.powf(-0.732));
+    let k = C(
+        omega / c * (1.0 + 0.0978 * x.powf(-0.700)),
+        -omega / c * 0.189 * x.powf(-0.595),
+    );
+    let (re, im) = (k.0 * depth, k.1 * depth);
+    let cos = C(re.cos() * im.cosh(), -re.sin() * im.sinh());
+    let sin = C(re.sin() * im.cosh(), re.cos() * im.sinh());
+    let layer = C(0.0, -1.0 / PACKING_POROSITY)
+        .mul(impedance)
+        .mul(cos.div(sin));
+    C(layer.0, layer.1 + omega * hole_length() / c)
+}
+
+/// Substep the lining is checked at [s]: the exchange is split from the fluxes,
+/// whose error falls with the step.
+const FINE: f64 = 4.0e-6;
+
+/// The lined section against the same wall impedance solved as a uniform duct,
+/// and printed beside the textbook porous layer it stands for.
+#[test]
+fn a_lined_section_loses_what_its_wall_impedance_says() {
+    let (length, depth, bore) = (0.4, 0.04, 0.063_f64);
+    let area = std::f64::consts::FRAC_PI_4 * bore * bore;
+    let open = pulse_behind(FINE, length, area, |_, _| {});
+    let fitted = pulse_behind(FINE, length, area, |n, duct| n.add_lining(duct, depth));
+    // The step the engine's grid takes, whose splitting error is printed.
+    let coarse_open = pulse_behind(2.0e-5, length, area, |_, _| {});
+    let coarse = pulse_behind(2.0e-5, length, area, |n, duct| n.add_lining(duct, depth));
+    let c = gas().sound_speed(&still());
+    let rho = still().density;
+    let shell = bore + 2.0 * depth;
+    let depth_of_gas = PACKING_POROSITY * (shell * shell - bore * bore) / (4.0 * bore);
+    // Continuity of the core: 1 + 4 rho c^2 / (D j omega Z).
+    let shunt = |omega: f64, z: C| {
+        let add = C(4.0 * c / (bore * omega), 0.0).div(C(0.0, 1.0).mul(z));
+        C(1.0 + add.0, add.1)
+    };
+    for hz in [50.0, 100.0, 200.0, 300.0, 400.0, 800.0] {
+        let measured = 20.0 * (component(&open, hz) / component(&fitted, hz)).log10();
+        let engine = 20.0 * (component(&coarse_open, hz) / component(&coarse, hz)).log10();
+        let omega = std::f64::consts::TAU * hz;
+        let mass = rho * (hole_length() + depth / 3.0);
+        let wall = C(
+            hot_resistivity() * depth / 3.0 / (rho * c),
+            (omega * mass - rho * c * c / (omega * depth_of_gas)) / (rho * c),
+        );
+        let expected = transmission_loss(omega / c, length, C(1.0, 0.0), shunt(omega, wall));
+        let textbook = transmission_loss(
+            omega / c,
+            length,
+            C(1.0, 0.0),
+            shunt(omega, delany_bazley(omega, depth, c)),
+        );
+        println!(
+            "lining {hz} Hz: {measured:.2} dB, {expected:.2} dB for its impedance, \
+             {textbook:.2} dB Delany-Bazley, \
+             {engine:.2} dB at a 20 us step"
+        );
+        assert!(
+            (measured - expected).abs() < 0.1 * expected + 0.3,
+            "{hz} Hz: {measured} against {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_lining_keeps_mass_and_energy() {
+    let mut network = GasNetwork::new(gas());
+    let mut w = still();
+    w.pressure *= 1.3;
+    w.density *= 1.2;
+    w.velocity = 30.0;
+    let id = network.add_duct(duct(0.3, 3.0e-3));
+    network.add_lining(id, 0.04);
+    for i in 0..15 {
+        network.duct_mut(id).set_cell(i, w);
+    }
+    let (mass, energy) = (network.total_mass(), network.total_energy());
+    for _ in 0..300 {
+        network.step(1.0e-5).unwrap();
+    }
+    assert!((network.total_mass() / mass - 1.0).abs() < 1e-10);
+    assert!((network.total_energy() / energy - 1.0).abs() < 1e-10);
 }

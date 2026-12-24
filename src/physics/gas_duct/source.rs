@@ -8,6 +8,11 @@
 use super::GasDuct;
 
 impl GasDuct {
+    /// Temperature of cell `i` [K].
+    pub(crate) fn temperature(&self, i: usize) -> f64 {
+        self.temperature[i]
+    }
+
     /// Adds `[mass, momentum, total energy, burnt mass]` to cell `i`
     /// [kg, kg m/s, J, kg]. The caller takes no more than the cell holds.
     pub(crate) fn add_to_cell(&mut self, i: usize, amount: [f64; 4]) {
