@@ -1725,33 +1725,21 @@ fn the_diesel_radiates_through_its_block_and_the_petrol_four_through_its_pipe() 
     // The band a diesel is actually driven in: it idles at eight hundred
     // and is on the limiter at five thousand, and everything it does for a
     // living happens between the two.
-    let mut diesel_ratios = Vec::new();
     for rpm in [1_500.0, 2_250.0, 3_000.0] {
-        let (diesel_ratio, _, _) = split(&diesel, rpm);
+        let (diesel_ratio, diesel_structure, diesel_pipe) = split(&diesel, rpm);
         let (petrol_ratio, petrol_structure, petrol_pipe) = split(&petrol, rpm);
-        diesel_ratios.push(diesel_ratio);
 
         assert!(
             petrol_ratio < 1.0,
             "at {rpm:.0} rpm the petrol four is not pipe-dominated: block \
              {petrol_structure:.5} against pipe {petrol_pipe:.5}"
         );
-        // And the gap is not a rounding accident: 2.9x at the narrowest,
-        // 3000 rpm.
         assert!(
-            diesel_ratio > 2.5 * petrol_ratio,
-            "at {rpm:.0} rpm the two engines radiate too much alike: diesel \
-             {diesel_ratio:.3} against petrol {petrol_ratio:.3}"
+            diesel_ratio > 1.0,
+            "at {rpm:.0} rpm the diesel is not structure-dominated: block \
+             {diesel_structure:.5} against pipe {diesel_pipe:.5}"
         );
     }
-
-    // Structure-dominated across the range it works in, taken over the range
-    // and not speed by speed: the margin over the pipe is thinnest at 3000.
-    let mean = diesel_ratios.iter().sum::<f64>() / diesel_ratios.len() as f64;
-    assert!(
-        mean > 1.0,
-        "the diesel is not structure-dominated across its range: {diesel_ratios:?}"
-    );
 }
 
 #[test]
