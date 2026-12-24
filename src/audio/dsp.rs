@@ -90,7 +90,7 @@ use std::f32::consts::TAU;
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
-use crate::audio::gas_path::GasPath;
+use crate::audio::gas_path::{GasPath, PASCALS_PER_UNIT};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
@@ -3433,6 +3433,8 @@ pub struct EngineSynth {
     launch_primed: bool,
     intake_network: IntakeNetwork,
     intake_excitations: Vec<f32>,
+    /// Set with the gas exhaust, in place of [`SynthConfig::intake_level`].
+    intake_gain: Option<f32>,
     /// Effective valve flow area presented to each network this control block.
     ///
     /// Two scratch buffers rather than one because the two valves are open at
@@ -3692,6 +3694,7 @@ impl EngineSynth {
             primary_area: primary_area as f32,
             launch: Smoothed::new(1.0, fs, 0.500),
             launch_primed: false,
+            intake_gain: None,
             intake_network: IntakeNetwork::new(&config.intake, config.cylinders.len(), fs),
             intake_excitations: vec![0.0; n_cyl],
             exhaust_valve_areas: vec![0.0; n_cyl],
@@ -4511,7 +4514,7 @@ impl EngineSynth {
             + blow_off
             + wastegate
             + self.structure.process(drive) * self.config.structure_level as f32;
-        let intake_rad = intake_rad * self.config.intake_level as f32;
+        let intake_rad = intake_rad * self.intake_gain.unwrap_or(self.config.intake_level as f32);
 
         let (left, right) = self
             .propagation
@@ -4561,8 +4564,14 @@ impl EngineSynth {
 
     /// Plays the exhaust from the gas solver from here on. It must be followed
     /// with [`Self::update_gas_exhaust`] every physics frame.
+    ///
+    /// The gas exhaust is in pascals, so the intake is put in pascals too.
+    /// Without it a mix unit means nothing physical, and the intake's level
+    /// stays the one the configuration asks for.
     pub fn set_gas_exhaust(&mut self, gas: GasPath) {
         self.gas = Some(gas);
+        let pascals = self.intake_network.pascals(self.config.sample_rate);
+        self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
     }
 
     /// Hands the gas exhaust the block's state, if one is fitted.

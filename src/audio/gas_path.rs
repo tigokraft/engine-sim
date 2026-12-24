@@ -32,19 +32,26 @@ use crate::physics::gas_exhaust::GasExhaust;
 /// balance against the exhaust, and nothing has measured that balance.
 pub const PASCALS_PER_UNIT: f32 = 20.0;
 
-/// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
-/// built for that distance and `sample_rate` [Pa].
-fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
+/// Pascals at [`REFERENCE_DISTANCE`] per unit of what a [`Mouth`] with its
+/// corner at `corner_hz` radiates, given an incident wave in pascals.
+pub(crate) fn mouth_pascals(corner_hz: f32, sample_rate: f32) -> f32 {
     // [`Mouth`] is levelled to a reference mouth; this takes that back off.
     let to_pascals = REFERENCE_MOUTH_RADIUS * reference_transmission() / (2.0 * REFERENCE_DISTANCE);
     // Its transmission is one less a one-pole lowpass, which below the corner
     // differentiates over `(1 - a) / a` samples where the mouth wants
     // `1 / (omega_c T)`: 2 dB short for a 60 mm pipe at 48 kHz. Putting that
     // back also brings the top of the band to unity.
-    let step = TAU * mouth.corner_hz() / sample_rate;
+    let step = TAU * corner_hz / sample_rate;
     let a = 1.0 - (-step).exp();
     let discrete = a / ((1.0 - a) * step);
-    mouth.step(incident).1 * to_pascals * discrete
+    to_pascals * discrete
+}
+
+/// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
+/// built for that distance and `sample_rate` [Pa].
+fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
+    let pascals = mouth_pascals(mouth.corner_hz(), sample_rate);
+    mouth.step(incident).1 * pascals
 }
 
 /// The gas exhaust and its mouths.
