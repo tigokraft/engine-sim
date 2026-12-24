@@ -2,7 +2,8 @@
 //!
 //! Each bank runs from one valved primary per cylinder through its collector,
 //! the run to the crossover, the turbine, any secondary pipes and the silencers
-//! to a tailpipe of its own with an open end.
+//! to a tailpipe of its own with an open end. The crossover may instead sit
+//! behind the first few silencers, as one behind the catalysts does.
 //!
 //! What 1D gas dynamics does not have, and what stands in for it:
 //!
@@ -10,11 +11,15 @@
 //!   bore, then a duct tapering from that area to the outlet over the taper
 //!   length. A junction holds no momentum, so no pulse is carried past its
 //!   neighbours; see [`gas_junction`](crate::physics::gas_junction).
-//! - **X-pipe and 180-degree bundle**: one four-way chamber. The bundle's
-//!   chamber sits at the collector outlet. Banks beyond the first two have no
-//!   partner and run straight through.
 //! - **H-pipe**: a tee on each bank and a balance duct of
 //!   [`BALANCE_PIPE_LENGTH`] between them.
+//! - **X-pipe**: the same two tees, joined by a duct of the window's area as
+//!   long as the opening's inertia, [`window_length`], or two cells where that
+//!   is longer. Each pipe runs straight on, so a pulse crosses the less the
+//!   higher its frequency.
+//! - **180-degree bundle**: one four-way chamber at the collector outlet, which
+//!   mixes the banks completely. Banks beyond the first two have no partner in
+//!   any crossover and run straight through.
 //! - **Turbine**: two cells at the housing's throat area. It restricts and
 //!   dumps the jet but takes no work out, and its scrolls are not told apart.
 //! - **Expansion chamber**: ducts of the chamber's area between sudden steps,
@@ -46,6 +51,15 @@ pub use muffler::chamber_volume;
 
 /// Length of an H-pipe's balance tube [m].
 pub const BALANCE_PIPE_LENGTH: f64 = 0.25;
+
+/// End correction of each face of an opening in a wall, per radius [-].
+const WINDOW_END_CORRECTION: f64 = 0.85;
+
+/// The inertial length of an X-pipe's window of `area` m^2 [m]: an orifice of no
+/// thickness, so its two end corrections and nothing between them.
+pub fn window_length(area: f64) -> f64 {
+    WINDOW_END_CORRECTION * bore(area)
+}
 
 /// Grid and layout choices that are not part of the exhaust's geometry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -231,6 +245,74 @@ impl Builder {
         pending.volume = run_area * bore(run_area);
     }
 
+    /// Joins two banks by a duct of `length` and `area` from a tee on each,
+    /// and leaves one bore of pipe beyond each tee, so that what follows has a
+    /// single end to start from.
+    #[allow(clippy::too_many_arguments)]
+    fn link(
+        &mut self,
+        banks: [&mut Pending; 2],
+        length: f64,
+        area: f64,
+        run_area: f64,
+        station: Station,
+        temperature: f64,
+    ) {
+        let link = self.duct(length, area, area, station, temperature);
+        for (pending, end) in banks.into_iter().zip([End::Left, End::Right]) {
+            self.tee_after_run(pending, (link, end), run_area, station, temperature);
+            self.pipe(pending, bore(run_area), run_area, station, temperature);
+        }
+    }
+
+    /// The run to the crossover, and the crossover, at the end of each bank's
+    /// chain so far.
+    fn crossover(
+        &mut self,
+        chains: &mut [Option<Pending>],
+        exhaust: &ExhaustSystem,
+        station: Station,
+        temperature: f64,
+    ) {
+        let outlet = exhaust.collector.outlet_area;
+        let position = match exhaust.crossover {
+            Crossover::None | Crossover::Balance180 => 0.0,
+            Crossover::HPipe { position, .. } | Crossover::XPipe { position, .. } => position,
+        };
+        if position > 0.0 {
+            for pending in chains.iter_mut().flatten() {
+                self.pipe(pending, position, outlet, station, temperature);
+            }
+        }
+        let [Some(first), Some(second), ..] = chains else {
+            return;
+        };
+        let pair = [first, second];
+        match exhaust.crossover {
+            Crossover::None => {}
+            Crossover::HPipe { area, .. } => {
+                let length = BALANCE_PIPE_LENGTH;
+                self.link(pair, length, area, outlet, station, temperature);
+            }
+            Crossover::XPipe { window_area, .. } => {
+                let area = window_area.unwrap_or(outlet);
+                let length = window_length(area).max(2.0 * self.grid.cell_length);
+                self.link(pair, length, area, outlet, station, temperature);
+            }
+            Crossover::Balance180 => {
+                let lead = bore(outlet);
+                let out = [0, 1].map(|_| self.duct(lead, outlet, outlet, station, temperature));
+                let mut ports = [pair[0].ports.as_slice(), pair[1].ports.as_slice()].concat();
+                ports.extend(out.map(|d| (d, End::Left)));
+                self.network
+                    .add_junction(2.0 * outlet * bore(outlet), &ports);
+                for (pending, d) in pair.into_iter().zip(out) {
+                    *pending = Pending::end((d, End::Right));
+                }
+            }
+        }
+    }
+
     /// Packing round a duct's perforated wall, where there is any.
     fn line(&mut self, duct: usize, depth: f64) {
         if depth > 0.0 {
@@ -297,7 +379,7 @@ impl Builder {
             } => {
                 // Its far end stays the closed wall a new duct has.
                 let stub = self.duct(*length, *branch, *branch, station, temperature);
-                self.tee_after_run(pending, (stub, End::Left), area, temperature);
+                self.tee_after_run(pending, (stub, End::Left), area, station, temperature);
             }
             Silencer::Helmholtz(geometry) => {
                 let neck = geometry.neck_area;
@@ -306,16 +388,23 @@ impl Builder {
                 let n = self.duct(geometry.neck_length, neck, neck, station, temperature);
                 let cavity = self.duct(side, across, across, station, temperature);
                 self.network.join((n, End::Right), (cavity, End::Left));
-                self.tee_after_run(pending, (n, End::Left), area, temperature);
+                self.tee_after_run(pending, (n, End::Left), area, station, temperature);
             }
         }
     }
 
     /// A tee needs a run coming in; where the chain already ends in a chamber,
     /// one bore of pipe separates the two.
-    fn tee_after_run(&mut self, pending: &mut Pending, branch: Port, area: f64, temperature: f64) {
+    fn tee_after_run(
+        &mut self,
+        pending: &mut Pending,
+        branch: Port,
+        area: f64,
+        station: Station,
+        temperature: f64,
+    ) {
         if pending.ports.len() > 1 {
-            self.pipe(pending, bore(area), area, Station::Tail, temperature);
+            self.pipe(pending, bore(area), area, station, temperature);
         }
         self.tee(pending, branch, area);
     }
@@ -392,43 +481,6 @@ pub fn build(
         })
         .collect();
 
-    // The run to the crossover, and the crossover.
-    let position = match exhaust.crossover {
-        Crossover::None | Crossover::Balance180 => 0.0,
-        Crossover::HPipe { position, .. } | Crossover::XPipe { position } => position,
-    };
-    if position > 0.0 {
-        for pending in chains.iter_mut().flatten() {
-            b.pipe(pending, position, outlet, Station::Collector, warm);
-        }
-    }
-    if let (Some(Some(first)), Some(Some(second))) = (chains.first(), chains.get(1)) {
-        let (first, second) = (first.clone(), second.clone());
-        // One bore of pipe beyond the crossover, so that what follows has a
-        // single end to start from.
-        let lead = bore(outlet);
-        match exhaust.crossover {
-            Crossover::None => {}
-            Crossover::HPipe { area, .. } => {
-                let balance = b.duct(BALANCE_PIPE_LENGTH, area, area, Station::Collector, warm);
-                for (bank, mut pending, end) in [(0, first, End::Left), (1, second, End::Right)] {
-                    b.tee(&mut pending, (balance, end), outlet);
-                    b.pipe(&mut pending, lead, outlet, Station::Collector, warm);
-                    chains[bank] = Some(pending);
-                }
-            }
-            Crossover::XPipe { .. } | Crossover::Balance180 => {
-                let out = [0, 1].map(|_| b.duct(lead, outlet, outlet, Station::Collector, warm));
-                let mut ports = [first.ports, second.ports].concat();
-                ports.extend(out.map(|d| (d, End::Left)));
-                b.network.add_junction(2.0 * outlet * bore(outlet), &ports);
-                for (bank, d) in out.into_iter().enumerate() {
-                    chains[bank] = Some(Pending::end((d, End::Right)));
-                }
-            }
-        }
-    }
-
     // Turbine, secondaries and the silencers each bank has to itself, then a
     // shared muffler if there is one, and what follows it on each way out.
     let tail = exhaust.tailpipe;
@@ -439,8 +491,21 @@ pub fn build(
         .iter()
         .position(|s| matches!(s, Silencer::SharedMuffler(_)));
     let (before, after) = silencers.split_at(shared.unwrap_or(silencers.len()));
-    let mut chains: Vec<Pending> = chains.into_iter().flatten().collect();
-    for pending in &mut chains {
+    // Behind a cut-out, or in an open system, there is no silencer to sit
+    // behind, and the crossover's distance counts from what is left.
+    let behind = match exhaust.crossover {
+        Crossover::HPipe {
+            after_silencers, ..
+        }
+        | Crossover::XPipe {
+            after_silencers, ..
+        } => after_silencers.min(before.len()),
+        Crossover::None | Crossover::Balance180 => 0,
+    };
+    if behind == 0 {
+        b.crossover(&mut chains, exhaust, Station::Collector, warm);
+    }
+    for pending in chains.iter_mut().flatten() {
         if let Some(turbine) = &exhaust.turbine {
             let throat = outlet * turbine.throat_area_ratio();
             b.pipe(
@@ -460,10 +525,19 @@ pub fn build(
                 section.wall_temperature,
             );
         }
-        for silencer in before {
+        for silencer in &before[..behind] {
             b.silencer(pending, silencer, outlet, cool);
         }
     }
+    if behind > 0 {
+        b.crossover(&mut chains, exhaust, Station::Tail, cool);
+    }
+    for pending in chains.iter_mut().flatten() {
+        for silencer in &before[behind..] {
+            b.silencer(pending, silencer, outlet, cool);
+        }
+    }
+    let mut chains: Vec<Pending> = chains.into_iter().flatten().collect();
     let mut after = after.iter();
     if let Some(Silencer::SharedMuffler(muffler)) = after.next() {
         chains = b.muffler(chains, muffler, cool);

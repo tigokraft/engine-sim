@@ -430,7 +430,7 @@ impl SweepParam {
             Self::TailpipeLength => exhaust.tailpipe.length,
             Self::TailpipeDiameter => exhaust.tailpipe.diameter(),
             Self::CrossoverPosition => match &exhaust.crossover {
-                Crossover::HPipe { position, .. } | Crossover::XPipe { position } => *position,
+                Crossover::HPipe { position, .. } | Crossover::XPipe { position, .. } => *position,
                 Crossover::None | Crossover::Balance180 => 0.0,
             },
         }
@@ -454,7 +454,7 @@ impl SweepParam {
             Self::TailpipeLength => exhaust.tailpipe.length = value,
             Self::TailpipeDiameter => exhaust.tailpipe.area = PI64 * (value * 0.5).powi(2),
             Self::CrossoverPosition => match &mut exhaust.crossover {
-                Crossover::HPipe { position, .. } | Crossover::XPipe { position } => {
+                Crossover::HPipe { position, .. } | Crossover::XPipe { position, .. } => {
                     *position = value;
                 }
                 Crossover::None | Crossover::Balance180 => anyhow::bail!(

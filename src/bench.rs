@@ -428,6 +428,7 @@ impl EnginePreset {
                 crossover: Crossover::HPipe {
                     position: 0.85,
                     area: PI * 0.025 * 0.025,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::Straight],
                 tailpipe: PipeSection::from_diameter(1.5, 0.060, 600.0),
@@ -585,7 +586,11 @@ impl EnginePreset {
                 primaries: vec![PipeSection::from_diameter(0.42, 0.041, 880.0); 8],
                 collector: Collector::from_diameter(4, 0.065, 0.18),
                 secondary: vec![],
-                crossover: Crossover::XPipe { position: 0.80 },
+                crossover: Crossover::XPipe {
+                    position: 0.80,
+                    window_area: None,
+                    after_silencers: 0,
+                },
                 // `Silencer::Straight` appended nothing to the chain, so this
                 // preset was acoustically a straight pipe in muffled mode by
                 // construction — no muffled mode to compare against at all.
@@ -672,7 +677,11 @@ impl EnginePreset {
                 ],
                 collector: Collector::from_diameter(5, 0.062, 0.14),
                 secondary: vec![],
-                crossover: Crossover::XPipe { position: 0.75 },
+                crossover: Crossover::XPipe {
+                    position: 0.75,
+                    window_area: None,
+                    after_silencers: 0,
+                },
                 silencers: vec![Silencer::ExpansionChamber {
                     length: 0.40,
                     area_ratio: 3.5,
@@ -1079,6 +1088,7 @@ impl EnginePreset {
                 crossover: Crossover::HPipe {
                     position: 0.70,
                     area: PI * 0.022 * 0.022,
+                    after_silencers: 0,
                 },
                 silencers: vec![Silencer::ExpansionChamber {
                     length: 0.55,
@@ -1754,7 +1764,11 @@ impl EnginePreset {
                 primaries: vec![PipeSection::from_diameter(0.40, 0.042, 910.0); 8],
                 collector: Collector::from_diameter(4, 0.068, 0.18),
                 secondary: vec![],
-                crossover: Crossover::XPipe { position: 0.70 },
+                crossover: Crossover::XPipe {
+                    position: 0.70,
+                    window_area: None,
+                    after_silencers: 0,
+                },
                 silencers: vec![Silencer::Straight],
                 tailpipe: PipeSection::from_diameter(0.70, 0.068, 700.0),
                 tailpipe_flanged: true,
@@ -1826,7 +1840,11 @@ impl EnginePreset {
                 primaries: vec![PipeSection::from_diameter(0.35, 0.038, 910.0); 10],
                 collector: Collector::from_diameter(5, 0.062, 0.15),
                 secondary: vec![],
-                crossover: Crossover::XPipe { position: 0.65 },
+                crossover: Crossover::XPipe {
+                    position: 0.65,
+                    window_area: None,
+                    after_silencers: 0,
+                },
                 silencers: vec![Silencer::Straight],
                 tailpipe: PipeSection::from_diameter(0.80, 0.062, 700.0),
                 tailpipe_flanged: true,

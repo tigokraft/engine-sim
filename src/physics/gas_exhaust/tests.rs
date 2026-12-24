@@ -118,8 +118,13 @@ fn every_crossover_builds_and_passes_gas() {
         Crossover::HPipe {
             position: 0.8,
             area: 1.5e-3,
+            after_silencers: 0,
         },
-        Crossover::XPipe { position: 0.6 },
+        Crossover::XPipe {
+            position: 0.6,
+            window_area: None,
+            after_silencers: 0,
+        },
         Crossover::Balance180,
     ] {
         let mut exhaust = twin_bank();
@@ -479,4 +484,193 @@ fn a_muffler_chamber_is_what_its_tubes_leave() {
     let tube = std::f64::consts::FRAC_PI_4 * 0.11 * 0.11 * 0.25;
     let left = 0.035 - 6.0 * tube;
     assert!((chamber_volume(&muffler, 2) - left.max(0.007)).abs() < 1e-12);
+}
+
+/// Two banks of one long pipe each, so that nothing reflected is back at a mouth
+/// within the run, crossing through `crossover`.
+fn long_banks(crossover: Crossover) -> ExhaustDucts {
+    let mut exhaust = twin_bank();
+    exhaust.primaries = vec![PipeSection::from_diameter(6.0, 0.063, 600.0)];
+    exhaust.collector = Collector::from_diameter(1, 0.063, 0.04);
+    exhaust.crossover = crossover;
+    exhaust.silencers.clear();
+    exhaust.tailpipe = PipeSection::from_diameter(6.0, 0.063, 600.0);
+    let grid = Grid {
+        cell_length: 0.02,
+        cfl: 0.8,
+    };
+    build(&exhaust, &[0, 1], GAS, AMBIENT, grid, false)
+}
+
+/// The amplitude of `x`, sampled every `dt`, at `hz`.
+fn amplitude(x: &[f64], dt: f64, hz: f64) -> f64 {
+    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+        let phase = std::f64::consts::TAU * hz * dt * i as f64;
+        (re + v * phase.cos(), im + v * phase.sin())
+    });
+    f64::hypot(re, im)
+}
+
+#[test]
+fn an_x_pipe_window_passes_low_frequencies_and_keeps_high_ones_on_their_side() {
+    let mut ducts = long_banks(Crossover::XPipe {
+        position: 0.0,
+        window_area: None,
+        after_silencers: 0,
+    });
+    let dt = 1.0 / 48_000.0;
+    let mut mouths = [Vec::new(), Vec::new()];
+    for (cylinder, &valve) in ducts.valves.iter().enumerate() {
+        ducts.network.set_cylinder(
+            valve,
+            ValveCylinder {
+                // Weak: the tees' chambers lose the velocity head of what
+                // enters them, which is not the acoustics under test.
+                pressure: if cylinder == 0 {
+                    1.03e5
+                } else {
+                    AMBIENT.pressure
+                },
+                temperature: 600.0,
+                burned_fraction: 1.0,
+            },
+        );
+    }
+    // 35 ms: the pulse is at the mouths after about 25, its first echo after 49.
+    for sample in 0..1_680 {
+        let area = if sample < 24 { AREA } else { 0.0 };
+        ducts.network.set_valve_area(ducts.valves[0], area);
+        ducts.network.step(dt).unwrap();
+        for (x, &tail) in mouths.iter_mut().zip(&ducts.tailpipes) {
+            x.push(ducts.network.end_flux((tail, End::Right)).mass);
+        }
+    }
+    let energy = |hz| mouths.each_ref().map(|x| amplitude(x, dt, hz).powi(2));
+    let [near, far] = energy(1_000.0);
+    let [low_near, low_far] = energy(50.0);
+    let (share, low) = (far / (near + far), low_far / (low_near + low_far));
+    assert!(far < 0.9 * near, "1 kHz: {far} across, {near} straight on");
+    assert!(low > share + 0.05, "{low} at 50 Hz, {share} at 1 kHz");
+    assert!(low > 0.4, "{low} at 50 Hz");
+}
+
+/// The half-order energy of each mouth, and of the two summed, for a
+/// cross-plane V8 blowing gently through `crossover`. The valves stay choked, so
+/// the pipes are linear and what symmetry cancels, cancels.
+fn half_orders(crossover: Crossover) -> [f64; 3] {
+    // Cylinders in firing order, and the bank of each.
+    const BANK: [usize; 8] = [0, 1, 0, 0, 1, 0, 1, 1];
+    const CYCLE: usize = 720;
+    let mut exhaust = twin_bank();
+    exhaust.crossover = crossover;
+    exhaust.silencers.clear();
+    let mut ducts = build(&exhaust, &BANK, GAS, AMBIENT, COARSE, false);
+    // 7000 rpm, a sample a degree of crank.
+    let dt = 1.0 / (7_000.0 / 120.0 * CYCLE as f64);
+    for &valve in &ducts.valves {
+        ducts.network.set_cylinder(
+            valve,
+            ValveCylinder {
+                pressure: 4.0e5,
+                temperature: 800.0,
+                burned_fraction: 1.0,
+            },
+        );
+    }
+    let mut mouths = [Vec::new(), Vec::new()];
+    // Opened over the first cycles, so that the pipes' own resonances, which
+    // nothing but the wall damps, are not set ringing.
+    let (cycles, ramp, heard) = (60, 30, 16);
+    for sample in 0..cycles * CYCLE {
+        for (slot, &valve) in ducts.valves.iter().enumerate() {
+            let open = (sample + CYCLE - slot * CYCLE / 8) % CYCLE < 180;
+            let rise = (sample as f64 / (ramp * CYCLE) as f64).min(1.0);
+            let level = (std::f64::consts::FRAC_PI_2 * rise).sin().powi(2);
+            let area = if open { 0.01 * AREA * level } else { 0.0 };
+            ducts.network.set_valve_area(valve, area);
+        }
+        ducts.network.step(dt).unwrap();
+        if sample >= (cycles - heard) * CYCLE {
+            for (x, &tail) in mouths.iter_mut().zip(&ducts.tailpipes) {
+                x.push(ducts.network.end_flux((tail, End::Right)).mass);
+            }
+        }
+    }
+    let sum: Vec<f64> = mouths[0]
+        .iter()
+        .zip(&mouths[1])
+        .map(|(a, b)| a + b)
+        .collect();
+    let cycle_hz = 1.0 / (dt * CYCLE as f64);
+    [&mouths[0], &mouths[1], &sum].map(|x| {
+        // The half orders of the crank are the odd harmonics of the cycle.
+        let n = x.len() as f64;
+        let hann: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * (std::f64::consts::PI * i as f64 / n).sin().powi(2))
+            .collect();
+        let energy = |k: usize| amplitude(&hann, dt, k as f64 * cycle_hz).powi(2);
+        (1..16).step_by(2).map(energy).sum::<f64>()
+    })
+}
+
+#[test]
+fn a_cross_plane_v8_keeps_its_half_orders_at_each_x_pipe_outlet() {
+    let [left, right, sum] = half_orders(Crossover::XPipe {
+        position: 0.06,
+        window_area: None,
+        after_silencers: 0,
+    });
+    assert!(sum < 1e-3 * left.min(right), "{left} {right}, summed {sum}");
+    // A chamber that mixes the banks completely gives each mouth half the sum.
+    let [mixed, ..] = half_orders(Crossover::Balance180);
+    assert!(
+        mixed < 1e-3 * left.min(right),
+        "{left} {right}, mixed {mixed}"
+    );
+}
+
+#[test]
+fn a_crossover_sits_behind_the_silencers_it_is_told_to() {
+    let can = |length, diameter: f64| Silencer::Absorptive {
+        length,
+        area: std::f64::consts::FRAC_PI_4 * diameter * diameter,
+        packing_thickness: 0.0,
+        packing_absorption: 0.0,
+    };
+    let mut exhaust = twin_bank();
+    exhaust.silencers = vec![can(0.52, 0.08), can(0.72, 0.09)];
+    for behind in 0..=2 {
+        exhaust.crossover = Crossover::XPipe {
+            position: 0.32,
+            window_area: None,
+            after_silencers: behind,
+        };
+        let ducts = build(&exhaust, &BANKS, GAS, AMBIENT, COARSE, false);
+        // Ducts are made in the order the gas meets them.
+        let at = |length: f64| -> Vec<usize> {
+            ducts
+                .ducts
+                .iter()
+                .enumerate()
+                .filter(|(_, info)| {
+                    let duct = ducts.network.duct(info.duct);
+                    (duct.dx() * duct.cells() as f64 - length).abs() < 1e-9
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let (run, first, second) = (at(0.32), at(0.52), at(0.72));
+        assert_eq!((run.len(), first.len(), second.len()), (2, 2, 2));
+        let cans = [first, second];
+        for (i, can) in cans.iter().enumerate() {
+            if i < behind {
+                assert!(can[1] < run[0], "{behind}: {can:?} {run:?}");
+            } else {
+                assert!(can[0] > run[1], "{behind}: {can:?} {run:?}");
+            }
+        }
+        check_balance(&exhaust, &BANKS, false);
+    }
 }
