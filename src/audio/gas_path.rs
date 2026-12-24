@@ -27,6 +27,7 @@ use crate::physics::gas_exhaust::build::Grid;
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
 use crate::physics::gas_exhaust::GasExhaust;
+use crate::physics::gas_intake::GasIntake;
 
 /// Sound pressure that one unit of the mix stands for [Pa].
 ///
@@ -218,10 +219,130 @@ impl GasPath {
     }
 }
 
+/// The solved intake and its mouths: each mouth's volume flow radiated as an
+/// exhaust mouth's is, to be heard from where that mouth is.
+///
+/// Offline renders with the gas exhaust use it in place of the linear intake of
+/// [`intake_voice`](crate::audio::intake_voice); live play still uses the
+/// linear one. No jet noise: a mouth mostly draws in.
+#[derive(Debug, Clone)]
+pub struct IntakePath {
+    intake: GasIntake,
+    mouths: Vec<Mouth>,
+    /// [kg/m^3].
+    ambient_density: f32,
+    flow: Vec<f64>,
+    sample_rate: f32,
+    failure: Option<DuctError>,
+}
+
+impl IntakePath {
+    /// The intake of `block` on a grid of `grid`, heard at `sample_rate`.
+    ///
+    /// `None` for a boosted engine: the solved intake ends at the compressor,
+    /// so it has no mouth to hear and the linear one has to stand in.
+    pub fn new(block: &EngineBlock, sample_rate: f32, grid: Grid) -> Option<Self> {
+        let intake = GasIntake::new(block, f64::from(sample_rate), grid);
+        let mouths: Vec<Mouth> = (0..intake.mouths())
+            .map(|i| {
+                let radius = (intake.mouth_area(i) / std::f64::consts::PI).sqrt();
+                Mouth::new(
+                    sample_rate,
+                    radius as f32,
+                    block.intake_system.trumpet_flanged,
+                    intake.mouth_gas(i).sound_speed as f32,
+                )
+            })
+            .collect();
+        (!mouths.is_empty()).then(|| Self {
+            flow: vec![0.0; mouths.len()],
+            intake,
+            mouths,
+            ambient_density: block.environment.air_density() as f32,
+            sample_rate,
+            failure: None,
+        })
+    }
+
+    /// Takes the block's state as it now stands.
+    pub fn update(&mut self, block: &EngineBlock) {
+        self.intake.update(block);
+    }
+
+    /// Number of mouths: one a cylinder for open trumpets, else one.
+    pub fn mouths(&self) -> usize {
+        self.mouths.len()
+    }
+
+    /// Solves on `threads` threads; see [`GasIntake::set_threads`].
+    pub fn set_threads(&mut self, threads: usize) {
+        self.intake.set_threads(threads);
+    }
+
+    /// Retunes each mouth to the gas now in it.
+    pub fn tune(&mut self) {
+        for (i, mouth) in self.mouths.iter_mut().enumerate() {
+            mouth.tune(self.intake.mouth_gas(i).sound_speed as f32);
+        }
+    }
+
+    /// Why the gas solver stopped, if it did. The path is silent from then on.
+    pub fn failure(&self) -> Option<DuctError> {
+        self.failure
+    }
+
+    /// One sample: each mouth's pressure at one metre, in mix units.
+    pub fn step(&mut self, cycle_hz: f32, out: &mut [f32]) {
+        out.fill(0.0);
+        if self.failure.is_some() {
+            return;
+        }
+        self.intake.set_cycle_hz(f64::from(cycle_hz));
+        if let Err(error) = self.intake.next_sample(&mut self.flow) {
+            self.failure = Some(error);
+            return;
+        }
+        for (i, out) in out.iter_mut().enumerate().take(self.mouths.len()) {
+            let c = self.intake.mouth_gas(i).sound_speed as f32;
+            let area = self.intake.mouth_area(i) as f32;
+            let volume = self.intake.volume_flow(i) as f32;
+            let incident = incident(volume, self.ambient_density, c, area);
+            *out = radiate(&mut self.mouths[i], self.sample_rate, incident) / PASCALS_PER_UNIT;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::intake_voice::IntakeNetwork;
+    use crate::bench::EnginePreset;
+    use crate::environment::Environment;
     use std::f32::consts::PI;
+
+    /// The solved intake stands in the linear one's place in the mix, so it
+    /// has to have the same mouths: the synth has placed them already.
+    #[test]
+    fn the_solved_intake_has_the_linear_ones_mouths() {
+        for preset in EnginePreset::catalogue()
+            .into_iter()
+            .chain(EnginePreset::gt3_cup_collection())
+        {
+            let block = preset.block(Environment::default());
+            let solved = IntakePath::new(&block, 48_000.0, Grid::default());
+            if block.forced_induction.is_empty() {
+                let linear = IntakeNetwork::new(&preset.intake, block.firing.len(), 48_000.0);
+                assert_eq!(
+                    solved.expect("a mouth").mouths(),
+                    linear.mouths().len(),
+                    "{}",
+                    preset.name
+                );
+            } else {
+                assert!(solved.is_none(), "{}", preset.name);
+            }
+        }
+    }
 
     /// Far below `ka = 1` the mouth is a monopole of the volume it passes,
     /// `p = rho_0 (dQ/dt) / (4 pi r)`.

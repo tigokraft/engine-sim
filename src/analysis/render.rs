@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
-use crate::audio::gas_path::GasPath;
+use crate::audio::gas_path::{GasPath, IntakePath};
 use crate::audio::{Induction, SnapshotSource};
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
@@ -96,7 +96,8 @@ impl<'a> RenderPlan<'a> {
         }
     }
 
-    /// Plays the exhaust from the gas solver on `grid`.
+    /// Plays the exhaust, and a naturally aspirated engine's intake, from the
+    /// gas solver on `grid`.
     pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
         self.gas_exhaust = Some(grid);
         self
@@ -149,6 +150,11 @@ impl<'a> RenderPlan<'a> {
         let mut synth = EngineSynth::new(config);
         if let Some(grid) = self.gas_exhaust {
             synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
+            // The solved intake with it, where the engine has a mouth to solve
+            // for; live play keeps the linear one.
+            if let Some(intake) = IntakePath::new(&block, self.sample_rate, grid) {
+                synth.set_gas_intake(intake);
+            }
         }
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
