@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::car_body::CarBody;
 use crate::audio::filters::Noise;
 
 const FS: f32 = 48_000.0;
@@ -330,4 +331,32 @@ fn a_leak_bounds_what_a_heavier_body_can_do() {
     let top = BANDS - 1;
     let db = 10.0 * (inside(&leaky, top) / inside(&heavy, top)).log10();
     assert!(db < 0.5, "{db} dB through a hole");
+}
+
+/// Grass-free check of the images against the car's outline: behind the car the
+/// reflections of a source under the bonnet lose more of the top than of the
+/// bottom.
+#[test]
+fn an_image_path_across_the_car_loses_its_top() {
+    let room = Room::street();
+    let source = point([0.0, 1.1, 0.55]);
+    let listener = Listener {
+        position: [0.0, -4.0, 1.2],
+        ear_spacing: 0.0,
+    };
+    let energy = |body: Option<(CarBody, usize)>| {
+        let mut acoustics = RoomAcoustics::around_body(&room, &[source], body, &listener, FS);
+        let mut power = [0.0f32; BANDS];
+        for tap in &acoustics.early[0] {
+            for (sum, g) in power.iter_mut().zip(tap.gain) {
+                *sum += g * g;
+            }
+        }
+        acoustics.reset();
+        power
+    };
+    let (bare, shadowed) = (energy(None), energy(Some((CarBody::default(), 0))));
+    let lost = |band: usize| 10.0 * (shadowed[band] / bare[band]).log10();
+    assert!(lost(0) < -0.5, "{}", lost(0));
+    assert!(lost(5) < lost(0) - 3.0, "{} {}", lost(0), lost(5));
 }
