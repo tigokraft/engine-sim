@@ -60,6 +60,7 @@
 //! of where the master cylinder currently sits, because the ring stores a whole
 //! cycle — and packages the handful of scalars the synth needs.
 
+pub mod car_body;
 pub mod dsp;
 pub mod filters;
 pub mod gas_live;
