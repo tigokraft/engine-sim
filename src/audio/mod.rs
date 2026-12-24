@@ -331,11 +331,11 @@ impl SnapshotSource {
                 || block.ecu.misfiring)
             && !limiter_fuel;
 
-        // The blowdown driver per cylinder. Clamped at zero because a negative difference
-        // means the manifold is momentarily above the cylinder — reverse flow,
-        // which is a scavenging event, not an acoustic excitation. On a cut cylinder
-        // with fuel delivered, the compressed unburnt charge still expands and blows down
-        // when EVO opens (~35% of combustion blowdown). Only a fuel cut zeroes the blowdown.
+        // The blowdown driver per cylinder, off the solved pressure: a cylinder
+        // that did not burn already reads low. Clamped at zero because a
+        // negative difference means the manifold is momentarily above the
+        // cylinder — reverse flow, which is a scavenging event, not an acoustic
+        // excitation.
         let mut blowdown_delta = [0.0f32; MAX_CYLINDERS];
         for (i, cyl) in block
             .firing
@@ -344,23 +344,13 @@ impl SnapshotSource {
             .enumerate()
             .take(MAX_CYLINDERS)
         {
-            if limiter_fuel {
-                blowdown_delta[i] = 0.0;
-                continue;
-            }
             let bank = (cyl.bank as usize) % block.exhaust_banks.len().max(1);
             let manifold_p = block
                 .exhaust_banks
                 .get(bank)
                 .map_or(manifold_pressure, |b| b.port_pressure());
             let evo_p = block.cylinder_evo_pressure(i);
-            let delta = (evo_p - manifold_p).max(0.0) as f32;
-            // A disabled cylinder's pressure is already the motored one.
-            blowdown_delta[i] = if spark_cut && block.is_cylinder_live(i) {
-                delta * 0.35
-            } else {
-                delta
-            };
+            blowdown_delta[i] = (evo_p - manifold_p).max(0.0) as f32;
         }
 
         // Instantaneous induction flux summed over the cylinders that are

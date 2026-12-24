@@ -376,7 +376,7 @@ fn a_fitted_turbo_spools_and_surges() {
 
 #[test]
 fn spark_cut_puts_fuel_into_the_exhaust() {
-    let block = primed(4_000.0);
+    let mut block = primed(4_000.0);
     let mut source = SnapshotSource::new(&block);
     let dt = 1.0 / 240.0;
 
@@ -403,6 +403,11 @@ fn spark_cut_puts_fuel_into_the_exhaust() {
 
     // Ignition cut: the whole metered charge goes out unburnt, but compressed
     // cylinder charge still blows down on EVO.
+    // Cut at the crank too, so the next cycle is a motored one.
+    block.ignition_cut = true;
+    for _ in 0..(240 * 2 * 120 / 4_000) {
+        block.update(dt, 4_000.0);
+    }
     let cut = source.sample(&block, 4_000.0, dt, EngineControls::on_the_limiter(1.0));
     assert!(cut.spark_cut);
     assert!(
@@ -466,6 +471,40 @@ fn a_limiter_bounce_actually_produces_pops() {
         cutting > 1.5 * clean,
         "a limiter bounce produced no pops: {cutting:.3} vs {clean:.3} clean"
     );
+}
+
+#[test]
+fn a_cut_loses_its_blowdown_within_a_cycle() {
+    use crate::physics::control::{LimiterCut, LimiterMode};
+
+    let rpm = 6_000.0;
+    let dt = 1.0 / 240.0;
+    // Two cycles, so one whole cycle follows the IVC that latches the cut.
+    let steps = (2.0 * 120.0 / rpm / dt) as usize;
+    for fuel_limiter in [false, true] {
+        let mut block = primed(rpm);
+        let mut source = SnapshotSource::new(&block);
+        let fired = source.sample(&block, rpm, dt, EngineControls::wide_open());
+        if fuel_limiter {
+            block.ecu.redline = rpm - 500.0;
+            block.ecu.limiter_mode = LimiterMode::HardCut;
+            block.ecu.limiter_cut_type = LimiterCut::Fuel;
+        } else {
+            block.ignition_cut = true;
+        }
+        for _ in 0..steps {
+            block.update(dt, rpm);
+        }
+        let cut = source.sample(&block, rpm, dt, EngineControls::wide_open());
+        for i in 0..block.firing.len() {
+            assert!(
+                cut.blowdown_delta[i] < 0.5 * fired.blowdown_delta[i],
+                "cylinder {i}, fuel limiter {fuel_limiter}: {} after {} Pa",
+                cut.blowdown_delta[i],
+                fired.blowdown_delta[i]
+            );
+        }
+    }
 }
 
 #[test]
