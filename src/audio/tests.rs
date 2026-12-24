@@ -376,7 +376,7 @@ fn a_fitted_turbo_spools_and_surges() {
 
 #[test]
 fn spark_cut_puts_fuel_into_the_exhaust() {
-    let block = primed(4_000.0);
+    let mut block = primed(4_000.0);
     let mut source = SnapshotSource::new(&block);
     let dt = 1.0 / 240.0;
 
@@ -403,6 +403,11 @@ fn spark_cut_puts_fuel_into_the_exhaust() {
 
     // Ignition cut: the whole metered charge goes out unburnt, but compressed
     // cylinder charge still blows down on EVO.
+    // Cut at the crank too, so the next cycle is a motored one.
+    block.ignition_cut = true;
+    for _ in 0..(240 * 2 * 120 / 4_000) {
+        block.update(dt, 4_000.0);
+    }
     let cut = source.sample(&block, 4_000.0, dt, EngineControls::on_the_limiter(1.0));
     assert!(cut.spark_cut);
     assert!(
@@ -469,6 +474,40 @@ fn a_limiter_bounce_actually_produces_pops() {
 }
 
 #[test]
+fn a_cut_loses_its_blowdown_within_a_cycle() {
+    use crate::physics::control::{LimiterCut, LimiterMode};
+
+    let rpm = 6_000.0;
+    let dt = 1.0 / 240.0;
+    // Two cycles, so one whole cycle follows the IVC that latches the cut.
+    let steps = (2.0 * 120.0 / rpm / dt) as usize;
+    for fuel_limiter in [false, true] {
+        let mut block = primed(rpm);
+        let mut source = SnapshotSource::new(&block);
+        let fired = source.sample(&block, rpm, dt, EngineControls::wide_open());
+        if fuel_limiter {
+            block.ecu.redline = rpm - 500.0;
+            block.ecu.limiter_mode = LimiterMode::HardCut;
+            block.ecu.limiter_cut_type = LimiterCut::Fuel;
+        } else {
+            block.ignition_cut = true;
+        }
+        for _ in 0..steps {
+            block.update(dt, rpm);
+        }
+        let cut = source.sample(&block, rpm, dt, EngineControls::wide_open());
+        for i in 0..block.firing.len() {
+            assert!(
+                cut.blowdown_delta[i] < 0.5 * fired.blowdown_delta[i],
+                "cylinder {i}, fuel limiter {fuel_limiter}: {} after {} Pa",
+                cut.blowdown_delta[i],
+                fired.blowdown_delta[i]
+            );
+        }
+    }
+}
+
+#[test]
 fn fuel_cut_cannot_backfire_while_spark_cut_does() {
     use crate::physics::control::{LimiterCut, LimiterMode};
 
@@ -478,6 +517,16 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
     let redline = 6_500.0;
     block.ecu.redline = redline;
     block.ecu.limiter_mode = LimiterMode::HardCut;
+    // A real limiter bounces: three cycles cut, three firing, so the gas of
+    // the firing cycles is still in the pipe when unburnt charge arrives.
+    let bounce_rpm = |frame: usize| {
+        let cycles = frame as f64 * dt * 6_600.0 / 120.0;
+        if (cycles / 3.0) as usize % 2 == 0 {
+            6_600.0
+        } else {
+            6_400.0
+        }
+    };
 
     // 1. Fuel-cut limiter: run at/above redline.
     block.ecu.limiter_cut_type = LimiterCut::Fuel;
@@ -497,9 +546,10 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
     let mut fuel_synth = EngineSynth::new(SynthConfig::from_block(&block, 48_000.0));
     let mut buffer = vec![0.0f32; 200 * 2];
     let mut fuel_peak = 0.0f32;
-    for _ in 0..(2 * 240) {
-        block.update(dt, 6_600.0);
-        fuel_synth.set_snapshot(&source.sample(&block, 6_600.0, dt, EngineControls::wide_open()));
+    for frame in 0..(2 * 240) {
+        let rpm = bounce_rpm(frame);
+        block.update(dt, rpm);
+        fuel_synth.set_snapshot(&source.sample(&block, rpm, dt, EngineControls::wide_open()));
         fuel_synth.render(&mut buffer, 2);
         fuel_peak = buffer.iter().fold(fuel_peak, |m, s| m.max(s.abs()));
     }
@@ -523,9 +573,10 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
 
     let mut spark_synth = EngineSynth::new(config);
     let mut spark_peak = 0.0f32;
-    for _ in 0..(2 * 240) {
-        block.update(dt, 6_600.0);
-        spark_synth.set_snapshot(&source.sample(&block, 6_600.0, dt, EngineControls::wide_open()));
+    for frame in 0..(2 * 240) {
+        let rpm = bounce_rpm(frame);
+        block.update(dt, rpm);
+        spark_synth.set_snapshot(&source.sample(&block, rpm, dt, EngineControls::wide_open()));
         spark_synth.render(&mut buffer, 2);
         spark_peak = buffer.iter().fold(spark_peak, |m, s| m.max(s.abs()));
     }

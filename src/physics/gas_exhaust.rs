@@ -300,7 +300,8 @@ impl GasExhaust {
     fn open(&mut self, i: usize, angle: f64) {
         let evo = self.frame.evo[i];
         let mut pressure = evo.pressure;
-        if self.variation > 0.0 {
+        // A motored cylinder has no combustion to vary.
+        if self.variation > 0.0 && !self.frame.disabled[i] {
             let draw = f64::from(self.noise.next_gaussian());
             let scale =
                 (1.0 + self.variation * draw).clamp(1.0 - MAX_EXCURSION, 1.0 + MAX_EXCURSION);
@@ -444,13 +445,21 @@ impl GasExhaust {
         let state = self.state(&c);
         let angle = wrap_cycle(self.crank - c.offset);
         let cell = ((angle / CYCLE_ANGLE * PHASE_CELLS as f64) as usize).min(PHASE_CELLS - 1);
-        let intake = self.frame.intake_flow[cell] * h;
+        let (intake_flow, wall_loss) = if self.frame.disabled[i] {
+            (
+                &self.frame.motored_intake_flow,
+                &self.frame.motored_wall_loss,
+            )
+        } else {
+            (&self.frame.intake_flow, &self.frame.wall_loss)
+        };
+        let intake = intake_flow[cell] * h;
         let volume = self.geometry.safe_volume(angle);
 
         let mut mass = c.mass - exhaust.mass * h + intake;
         let mut energy = c.energy
             - exhaust.energy * h
-            - self.frame.wall_loss[cell] * h
+            - wall_loss[cell] * h
             - state.pressure * (volume - c.volume);
         let mut burned = c.burned - exhaust.burned * h;
         if intake >= 0.0 {

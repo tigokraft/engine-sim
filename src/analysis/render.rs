@@ -17,7 +17,7 @@ use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
 use crate::audio::gas_path::GasPath;
 use crate::audio::{Induction, SnapshotSource};
-use crate::bench::EnginePreset;
+use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
 use crate::physics::gas_exhaust::build::Grid;
 
@@ -135,7 +135,13 @@ impl<'a> RenderPlan<'a> {
         // rather than a cylinder full of ambient air.
         let idle = self.script.start_rpm();
         block.throttle = self.script.at(0.0).1.throttle;
+        // The idle valve is the live driveline's. The script imposes the speed,
+        // so the governor can set the air but not close its loop on it.
+        let mut driveline = Driveline::new(&self.preset);
+        driveline.rpm = idle;
+        driveline.throttle = block.throttle;
         for _ in 0..PRIME_STEPS {
+            driveline.govern_idle(&mut block, dt);
             block.update(dt, idle);
         }
 
@@ -173,6 +179,10 @@ impl<'a> RenderPlan<'a> {
             speeds.push(rpm);
 
             block.throttle = controls.throttle;
+            block.ignition_cut = controls.spark_cut;
+            driveline.rpm = rpm;
+            driveline.throttle = controls.throttle;
+            driveline.govern_idle(&mut block, dt);
             block.update(dt, rpm);
             synth.set_snapshot(&source.sample(&block, rpm, dt, controls));
             synth.update_gas_exhaust(&block);
@@ -725,5 +735,22 @@ mod tests {
         };
         let (open, shut) = (rms(1.0), rms(0.06));
         assert!(shut < 0.8 * open, "throttled {shut} against open {open}");
+    }
+
+    #[test]
+    fn a_rendered_idle_draws_idle_air() {
+        let preset = EnginePreset::inline_four();
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::new(&preset);
+        for _ in 0..PRIME_STEPS {
+            driveline.govern_idle(&mut block, 1.0 / PHYSICS_HZ);
+            block.update(1.0 / PHYSICS_HZ, preset.idle);
+        }
+        assert!(block.idle_bypass > 0.0);
+        assert!(
+            block.intake.pressure() > 25_000.0,
+            "{}",
+            block.intake.pressure()
+        );
     }
 }

@@ -333,11 +333,11 @@ impl SnapshotSource {
                 || block.ecu.misfiring)
             && !limiter_fuel;
 
-        // The blowdown driver per cylinder. Clamped at zero because a negative difference
-        // means the manifold is momentarily above the cylinder — reverse flow,
-        // which is a scavenging event, not an acoustic excitation. On a cut cylinder
-        // with fuel delivered, the compressed unburnt charge still expands and blows down
-        // when EVO opens (~35% of combustion blowdown). Only a fuel cut zeroes the blowdown.
+        // The blowdown driver per cylinder, off the solved pressure: a cylinder
+        // that did not burn already reads low. Clamped at zero because a
+        // negative difference means the manifold is momentarily above the
+        // cylinder — reverse flow, which is a scavenging event, not an acoustic
+        // excitation.
         let mut blowdown_delta = [0.0f32; MAX_CYLINDERS];
         for (i, cyl) in block
             .firing
@@ -346,22 +346,13 @@ impl SnapshotSource {
             .enumerate()
             .take(MAX_CYLINDERS)
         {
-            if limiter_fuel || (!block.ecu.is_fuel_ok(i) && !block.ecu.is_spark_ok(i)) {
-                blowdown_delta[i] = 0.0;
-                continue;
-            }
             let bank = (cyl.bank as usize) % block.exhaust_banks.len().max(1);
             let manifold_p = block
                 .exhaust_banks
                 .get(bank)
                 .map_or(manifold_pressure, |b| b.port_pressure());
             let evo_p = block.cylinder_evo_pressure(i);
-            let delta = (evo_p - manifold_p).max(0.0) as f32;
-            blowdown_delta[i] = if spark_cut || !block.ecu.is_spark_ok(i) {
-                delta * 0.35
-            } else {
-                delta
-            };
+            blowdown_delta[i] = (evo_p - manifold_p).max(0.0) as f32;
         }
 
         // Instantaneous induction flux summed over the cylinders that are
@@ -501,7 +492,8 @@ impl SnapshotSource {
         }
 
         let n_cylinders = block.firing.len().max(1) as f64;
-        let cycle_work = block.ring.indicated_work(block.crankcase_pressure) * n_cylinders;
+        let cycle_work = block.cylinder_mean(|ring| ring.indicated_work(block.crankcase_pressure))
+            * n_cylinders;
         let mean_indicated_torque = cycle_work / crate::physics::cylinder::CYCLE_ANGLE;
 
         let mut burn_shift = [0.0f32; MAX_CYLINDERS];
@@ -517,6 +509,7 @@ impl SnapshotSource {
             burn_scale,
             blowdown_delta,
             exhaust_temperature: manifold_temperature as f32,
+            exhaust_wall_temperature: block.thermal.exhaust.header_wall() as f32,
             primary_temperature,
             collector_temperature: block.thermal.exhaust.collector_gas() as f32,
             tailpipe_temperature: block.thermal.exhaust.tailpipe_gas() as f32,
