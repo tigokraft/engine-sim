@@ -27,10 +27,22 @@ use crate::physics::gas_exhaust::GasExhaust;
 
 /// Sound pressure that one unit of the mix stands for [Pa].
 ///
-/// With the default master gain of 0.2, full scale is then 100 Pa. The other
-/// layers of the mix are not calibrated in pascals, so this also fixes their
-/// balance against the exhaust, and nothing has measured that balance.
+/// With the default master gain of 0.2, full scale is then 100 Pa. The block
+/// and the intake are put in pascals beside the gas exhaust; the other layers
+/// of the mix are not, so this also fixes their balance against it, and
+/// nothing has measured that balance.
 pub const PASCALS_PER_UNIT: f32 = 20.0;
+
+/// Pascals at one metre per unit of the block's structural path.
+///
+/// Set by one published level. Anderton, "I.C. engine combustion noise and
+/// methods for its reduction" (Proceedings of the Institute of Acoustics), has
+/// direct injection diesels averaging 100 dBA at 1 m at 2000 rev/min and full
+/// load, and petrol engines about 15 dBA below them, with 75 dBA the quietest
+/// measured. The catalogue's Inline-4 there gave 71.3 dBA at 1 Pa a unit, so
+/// this brings it to 85. One constant for every engine; the model's block
+/// still rises far less with speed than the paper's engines do.
+pub const BLOCK_PASCALS: f32 = 4.84;
 
 /// Pascals at [`REFERENCE_DISTANCE`] per unit of what a [`Mouth`] with its
 /// corner at `corner_hz` radiates, given an incident wave in pascals.
