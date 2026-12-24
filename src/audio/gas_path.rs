@@ -7,23 +7,22 @@
 //! `p+ = c mdot / (2 A)`. What comes out here is that pressure at one metre
 //! [Pa], divided by [`PASCALS_PER_UNIT`] for the mix.
 //!
-//! The one sound added is what a 1D model cannot make, the turbulence of the
-//! jet leaving the mouth, by the same law as the port's jet on the waveguide
-//! path.
+//! What a 1D model cannot make is turbulence. The valves' jets are injected
+//! inside the network; the jet leaving each mouth radiates straight into the
+//! open and is added here. See [`jet`](crate::physics::gas_exhaust::jet).
 //!
-//! Not on this path: backfire and anti-lag pops, the port jets and a cutout
-//! opening while the engine runs.
+//! Not on this path: backfire and anti-lag pops, noise from collectors and area
+//! steps, and a cutout opening while the engine runs.
 
 use std::f32::consts::TAU;
 
-use crate::audio::filters::{Noise, OnePole};
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
-use crate::audio::waveguide::{jet_peak_hz, jet_pressure_fluctuation_pa};
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
 use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
 use crate::physics::gas_exhaust::GasExhaust;
 
 /// Sound pressure that one unit of the mix stands for [Pa].
@@ -48,20 +47,14 @@ fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
     mouth.step(incident).1 * to_pascals * discrete
 }
 
-/// The jet noise of one mouth.
-#[derive(Debug, Clone)]
-struct Jet {
-    shaper: OnePole,
-    previous: f32,
-}
-
 /// The gas exhaust and its mouths.
 #[derive(Debug, Clone)]
 pub struct GasPath {
     exhaust: GasExhaust,
     mouths: Vec<Mouth>,
-    jets: Vec<Jet>,
-    noise: Noise,
+    jets: Vec<JetNoise>,
+    /// The ambient gas's speed of sound and characteristic impedance.
+    ambient: (f64, f64),
     flow: Vec<f64>,
     sample_rate: f32,
     failure: Option<DuctError>,
@@ -86,14 +79,14 @@ impl GasPath {
         Self {
             exhaust,
             mouths,
-            jets: vec![
-                Jet {
-                    shaper: OnePole::new(sample_rate, 1_000.0),
-                    previous: 0.0,
-                };
-                banks
-            ],
-            noise: Noise::new(0x9E37_79B9),
+            jets: (0..banks)
+                .map(|bank| JetNoise::new(f64::from(sample_rate), 0xBB67_AE85 + bank as u32))
+                .collect(),
+            ambient: {
+                let t = block.environment.temperature;
+                let c = (1.4 * 287.05 * t).sqrt();
+                (c, block.environment.pressure / (287.05 * t) * c)
+            },
             flow: vec![0.0; banks],
             sample_rate,
             failure: None,
@@ -138,27 +131,20 @@ impl GasPath {
             let area = self.exhaust.mouth_area(bank) as f32;
             let (density, c) = (gas.density as f32, gas.sound_speed as f32);
             let flow = self.flow[bank] as f32;
-            let velocity = (flow.abs() / (density * area)).min(c);
-            let jet = self.jet(bank, velocity, density, c, area);
-            let incident = c * flow / (2.0 * area) + jet;
-            *out = radiate(&mut self.mouths[bank], self.sample_rate, incident) / PASCALS_PER_UNIT;
+            let incident = c * flow / (2.0 * area);
+            let pulse = radiate(&mut self.mouths[bank], self.sample_rate, incident);
+            let jet = free_jet(
+                f64::from(flow),
+                f64::from((flow.abs() / (density * area)).min(c)),
+                2.0 * f64::from(area / std::f32::consts::PI).sqrt(),
+                self.ambient.0,
+            );
+            // Spread over a sphere of the reference radius.
+            let sphere = 4.0 * std::f64::consts::PI * f64::from(REFERENCE_DISTANCE).powi(2);
+            let mean_square = jet.power * self.ambient.1 / sphere;
+            let noise = self.jets[bank].next(mean_square, jet.peak_hz) as f32;
+            *out = (pulse + noise) / PASCALS_PER_UNIT;
         }
-    }
-
-    /// Noise of a jet at `velocity`, rising 6 dB an octave to its Strouhal
-    /// peak and falling as fast beyond it.
-    fn jet(&mut self, bank: usize, velocity: f32, density: f32, c: f32, area: f32) -> f32 {
-        let amplitude = jet_pressure_fluctuation_pa(velocity, density, c, area, area);
-        let white = self.noise.next_bipolar();
-        let jet = &mut self.jets[bank];
-        let step = white - jet.previous;
-        jet.previous = white;
-        jet.shaper
-            .set_cutoff(self.sample_rate, jet_peak_hz(velocity, area).max(20.0));
-        // The variance of the differenced noise through the pole, divided out.
-        let a = jet.shaper.coefficient().max(1e-9);
-        let unity = (0.5 * (2.0 - a)).sqrt() / a;
-        amplitude * unity * jet.shaper.process(step)
     }
 }
 
