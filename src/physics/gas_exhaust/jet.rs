@@ -6,10 +6,19 @@
 //! `W = eta * mdot * u^2 / 2`, the efficiency `eta` set by the jet Mach number
 //! both below and above the choking pressure ratio, a fraction `r_W` of it
 //! going down the pipe, its third-octave spectrum peaking at a Strouhal number
-//! of 0.2 on the jet's width. The width taken is the hydraulic diameter of the
-//! valve curtain, twice the lift. The constants are those of a globe valve with
-//! a plug, the nearest thing the standard has to a poppet. None is fitted to a
-//! recording.
+//! of 0.2 on the jet's width, lower once the jet's Mach number passes root two,
+//! and the Mach number held at that of a pressure ratio of 22 / alpha. The
+//! width taken is the hydraulic diameter of the valve curtain, twice the lift.
+//! The constants are those of a globe valve with a plug, the nearest thing the
+//! standard has to a poppet. None is fitted to a recording.
+//!
+//! The regimes, efficiencies, peak frequencies and spectrum have been checked
+//! against the open implementation of IEC 60534-8-3:2011 in the `fluids`
+//! library (`control_valve_noise_g_2011`,
+//! <https://github.com/CalebBell/fluids/blob/master/fluids/control_valve.py>).
+//! The valve's own constants, `A_eta = -4`, `F_L`, `r_W` and `St_p`, are the
+//! standard's table values as remembered and **have not been checked**: no
+//! public copy of the table was found.
 //!
 //! **Mouth.** A free subsonic jet by Lighthill's eighth-power law,
 //! `eta = 1.2e-4 M^5` of the same stream power.
@@ -26,6 +35,8 @@ const VALVE_EFFICIENCY: f64 = 1.0e-4;
 const RECOVERY: f64 = 0.9;
 /// Share of the valve's acoustic power that goes down the pipe, `r_W` [-].
 pub const DOWNSTREAM_SHARE: f64 = 0.25;
+/// `p1 / (alpha p2)` past which the jet's Mach number grows no more [-].
+const PRESSURE_RATIO_CAP: f64 = 22.0;
 /// Strouhal number of the spectrum's peak [-].
 const STROUHAL: f64 = 0.2;
 /// Lighthill's constant for a free jet [-].
@@ -60,7 +71,8 @@ pub fn valve_jet(
     let fl2 = RECOVERY * RECOVERY;
     // The downstream pressure at which the vena contracta turns sonic.
     let choking = p1 * (1.0 - fl2 * (1.0 - critical));
-    let (efficiency, speed_squared, jet_speed) = if p2 >= choking {
+    // `peak_speed` over the jet's width, times `St_p`, is the peak frequency.
+    let (efficiency, speed_squared, peak_speed) = if p2 >= choking {
         let vena = p1 - (p1 - p2) / fl2;
         let ratio = (vena / p1).powf(k);
         let squared = 2.0 / k * gas_constant * t1 * (1.0 - ratio);
@@ -71,7 +83,8 @@ pub fn valve_jet(
         // number is that of its free expansion.
         let sonic = 2.0 * g * gas_constant * t1 / (g + 1.0);
         let alpha = critical * p1 / choking;
-        let mach = (2.0 / (g - 1.0) * ((p1 / (alpha * p2)).powf(k) - 1.0)).sqrt();
+        let free = |ratio: f64| (2.0 / (g - 1.0) * (ratio.powf(k) - 1.0)).sqrt();
+        let mach = free(p1 / (alpha * p2)).min(free(PRESSURE_RATIO_CAP));
         let exponent = 6.6 * fl2;
         let efficiency = if mach <= std::f64::consts::SQRT_2 {
             let share = ((p1 - p2) / (p1 * (1.0 - critical))).min(1.0);
@@ -79,11 +92,17 @@ pub fn valve_jet(
         } else {
             0.5 * mach * mach * std::f64::consts::SQRT_2.powf(exponent)
         };
-        (efficiency, sonic, mach * sonic.sqrt())
+        let peak_speed = if mach <= std::f64::consts::SQRT_2 {
+            mach * sonic.sqrt()
+        } else {
+            // Shock cells set the pitch.
+            1.4 * sonic.sqrt() / (mach * mach - 1.0).sqrt()
+        };
+        (efficiency, sonic, peak_speed)
     };
     Jet {
         power: VALVE_EFFICIENCY * efficiency * 0.5 * mass_flow * speed_squared,
-        peak_hz: STROUHAL * jet_speed / width,
+        peak_hz: STROUHAL * peak_speed / width,
     }
 }
 

@@ -349,6 +349,30 @@ mod jets {
         assert!((fast / slow - 256.0).abs() < 1e-6);
     }
 
+    /// Past a jet Mach number of root two the peak falls as
+    /// `1.4 / sqrt(M^2 - 1)` of the sonic speed over the width, meeting the
+    /// branch below, and past a pressure ratio of 22 / alpha nothing changes
+    /// but the stream.
+    #[test]
+    fn a_strongly_choked_jet_follows_the_shock_cells() {
+        let p2: f64 = 101_325.0;
+        let critical = (2.0 / (G + 1.0)).powf(G / (G - 1.0));
+        let alpha = critical / (1.0 - 0.81 * (1.0 - critical));
+        let sonic = (2.0 * G * R * 1_100.0 / (G + 1.0)).sqrt();
+        // M = sqrt(2) where p1 / (alpha p2) = G^(G / (G - 1)).
+        let meet = alpha * p2 * G.powf(G / (G - 1.0));
+        let below = at(meet * 0.999_999, 0.01).peak_hz;
+        let above = at(meet * 1.000_001, 0.01).peak_hz;
+        assert!((below / above - 1.0).abs() < 0.02, "{below} {above}");
+        let p1 = 8.0e5;
+        let mach = (2.0 / (G - 1.0) * ((p1 / (alpha * p2)).powf((G - 1.0) / G) - 1.0)).sqrt();
+        assert!(mach > std::f64::consts::SQRT_2);
+        let expected = 0.2 * 1.4 * sonic / (mach * mach - 1.0).sqrt() / 0.006;
+        assert!((at(p1, 0.01).peak_hz / expected - 1.0).abs() < 1e-9);
+        let cap = 22.0 * alpha * p2;
+        assert_eq!(at(1.1 * cap, 0.01), at(2.0 * cap, 0.01));
+    }
+
     /// The bands together hold what the standard's spectrum holds from 90 Hz to
     /// 22 kHz, within what their overlap adds.
     #[test]
