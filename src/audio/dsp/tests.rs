@@ -2204,6 +2204,7 @@ fn the_rig_and_knock_radiate_only_through_the_block() {
         config.exhaust_level = 0.0;
         config.intake_level = 0.0;
         config.structure_level = structure;
+        config.car_around_engine = false;
         // A fourth source into the same drive, silenced along with
         // combustion so the two under test are truly on their own.
         config.reciprocating = config.reciprocating.with_reciprocating_mass(0.0);
