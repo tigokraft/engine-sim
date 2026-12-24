@@ -252,6 +252,12 @@ impl Rig {
     }
 }
 
+/// Whether this frame belongs on the live torque curve: the phase ring must
+/// hold a whole cycle, and the starter must be off (see the caller).
+fn records_torque(primed: bool, starter_engaged: bool) -> bool {
+    primed && !starter_engaged
+}
+
 /// Tells the rig's gas solver whether it is wanted.
 fn set_exhaust(rig: &Rig, gas_wanted: bool) {
     if let Some(gas) = rig.audio.as_ref().and_then(EngineAudio::gas_stats) {
@@ -391,8 +397,11 @@ fn simulation_thread(
 
         // The torque curve is only meaningful once the phase ring holds a whole
         // cycle; before that the block is still integrating its way into the
-        // first one and the work integral is over a partly empty ring.
-        if rig.block.ring.is_primed() {
+        // first one and the work integral is over a partly empty ring. While the
+        // starter is engaged, `Driveline::crank` writes the instantaneous gas
+        // torque into `driveline.torque` rather than the cycle mean, so those
+        // frames would plot hundreds of N m at cranking speed. Skip them.
+        if records_torque(rig.block.ring.is_primed(), rig.driveline.starter.engaged) {
             rig.curve
                 .record(rig.driveline.rpm, rig.driveline.torque.max(0.0));
         }
@@ -686,6 +695,15 @@ mod tests {
             assert!(Instant::now() < limit, "the telemetry never changed");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Cranking frames never reach the torque curve, nor unprimed ones.
+    #[test]
+    fn torque_is_recorded_only_when_primed_and_not_cranking() {
+        assert!(records_torque(true, false));
+        assert!(!records_torque(false, false));
+        assert!(!records_torque(true, true));
+        assert!(!records_torque(false, true));
     }
 
     /// An exact pedal position is clamped into travel, not passed through.
