@@ -1,0 +1,127 @@
+//! Cycle-to-cycle combustion variation.
+//!
+//! No two firings are alike. Where the spark finds the flame kernel, how much
+//! burned gas is mixed into the charge and how the turbulence happens to lie
+//! move the burn earlier or later and leave more or less of the charge behind,
+//! and the work of that cycle moves with it. J. B. Heywood, *Internal
+//! Combustion Engine Fundamentals* (1988), section 9.4, gives the measure, the
+//! coefficient of variation of IMEP, and the way it behaves: a per cent or two
+//! at good load, several times that at idle, and far more when residual gas is
+//! high, up to partial burns and misfires.
+//!
+//! One cylinder is solved and the rest replay it, so the variation is drawn per
+//! cylinder and per cycle and applied to what that cylinder delivers: its share
+//! of the torque and the pressure it blows down with.
+
+use crate::physics::control::MAX_CYLINDERS;
+
+/// Coefficient of variation of IMEP on a good charge at good load [-].
+pub const COV_FLOOR: f64 = 0.012;
+
+/// What is added at no load, falling to nothing at [`COV_LOAD_IMEP`] [-].
+pub const COV_LOW_LOAD: f64 = 0.07;
+
+/// Net IMEP past which load no longer steadies the burn further [Pa].
+pub const COV_LOAD_IMEP: f64 = 8.0e5;
+
+/// Residual fraction a charge tolerates before the burn turns ragged [-].
+pub const COV_RESIDUAL_THRESHOLD: f64 = 0.10;
+
+/// Growth of the variation with the square of residual past the threshold [-].
+pub const COV_RESIDUAL_GAIN: f64 = 5.0;
+
+/// Most scatter a firing engine shows, partial burns included [-].
+pub const COV_CEILING: f64 = 0.30;
+
+/// Share of the gas pushed back up the intake during overlap that is burned [-].
+///
+/// The manifold carries no burned fraction, so what a cylinder pushes into the
+/// port and draws back in counts as fresh charge in the solved residual. This
+/// puts the burned part of it back, for the scatter alone.
+pub const BACKFLOW_BURNED_SHARE: f64 = 0.25;
+
+/// Coefficient of variation of IMEP for a load and a residual fraction [-].
+pub fn imep_cov(imep: f64, residual: f64) -> f64 {
+    let unloaded = (1.0 - imep.max(0.0) / COV_LOAD_IMEP).max(0.0);
+    let excess = (residual - COV_RESIDUAL_THRESHOLD).max(0.0);
+    let cov = COV_FLOOR + COV_LOW_LOAD * unloaded * unloaded + COV_RESIDUAL_GAIN * excess * excess;
+    cov.min(COV_CEILING)
+}
+
+/// The draws in force, one per cylinder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CombustionScatter {
+    state: [u64; MAX_CYLINDERS],
+    /// This cycle's work over the mean cycle's, less one, per cylinder [-].
+    deviation: [f64; MAX_CYLINDERS],
+}
+
+impl Default for CombustionScatter {
+    fn default() -> Self {
+        // Any distinct non-zero seeds will do; fixed ones make runs repeat.
+        let mut state = [0; MAX_CYLINDERS];
+        for (i, s) in state.iter_mut().enumerate() {
+            *s = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        Self {
+            state,
+            deviation: [0.0; MAX_CYLINDERS],
+        }
+    }
+}
+
+impl CombustionScatter {
+    /// This cycle's deviation from the mean work for a cylinder [-].
+    pub fn deviation(&self, cylinder: usize) -> f64 {
+        self.deviation.get(cylinder).copied().unwrap_or(0.0)
+    }
+
+    /// Draws a cylinder's next cycle with coefficient of variation `cov`.
+    ///
+    /// A cycle can lose all of its work, which is a misfire, or gain as much
+    /// again, and no more.
+    pub fn draw(&mut self, cylinder: usize, cov: f64) {
+        if cylinder >= MAX_CYLINDERS {
+            return;
+        }
+        // The sum of twelve uniforms is a unit normal to the accuracy wanted
+        // here, and is bounded.
+        let mut sum = -6.0;
+        for _ in 0..12 {
+            let mut x = self.state[cylinder];
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.state[cylinder] = x;
+            sum += (x >> 11) as f64 / (1u64 << 53) as f64;
+        }
+        self.deviation[cylinder] = (cov * sum).clamp(-1.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variation_grows_with_residual_and_falls_with_load() {
+        assert!(imep_cov(12.0e5, 0.03) < 0.02);
+        assert!((0.05..0.10).contains(&imep_cov(1.4e5, 0.05)));
+        assert!((0.15..0.30).contains(&imep_cov(1.4e5, 0.28)));
+    }
+
+    #[test]
+    fn draws_repeat_and_have_the_spread_asked_for() {
+        let (mut a, mut b) = (CombustionScatter::default(), CombustionScatter::default());
+        let (mut sum, mut square) = (0.0, 0.0);
+        for _ in 0..20_000 {
+            a.draw(3, 0.1);
+            b.draw(3, 0.1);
+            assert_eq!(a, b);
+            sum += a.deviation(3);
+            square += a.deviation(3) * a.deviation(3);
+        }
+        assert!((sum / 20_000.0).abs() < 0.003);
+        assert!(((square / 20_000.0).sqrt() - 0.1).abs() < 0.003);
+    }
+}
