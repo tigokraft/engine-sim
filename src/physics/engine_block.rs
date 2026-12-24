@@ -30,7 +30,9 @@
 use std::f64::consts::PI;
 
 use crate::environment::Environment;
-use crate::physics::control::{CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve};
+use crate::physics::control::{
+    CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve, IDLE_ACTUATOR_LAG,
+};
 use crate::physics::cylinder::{deg, wrap_cycle, CylinderGeometry, GasProperties, CYCLE_ANGLE};
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
@@ -1484,6 +1486,8 @@ pub struct EngineBlock {
     pub idle_valve_area: f64,
     /// Shut-plate clearance area over the plate bore area [-].
     plate_leak_fraction: f64,
+    /// Idle valve area the ECU has open for deceleration air [m^2].
+    overrun_air: f64,
     /// Engine control unit: fuelling, timing, knock retard, limiters, and cylinder health.
     pub ecu: EngineControlUnit,
     /// Real turbocharger hardware, if this engine is boosted — see
@@ -1594,6 +1598,7 @@ impl EngineBlock {
                 &environment,
             ),
             plate_leak_fraction: 4.0 * PLATE_CLEARANCE / (4.0 * intake_valve_area / PI).sqrt(),
+            overrun_air: 0.0,
             ecu,
             forced_induction: Vec::new(),
             exhaust_mass_fed: 0.0,
@@ -2351,7 +2356,28 @@ impl EngineBlock {
         // Plate clearance and the idle valve are two holes in parallel round
         // the same plate, both given to the throttle body as a fraction of its
         // own bore.
-        let valve = self.idle_valve_area * self.idle_bypass.clamp(0.0, 1.0);
+        // Deceleration air: with the fuel cut on the overrun the ECU opens the
+        // idle valve far enough to fill each cylinder as at idle, up to the
+        // valve's travel. A plate simply shut at speed pulls the manifold to a
+        // near vacuum, and every exhaust valve then opens onto an empty
+        // cylinder. The valve draws from ahead of the plate, so where a
+        // compressor is still holding that above ambient it opens less, and it
+        // takes its own time to move.
+        let wanted = if self.ecu.dfco_active {
+            let displacement = self.model.geometry.displacement() * self.firing.len() as f64;
+            let ahead = self
+                .forced_induction
+                .iter()
+                .map(|u| u.hardware.upstream_port_state().pressure)
+                .fold(self.environment.pressure, f64::max);
+            let air = idle_valve_area(displacement, rpm.abs(), &self.environment) / IDLE_AIR_MARGIN
+                * (self.environment.pressure / ahead);
+            air.min(self.idle_valve_area)
+        } else {
+            0.0
+        };
+        self.overrun_air += (wanted - self.overrun_air) * (1.0 - (-dt / IDLE_ACTUATOR_LAG).exp());
+        let valve = (self.idle_valve_area * self.idle_bypass.clamp(0.0, 1.0)).max(self.overrun_air);
         self.intake.throttle.leak_area_fraction = (self.plate_leak_fraction
             + valve / self.intake.throttle.bore_area().max(1e-9))
         .clamp(0.0, 1.0);
@@ -2678,6 +2704,14 @@ impl EngineBlock {
     /// piston nothing has solved yet.
     pub fn instantaneous_indicated_torque(&self) -> f64 {
         self.indicated_torque_at(self.master.cylinder.theta)
+    }
+
+    /// Whether the logged cycle released any heat.
+    ///
+    /// Read from the ring rather than from what the ECU is commanding, so fuel
+    /// that was metered but never lit does not count.
+    pub fn is_firing(&self) -> bool {
+        self.ring.cells().iter().any(|s| s.heat_release > 0.0)
     }
 
     /// Indicated torque the cylinders would sum to with the crank at `theta` [N m].

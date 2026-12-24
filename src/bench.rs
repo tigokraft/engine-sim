@@ -50,6 +50,9 @@ use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, ClutchState, Gearbox, RoadLoad};
 
 /// Speed below which the engine has stalled [rev/min].
+///
+/// A firing engine is not let below it. One that is not firing has no such
+/// floor, and slows until it stops.
 pub const STALL_RPM: f64 = 400.0;
 
 /// Fractional lift in the idle target on a stone-cold engine [-].
@@ -2115,6 +2118,31 @@ impl Driveline {
         driveline
     }
 
+    /// The key going back to START on an engine that has stopped.
+    ///
+    /// Does nothing to an engine that is firing, or one still turning faster
+    /// than the motor would drive it. Otherwise the ring, the starter and the
+    /// idle valve are set up as [`Driveline::cranking`] sets them up, and
+    /// everything else is left as it was: temperatures, trims, cylinder health
+    /// and whatever is cutting fuel or spark. An engine with no fuel is turned
+    /// over and does not catch.
+    pub fn start_engine(&mut self, preset: &EnginePreset, block: &mut EngineBlock) {
+        if self.starter.engaged || block.is_firing() || self.rpm >= self.starter.free_speed {
+            return;
+        }
+        let fresh = Self::cranking(preset, block);
+        self.starter = fresh.starter;
+        // The governor has spent the stall winding its valve open against a
+        // speed it could not reach.
+        self.idle_governor = fresh.idle_governor;
+        self.idle_hunt.reset();
+    }
+
+    /// Whether the engine has stopped with nothing turning it.
+    pub fn is_stalled(&self) -> bool {
+        !self.starter.engaged && self.rpm < 1.0
+    }
+
     /// Speed the seed cycle in [`EngineBlock::prime_ring`] is solved at [rev/min].
     ///
     /// Roughly where a starter settles, so the charge the ring is seeded with
@@ -2197,6 +2225,15 @@ impl Driveline {
         };
     }
 
+    /// Lowest speed the crank can fall to this frame [rad/s].
+    fn speed_floor(block: &EngineBlock) -> f64 {
+        if block.is_firing() {
+            STALL_RPM * PI / 30.0
+        } else {
+            0.0
+        }
+    }
+
     /// Advances the flywheel one frame from the block's solved torque.
     pub fn update(&mut self, block: &mut EngineBlock, dt: f64) {
         // A meshed starter overrides every loading mode: there is no dyno
@@ -2274,7 +2311,7 @@ impl Driveline {
                             a + b * omega + c * omega * omega + (1.0 - effective) * self.pumping;
 
                         let alpha = (drive - load) / self.inertia.max(1e-3);
-                        let omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                        let omega = (omega + alpha * dt).max(Self::speed_floor(block));
                         self.rpm = omega * 30.0 / PI;
                     }
                     Some(ratio) => self.update_in_gear(block, dt, ratio, effective),
@@ -2313,7 +2350,7 @@ impl Driveline {
 
                 let total_load = natural_load + absorber;
                 let alpha = (drive - total_load) / self.inertia.max(1e-3);
-                let new_omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                let new_omega = (omega + alpha * dt).max(Self::speed_floor(block));
                 self.rpm = new_omega * 30.0 / PI;
             }
             DynoMode::SweepPull {
@@ -2350,7 +2387,7 @@ impl Driveline {
                     // Dyno drive assist ensures the engine reaches test speed even if
                     // cold, stalled, or running aggressive race ports at low speed.
                     let alpha = ((drive - natural_load) / self.inertia.max(1e-3)).max(50.0);
-                    let new_omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                    let new_omega = (omega + alpha * dt).max(Self::speed_floor(block));
                     self.rpm = new_omega * 30.0 / PI;
                     self.dyno_absorber_torque = 0.0;
                 } else {
@@ -2454,7 +2491,13 @@ impl Driveline {
         let omega = (omega + net / self.inertia.max(1e-3) * dt).max(0.0);
         self.rpm = omega * 30.0 / PI;
         self.torque = gas;
-        self.starter.update(self.rpm, dt);
+        // Compression ripple alone can carry the crank past the motor's free
+        // speed, so only an engine that is burning something is running.
+        if block.is_firing() {
+            self.starter.update(self.rpm, dt);
+        } else {
+            self.starter.overrun_time = 0.0;
+        }
     }
 
     /// Advances engine and driven-side speed one frame with a gear engaged.
@@ -2539,7 +2582,7 @@ impl Driveline {
                 )
             };
 
-        let new_engine_omega = (engine_omega + alpha_engine * dt).max(STALL_RPM * PI / 30.0);
+        let new_engine_omega = (engine_omega + alpha_engine * dt).max(Self::speed_floor(block));
         self.rpm = new_engine_omega * 30.0 / PI;
         self.vehicle_omega = (self.vehicle_omega + alpha_vehicle * dt).max(0.0);
     }

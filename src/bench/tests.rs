@@ -1190,7 +1190,7 @@ fn a_cold_engine_idles_above_a_warm_one_and_converges() {
 
     let mut block = preset.block(Environment::default());
     block.cold_start();
-    let mut driveline = Driveline::new(&preset);
+    let mut driveline = Driveline::cranking(&preset, &mut block);
 
     // Ten seconds of a cold start: the governor is holding a fast idle.
     let idle_for = |block: &mut EngineBlock, driveline: &mut Driveline, seconds: f64| {
@@ -2335,6 +2335,114 @@ fn the_bmw_s65_file_is_the_engine_bmw_describes() {
         gaps.iter().any(|gap| (gap - gaps[0]).abs() > 1.0),
         "{gaps:?}"
     );
+}
+
+#[test]
+fn an_unfuelled_engine_coasts_to_rest_once_the_starter_is_off() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    block.ecu.limiter_cut_type = LimiterCut::Fuel;
+    block.ecu.redline = 1.0;
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..480 {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    driveline.starter.engaged = false;
+    for _ in 0..(480 * 10) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(
+        driveline.rpm < 1.0,
+        "an engine with no fuel was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn a_fuelled_engine_starts_and_releases_its_starter() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(!driveline.starter.engaged, "the starter never released");
+    assert!(block.is_firing(), "released an engine that is not firing");
+    assert!(
+        driveline.rpm > STALL_RPM,
+        "started and then fell to {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn a_stalled_engine_restarts_from_warm() {
+    let dt = 1.0 / 480.0;
+    for preset in EnginePreset::catalogue() {
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::cranking(&preset, &mut block);
+        let run = |driveline: &mut Driveline, block: &mut EngineBlock, seconds: f64| {
+            for _ in 0..(seconds / dt) as usize {
+                driveline.update(block, dt);
+                block.update(dt, driveline.rpm);
+            }
+        };
+        run(&mut driveline, &mut block, 5.0);
+
+        block.ecu.nudge_spark_trim(-2.0);
+        let healthy = block.ecu.clone();
+        block.ecu.limiter_mode = LimiterMode::HardCut;
+        block.ecu.limiter_cut_type = LimiterCut::Fuel;
+        block.ecu.redline = 1.0;
+        run(&mut driveline, &mut block, 10.0);
+        assert!(driveline.rpm < 1.0, "{} never stalled", preset.name);
+        block.ecu = healthy;
+
+        let oil = block.thermal.oil_temperature();
+        let trim = block.ecu.spark_trim;
+        driveline.start_engine(&preset, &mut block);
+        assert!(driveline.starter.engaged, "{} did not crank", preset.name);
+        assert_eq!(block.thermal.oil_temperature(), oil, "{}", preset.name);
+        assert_eq!(block.ecu.spark_trim, trim, "{}", preset.name);
+
+        run(&mut driveline, &mut block, 5.0);
+        assert!(
+            !driveline.starter.engaged && driveline.rpm > STALL_RPM,
+            "{} did not restart: {:.0} rpm",
+            preset.name,
+            driveline.rpm
+        );
+    }
+}
+
+#[test]
+fn the_start_key_does_nothing_to_a_running_engine() {
+    let preset = EnginePreset::inline_four();
+    let mut block = preset.block(Environment::default());
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    let rpm = driveline.rpm;
+
+    driveline.start_engine(&preset, &mut block);
+
+    assert!(!driveline.starter.engaged, "meshed with a running engine");
+    assert_eq!(driveline.rpm, rpm);
 }
 
 /// BMW puts one air collector over the S65's eight throttle bodies, so no stack
