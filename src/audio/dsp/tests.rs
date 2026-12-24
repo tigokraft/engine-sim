@@ -125,6 +125,9 @@ fn loaded_snapshot() -> EngineSnapshot {
         exhaust_valve_area,
         intake_valve_area,
         cylinder_volume,
+        valve_closing_phase: EngineSnapshot::default().valve_closing_phase,
+        burn_shift: [0.0; MAX_CYLINDERS],
+        burn_scale: [1.0; MAX_CYLINDERS],
         exhaust_manifold_pressure: TEST_MANIFOLD_PA,
         exhaust_cutout: false,
         anti_lag: false,
@@ -870,10 +873,41 @@ fn snapshot_stays_copy_and_free_of_indirection() {
 
     // Five cycle tables — pressure, the two port flows and the two valve
     // areas — the per-cylinder blowdown, intake flow and primary
-    // temperature arrays, twenty-five scalars and two bools sharing one
-    // padded word. Every byte accounted for is a byte that is not a pointer.
-    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 25 * 4 + 4;
+    // temperature, burn shift and burn scale arrays, twenty-seven scalars and
+    // two bools sharing one padded word. Every byte accounted for is a byte
+    // that is not a pointer.
+    let expected = 6 * CYCLE_TABLE * 4 + 5 * MAX_CYLINDERS * 4 + 27 * 4 + 4;
     assert_eq!(std::mem::size_of::<EngineSnapshot>(), expected);
+}
+
+#[test]
+fn a_cylinders_own_burn_reaches_the_block() {
+    // The same solved cycle, played with every burn on time and then with
+    // every burn late and slow. Only the block is listened to.
+    let block = |shift: f32, scale: f32| {
+        let mut config = SynthConfig::cross_plane_v8(FS);
+        config.exhaust_level = 0.0;
+        config.intake_level = 0.0;
+        config.mechanical_level = 0.0;
+        config.mechanical.intake_valve = None;
+        config.mechanical.exhaust_valve = None;
+        let mut synth = EngineSynth::new(config);
+        let mut snapshot = loaded_snapshot();
+        snapshot.burn_shift = [shift; MAX_CYLINDERS];
+        snapshot.burn_scale = [scale; MAX_CYLINDERS];
+        synth.set_snapshot(&snapshot);
+        render(&mut synth, 48_000);
+        render(&mut synth, 48_000)
+    };
+    let on_time = block(0.0, 1.0);
+    let late = block(8.0 / 720.0, 1.1);
+    let difference: Vec<f32> = on_time.iter().zip(&late).map(|(a, b)| a - b).collect();
+    assert!(
+        rms(&difference) > 0.01 * rms(&on_time),
+        "{} against {}",
+        rms(&difference),
+        rms(&on_time)
+    );
 }
 
 #[test]
@@ -915,6 +949,9 @@ fn nan_snapshot_cannot_reach_the_output() {
         exhaust_valve_area: [f32::NAN; CYCLE_TABLE],
         intake_valve_area: [f32::NEG_INFINITY; CYCLE_TABLE],
         cylinder_volume: [f32::NAN; CYCLE_TABLE],
+        valve_closing_phase: [f32::NAN; 2],
+        burn_shift: [f32::NAN; MAX_CYLINDERS],
+        burn_scale: [f32::INFINITY; MAX_CYLINDERS],
         exhaust_manifold_pressure: f32::NAN,
         exhaust_cutout: false,
         anti_lag: false,
@@ -2438,8 +2475,6 @@ fn mechanical_event_rates_track_their_orders() {
             );
         };
 
-        check_source(&voice.intake_valve, 4.0, "intake_valve");
-        check_source(&voice.exhaust_valve, 4.0, "exhaust_valve");
         check_source(&voice.piston_slap, 4.0, "piston_slap");
         check_source(&voice.injector, 4.0, "injector");
         check_source(&voice.timing_chain, 19.0, "timing_chain");
@@ -2527,7 +2562,6 @@ fn accessory_order_is_incommensurate_with_crank() {
 fn piston_slap_scales_with_pressure_and_vanishes_on_spark_cut() {
     let voice = MechanicalVoice::new(FS);
     let slap = voice.piston_slap.as_ref().unwrap();
-    let intake = voice.intake_valve.as_ref().unwrap();
     let cycle_hz = 1000.0 / 120.0;
 
     let snap_normal = EngineSnapshot {
@@ -2538,9 +2572,7 @@ fn piston_slap_scales_with_pressure_and_vanishes_on_spark_cut() {
         ..EngineSnapshot::default()
     };
     let slap_gain_normal = slap.level_law.compute(&snap_normal, cycle_hz) * slap.base_level;
-    let intake_gain_normal = intake.level_law.compute(&snap_normal, cycle_hz) * intake.base_level;
     assert!(slap_gain_normal > 0.0, "slap must be live when firing");
-    assert!(intake_gain_normal > 0.0, "intake must be live");
 
     // High pressure raises piston slap proportionally
     let snap_high = EngineSnapshot {
@@ -2556,7 +2588,7 @@ fn piston_slap_scales_with_pressure_and_vanishes_on_spark_cut() {
         "slap should scale with peak pressure: {slap_gain_high} vs 2 * {slap_gain_normal}"
     );
 
-    // Spark cut completely silences piston slap, but valves continue seating
+    // Spark cut completely silences piston slap
     let snap_cut = EngineSnapshot {
         rpm: 1000.0,
         friction_mep: REFERENCE_FMEP,
@@ -2565,12 +2597,7 @@ fn piston_slap_scales_with_pressure_and_vanishes_on_spark_cut() {
         ..EngineSnapshot::default()
     };
     let slap_gain_cut = slap.level_law.compute(&snap_cut, cycle_hz) * slap.base_level;
-    let intake_gain_cut = intake.level_law.compute(&snap_cut, cycle_hz) * intake.base_level;
     assert_eq!(slap_gain_cut, 0.0, "piston slap must vanish on spark cut");
-    assert!(
-        intake_gain_cut > 0.0,
-        "valve seatings must continue on spark cut"
-    );
 }
 
 #[test]
@@ -2588,9 +2615,7 @@ fn a_warm_engine_is_bit_for_bit_what_it_was_before_the_cold_path() {
     let mut rig = MechanicalVoice::from_spec(&MechanicalSpec::default(), FS);
     rig.tune(&warm, cycle_hz, 8);
 
-    let sources: [(&str, &Option<ImpulsiveSource>); 7] = [
-        ("intake_valve", &rig.intake_valve),
-        ("exhaust_valve", &rig.exhaust_valve),
+    let sources: [(&str, &Option<ImpulsiveSource>); 5] = [
         ("piston_slap", &rig.piston_slap),
         ("injector", &rig.injector),
         ("timing_chain", &rig.timing_chain),
@@ -2611,7 +2636,7 @@ fn a_warm_engine_is_bit_for_bit_what_it_was_before_the_cold_path() {
 #[test]
 fn a_cold_engine_hits_its_own_clearances_harder() {
     // The other end of the same multiplier, at the stated factors. Slap
-    // doubles, the valve gear goes up by 45 %, the injector by 25 %, and
+    // doubles, the injector goes up by 25 %, and
     // nothing whose loudness is not a clearance moves at all.
     let base = loaded_snapshot();
     let cycle_hz = base.rpm / 120.0;
@@ -2622,8 +2647,6 @@ fn a_cold_engine_hits_its_own_clearances_harder() {
         let mut rig = MechanicalVoice::from_spec(&MechanicalSpec::default(), FS);
         rig.tune(&snapshot, cycle_hz, 8);
         [
-            rig.intake_valve.as_ref().unwrap().gain.target(),
-            rig.exhaust_valve.as_ref().unwrap().gain.target(),
             rig.piston_slap.as_ref().unwrap().gain.target(),
             rig.injector.as_ref().unwrap().gain.target(),
             rig.timing_chain.as_ref().unwrap().gain.target(),
@@ -2635,8 +2658,6 @@ fn a_cold_engine_hits_its_own_clearances_harder() {
     let cold = targets(1.0);
 
     let expected = [
-        ("intake_valve", 1.0 + COLD_TAPPET_RISE),
-        ("exhaust_valve", 1.0 + COLD_TAPPET_RISE),
         ("piston_slap", 1.0 + COLD_PISTON_SLAP_RISE),
         ("injector", 1.0 + COLD_INJECTOR_RISE),
         ("timing_chain", 1.0),
@@ -2947,238 +2968,38 @@ fn valve_clicks_keep_time_with_the_camshaft() {
 }
 
 #[test]
-fn valve_float_is_bit_zero_below_threshold() {
-    let sample_rate = FS;
-    let float_rpm = 7_000.0;
-    let spec_with_float = MechanicalSpec {
-        float_rpm: Some(float_rpm),
-        ..MechanicalSpec::default()
+fn valves_seat_harder_only_past_float() {
+    // Below float the seating force is bit for bit that of an engine with no
+    // float speed; past it every impact is harder, and back under it the
+    // extra is gone.
+    let seating = |float_rpm: Option<f32>, rpm: f32| {
+        let mut config = SynthConfig::cross_plane_v8(FS);
+        config.mechanical.float_rpm = float_rpm;
+        let mut synth = EngineSynth::new(config);
+        let mut snapshot = loaded_snapshot();
+        snapshot.rpm = rpm;
+        synth.set_snapshot(&snapshot);
+        synth.update_control();
+        let impacts = synth.impacts.as_mut().expect("the V8 has valves");
+        (0..48_000)
+            .map(|_| impacts.step(f64::from(rpm / 120.0 / FS), rpm / 120.0))
+            .collect::<Vec<f32>>()
     };
-    let spec_without_float = MechanicalSpec {
-        float_rpm: None,
-        ..MechanicalSpec::default()
-    };
+    let energy = |x: &[f32]| x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
 
-    let mut voice_float = MechanicalVoice::from_spec(&spec_with_float, sample_rate);
-    let mut voice_none = MechanicalVoice::from_spec(&spec_without_float, sample_rate);
-
-    // Test at several speeds below float_rpm, including right at float_rpm.
-    for rpm in [800.0, 3_000.0, 6_000.0, 6_999.0, 7_000.0] {
-        let snap = EngineSnapshot {
-            rpm,
-            friction_mep: REFERENCE_FMEP,
-            peak_cylinder_pressure: REFERENCE_PEAK_PRESSURE,
-            spark_cut: false,
-            ..EngineSnapshot::default()
-        };
-        let cycle_hz = (rpm / 120.0) as f32;
-
-        voice_float.tune(&snap, cycle_hz, 4);
-        voice_none.tune(&snap, cycle_hz, 4);
-
-        let mut noise_float = Noise::new(12345);
-        let mut noise_none = Noise::new(12345);
-
-        for _ in 0..1_000 {
-            let s_float = voice_float.process(&mut noise_float);
-            let s_none = voice_none.process(&mut noise_none);
-            assert_eq!(
-                s_float.to_bits(),
-                s_none.to_bits(),
-                "float voice drifted at {rpm} rpm: {s_float} vs {s_none}"
-            );
-        }
-    }
-}
-
-#[test]
-fn valve_impact_level_rises_monotonically_above_threshold() {
-    let sample_rate = FS;
-    let float_rpm = 6_500.0;
-    let spec = MechanicalSpec {
-        float_rpm: Some(float_rpm),
-        ..MechanicalSpec::default()
-    };
-    let mut voice = MechanicalVoice::from_spec(&spec, sample_rate);
-
-    let mut prev_gain = 0.0f32;
-    let mut prev_freq = 0.0f32;
-
-    for overspeed in [0.0, 100.0, 250.0, 500.0, 1_000.0, 2_000.0] {
-        let rpm = float_rpm + overspeed;
-        let snap = EngineSnapshot {
-            rpm,
-            friction_mep: REFERENCE_FMEP,
-            peak_cylinder_pressure: REFERENCE_PEAK_PRESSURE,
-            spark_cut: false,
-            ..EngineSnapshot::default()
-        };
-        let cycle_hz = (rpm / 120.0) as f32;
-        voice.tune(&snap, cycle_hz, 4);
-
-        let intake = voice.intake_valve.as_ref().unwrap();
-        let cur_gain = intake.gain.target();
-        let cur_freq = intake.current_frequency;
-
-        if overspeed > 0.0 {
-            assert!(
-                cur_gain > prev_gain,
-                "target gain must rise monotonically above float_rpm: {cur_gain} <= {prev_gain}"
-            );
-            assert!(
-                cur_freq > prev_freq,
-                "resonant frequency must rise monotonically above float_rpm: {cur_freq} <= {prev_freq}"
-            );
-        }
-
-        prev_gain = cur_gain;
-        prev_freq = cur_freq;
-    }
-}
-
-#[test]
-fn catalogue_fingerprints_unchanged_below_float() {
-    // Every preset in the catalogue specifies redline < float_rpm (by default float_rpm is 1.06 * redline).
-    // Since calibration sweeps and steady operation used for catalogue measurements stay at or below redline,
-    // the valve float impact schedule is completely inactive and does not perturb the voice.
-    let sample_rate = FS;
+    // No preset floats below its redline.
     for preset in crate::bench::EnginePreset::catalogue() {
-        assert!(
-            preset.redline <= preset.float_rpm,
-            "preset {} redline {:.0} exceeds float_rpm {:.0}",
-            preset.name,
-            preset.redline,
-            preset.float_rpm
-        );
-
-        let spec_with_preset = MechanicalSpec {
-            float_rpm: Some(preset.float_rpm as f32),
-            ..MechanicalSpec::default()
-        };
-        let spec_without = MechanicalSpec {
-            float_rpm: None,
-            ..MechanicalSpec::default()
-        };
-
-        let mut v1 = MechanicalVoice::from_spec(&spec_with_preset, sample_rate);
-        let mut v2 = MechanicalVoice::from_spec(&spec_without, sample_rate);
-
-        let snap = EngineSnapshot {
-            rpm: preset.redline as f32,
-            friction_mep: REFERENCE_FMEP,
-            peak_cylinder_pressure: REFERENCE_PEAK_PRESSURE,
-            spark_cut: false,
-            ..EngineSnapshot::default()
-        };
-        let cycle_hz = (preset.redline / 120.0) as f32;
-        v1.tune(&snap, cycle_hz, preset.firing.len());
-        v2.tune(&snap, cycle_hz, preset.firing.len());
-
-        let mut noise1 = Noise::new(777);
-        let mut noise2 = Noise::new(777);
-        for _ in 0..500 {
-            assert_eq!(
-                v1.process(&mut noise1).to_bits(),
-                v2.process(&mut noise2).to_bits(),
-                "preset {} valve voice output differed at redline",
-                preset.name
-            );
-        }
+        assert!(preset.redline <= preset.float_rpm, "{}", preset.name);
     }
-}
 
-#[test]
-fn limiter_bounce_float_band_appears_and_disappears_with_each_cut() {
-    // When an engine hits a limiter that allows overspeed excursions beyond float_rpm,
-    // energy in the valve impact band (e.g. 3 kHz to 8 kHz) rises sharply during the excursion
-    // and drops when cut intervention brings engine speed back below float_rpm.
-    let sample_rate = FS;
-    let float_rpm = 7_000.0;
-    let spec = MechanicalSpec {
-        intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
-        exhaust_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
-        piston_slap: None,
-        injector: None,
-        timing_chain: None,
-        gear_whine: None,
-        accessory: None,
-        float_rpm: Some(float_rpm),
-    };
-    let mut voice = MechanicalVoice::from_spec(&spec, sample_rate);
-    let mut noise = Noise::new(999);
-
-    // A bandpass filter centered around 4.5 kHz isolates the valve float impact band.
-    let filter_coeffs = crate::audio::filters::BiquadCoeffs::bandpass(sample_rate, 4_500.0, 1.5);
-    let mut filter = crate::audio::filters::Biquad::new(filter_coeffs);
-
-    // Cycle through 3 limiter bounce cycles: below float -> overspeed excursion -> recovered below float
-    for cycle in 0..3 {
-        // Below float threshold (approaching limiter or cut recovery)
-        let snap_under = EngineSnapshot {
-            rpm: 6_900.0,
-            friction_mep: REFERENCE_FMEP,
-            peak_cylinder_pressure: REFERENCE_PEAK_PRESSURE,
-            spark_cut: false,
-            ..EngineSnapshot::default()
-        };
-        voice.tune(&snap_under, (6_900.0 / 120.0) as f32, 4);
-        // Let smoothers settle fully
-        for _ in 0..10_000 {
-            let s = voice.process(&mut noise);
-            filter.process(s);
-        }
-
-        let mut rms_under = 0.0f64;
-        for _ in 0..8_000 {
-            let s = filter.process(voice.process(&mut noise)) as f64;
-            rms_under += s * s;
-        }
-        rms_under = (rms_under / 8_000.0).sqrt();
-
-        // Overspeed excursion beyond float threshold (e.g. inertia bounce)
-        let snap_over = EngineSnapshot {
-            rpm: 7_600.0, // 600 rpm over float
-            friction_mep: REFERENCE_FMEP,
-            peak_cylinder_pressure: REFERENCE_PEAK_PRESSURE,
-            spark_cut: true,
-            ..EngineSnapshot::default()
-        };
-        voice.tune(&snap_over, (7_600.0 / 120.0) as f32, 4);
-        for _ in 0..10_000 {
-            let s = voice.process(&mut noise);
-            filter.process(s);
-        }
-
-        let mut rms_over = 0.0f64;
-        for _ in 0..8_000 {
-            let s = filter.process(voice.process(&mut noise)) as f64;
-            rms_over += s * s;
-        }
-        rms_over = (rms_over / 8_000.0).sqrt();
-
-        assert!(
-            rms_over > 1.5 * rms_under,
-            "cycle {cycle}: float band must rise sharply during overspeed excursion ({rms_over} vs {rms_under})"
-        );
-
-        // Cut intervenes, dropping engine back below float threshold
-        voice.tune(&snap_under, (6_900.0 / 120.0) as f32, 4);
-        for _ in 0..10_000 {
-            let s = voice.process(&mut noise);
-            filter.process(s);
-        }
-
-        let mut rms_recovered = 0.0f64;
-        for _ in 0..8_000 {
-            let s = filter.process(voice.process(&mut noise)) as f64;
-            rms_recovered += s * s;
-        }
-        rms_recovered = (rms_recovered / 8_000.0).sqrt();
-
-        assert!(
-            rms_recovered < rms_over * 0.75,
-            "cycle {cycle}: float band must disappear once speed drops below float ({rms_recovered} vs {rms_over})"
-        );
+    let float = 7_000.0;
+    assert_eq!(seating(Some(float), 6_900.0), seating(None, 6_900.0));
+    let mut previous = energy(&seating(None, 7_600.0));
+    for rpm_over in [100.0, 300.0, 600.0] {
+        // The same speed with float set lower: only the overspeed differs.
+        let now = energy(&seating(Some(7_600.0 - rpm_over), 7_600.0));
+        assert!(now > previous, "{now} against {previous} at {rpm_over}");
+        previous = now;
     }
 }
 

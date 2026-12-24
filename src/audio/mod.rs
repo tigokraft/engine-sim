@@ -65,6 +65,7 @@ pub mod filters;
 pub mod gas_live;
 pub mod gas_path;
 pub mod ground;
+pub mod impacts;
 pub mod intake_voice;
 pub mod listening;
 pub mod propagation;
@@ -87,6 +88,7 @@ pub use stream::{
 };
 pub use structure::StructuralSpec;
 
+use crate::audio::impacts::ValveSize;
 use crate::physics::compressor::MapRegion;
 use crate::physics::cylinder::{wrap_cycle, CYCLE_ANGLE};
 use crate::physics::engine_block::EngineBlock;
@@ -494,8 +496,21 @@ impl SnapshotSource {
             * n_cylinders;
         let mean_indicated_torque = cycle_work / crate::physics::cylinder::CYCLE_ANGLE;
 
+        let mut burn_shift = [0.0f32; MAX_CYLINDERS];
+        let mut burn_scale = [1.0f32; MAX_CYLINDERS];
+        for i in 0..block.firing.len().min(MAX_CYLINDERS) {
+            // A disabled cylinder has no burn to move.
+            if !block.is_cylinder_live(i) {
+                continue;
+            }
+            burn_shift[i] = (block.scatter.burn_shift(i) / CYCLE_ANGLE) as f32;
+            burn_scale[i] = block.scatter.burn_scale(i) as f32;
+        }
+
         EngineSnapshot {
             rpm: rpm as f32,
+            burn_shift,
+            burn_scale,
             blowdown_delta,
             exhaust_temperature: manifold_temperature as f32,
             exhaust_wall_temperature: block.thermal.exhaust.header_wall() as f32,
@@ -524,6 +539,9 @@ impl SnapshotSource {
             peak_cylinder_pressure,
             indicated_torque: mean_indicated_torque as f32,
             inertia: self.inertia as f32,
+            valve_closing_phase: [valves.intake, valves.exhaust].map(|v| {
+                ((v.close_angle() - self.evo_angle).rem_euclid(CYCLE_ANGLE) / CYCLE_ANGLE) as f32
+            }),
             cylinder_pressure,
             exhaust_port_flow,
             intake_port_flow,
@@ -579,6 +597,12 @@ impl SynthConfig {
                 cylinders_per_bank,
             ),
             reciprocating: block.model.geometry,
+            valve_sizes: [block.model.valves.intake, block.model.valves.exhaust].map(|v| {
+                ValveSize {
+                    diameter: v.diameter,
+                    count: v.count,
+                }
+            }),
             exhaust_valve_count: block.model.valves.exhaust.count,
             ..uniform
         }

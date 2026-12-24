@@ -93,11 +93,13 @@ use crate::audio::filters::{
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_path::{GasPath, IntakePath, BLOCK_PASCALS, PASCALS_PER_UNIT};
+use crate::audio::impacts::{Casting, CastingRadiator, ValveImpacts, ValveSize};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
 use crate::audio::structure::{combustion_drive, shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
+use crate::physics::burn;
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
 use crate::physics::engine_block::bank_angle;
 use crate::physics::engine_block::EngineBlock;
@@ -154,6 +156,11 @@ pub const REFERENCE_INTAKE_FLOW: f32 = 0.20;
 /// Induction rarefactions (-c * mdot / A) range from 10 to 40 kPa; 50 kPa
 /// normalises radiated mouth pressure to unity.
 pub const REFERENCE_INTAKE_PRESSURE: f32 = 5.0e4;
+
+/// [`SynthConfig::structure_level`] as shipped. The seating impacts are in
+/// pascals already and follow that control only as far as it is moved from
+/// here.
+const STRUCTURE_LEVEL: f64 = 0.05;
 
 /// Friction mean effective pressure that maps to a full mechanical noise floor [Pa].
 ///
@@ -360,6 +367,14 @@ pub struct EngineSnapshot {
     /// BDC, where the box is at its largest, and it shrinks from there as the
     /// piston comes up the bore under the open valve.
     pub cylinder_volume: [f32; CYCLE_TABLE],
+    /// How much later than the solved cycle each cylinder's present cycle
+    /// burns [cycle].
+    pub burn_shift: [f32; MAX_CYLINDERS],
+    /// Its burn duration over the solved one [-].
+    pub burn_scale: [f32; MAX_CYLINDERS],
+    /// Intake then exhaust valve closing, in cycles after exhaust valve
+    /// opening [-].
+    pub valve_closing_phase: [f32; 2],
     /// Mean exhaust manifold pressure across the banks [Pa].
     ///
     /// What [`Self::cylinder_pressure`] is measured against: the pipe is driven
@@ -407,6 +422,9 @@ impl Default for EngineSnapshot {
             peak_cylinder_pressure: 0.0,
             indicated_torque: 0.0,
             inertia: 0.25,
+            burn_shift: [0.0; MAX_CYLINDERS],
+            burn_scale: [1.0; MAX_CYLINDERS],
+            valve_closing_phase: [440.0 / 720.0, 240.0 / 720.0],
             cylinder_pressure: [0.0; CYCLE_TABLE],
             exhaust_port_flow: [0.0; CYCLE_TABLE],
             intake_port_flow: [0.0; CYCLE_TABLE],
@@ -493,6 +511,27 @@ impl EngineSnapshot {
         guard!(peak_cylinder_pressure, 0.0, 50.0e6);
         guard!(indicated_torque, -500.0, 50_000.0);
         guard!(inertia, 0.010, 100.0);
+        for s in &mut self.burn_shift {
+            *s = if s.is_finite() {
+                s.clamp(-0.1, 0.1)
+            } else {
+                0.0
+            };
+        }
+        for s in &mut self.burn_scale {
+            *s = if s.is_finite() {
+                s.clamp(0.5, 2.0)
+            } else {
+                1.0
+            };
+        }
+        for p in &mut self.valve_closing_phase {
+            *p = if p.is_finite() {
+                p.rem_euclid(1.0)
+            } else {
+                0.0
+            };
+        }
         guard!(exhaust_manifold_pressure, 1_000.0, 2.0e6);
         for p in self.cylinder_pressure.iter_mut() {
             if !p.is_finite() {
@@ -754,9 +793,11 @@ impl ImpulsiveSpec {
 /// Configuration for the mechanical noise rig: which sources exist, their orders and levels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MechanicalSpec {
-    /// Intake valve seating event: lighter valve, brighter ring.
+    /// Whether the intake valves seat. Their impacts are computed by
+    /// [`crate::audio::impacts`] from the valve train: only presence is read,
+    /// never the level or the rate.
     pub intake_valve: Option<ImpulsiveSpec>,
-    /// Exhaust valve seating event: heavier valve, hotter, duller ring.
+    /// Whether the exhaust valves seat, read as [`Self::intake_valve`] is.
     pub exhaust_valve: Option<ImpulsiveSpec>,
     /// Piston slap: transverse skirt impact against the bore at TDC compression.
     pub piston_slap: Option<ImpulsiveSpec>,
@@ -800,10 +841,8 @@ impl MechanicalSpec {
     /// thousand bar, several times per cycle, and the pump that feeds it is
     /// hung off the same drive. That is why a diesel idling at the kerb is
     /// audibly a box of hammers while a petrol engine idling next to it is
-    /// audibly a flame. The rest follows the same logic: the valve gear is
-    /// heavier because the compression it seals against is higher, so it lands
-    /// harder, and the piston is bigger and running a longer skirt in a colder
-    /// bore, so it slaps harder. The cam and the injection pump are driven by a
+    /// audibly a flame. The rest follows the same logic: the piston is bigger
+    /// and running a longer skirt in a colder bore, so it slaps harder. The cam and the injection pump are driven by a
     /// gear train rather than a chain, because a chain would stretch under the
     /// torque reversals the pump puts through it — and a gear train sings.
     pub fn diesel() -> Self {
@@ -968,6 +1007,9 @@ pub struct SynthConfig {
     pub structure_level: f64,
     /// Mechanical rig configuration: which impulsive sources exist, their orders and levels.
     pub mechanical: MechanicalSpec,
+    /// Intake then exhaust valves of a cylinder, whose seatings ring the
+    /// casting. When they close is the cam's, and arrives in the snapshot.
+    pub valve_sizes: [ValveSize; 2],
     /// Gain applied to the summed bus before the soft clipper [-].
     ///
     /// Lower than it was, because the bus it is scaling now has a far wider
@@ -1065,8 +1107,18 @@ impl SynthConfig {
             // loss term — each of which made the exhaust louder without this
             // constant moving. By 3000 rpm under load a block driven at 0.07
             // matched the exhaust in isolation, which no running V8 does.
-            structure_level: 0.05,
+            structure_level: STRUCTURE_LEVEL,
             mechanical: MechanicalSpec::default(),
+            valve_sizes: [
+                ValveSize {
+                    diameter: 0.037,
+                    count: 1,
+                },
+                ValveSize {
+                    diameter: 0.031,
+                    count: 1,
+                },
+            ],
             master_gain: 0.20,
             aperture_positions: if banks > 1 {
                 AperturePositions::front_engine_dual()
@@ -1419,6 +1471,17 @@ impl Default for CycleTables {
     }
 }
 
+/// Central difference of a cycle table, per cycle.
+fn slope_of(table: &[f32; CYCLE_TABLE]) -> [f32; CYCLE_TABLE] {
+    let mut slope = [0.0f32; CYCLE_TABLE];
+    for (k, out) in slope.iter_mut().enumerate() {
+        let next = table[(k + 1) % CYCLE_TABLE];
+        let previous = table[(k + CYCLE_TABLE - 1) % CYCLE_TABLE];
+        *out = 0.5 * (next - previous) * CYCLE_TABLE as f32;
+    }
+    slope
+}
+
 impl CycleTables {
     /// Derives the playable curves from one physics frame.
     ///
@@ -1451,12 +1514,7 @@ impl CycleTables {
         // Central difference on the master pressure trace. The table wraps, so
         // the derivative does too — the compression stroke's rise is continuous
         // with the previous cycle's expansion, and there is no seam at EVO.
-        let mut pressure_slope = [0.0f32; CYCLE_TABLE];
-        for (k, slope) in pressure_slope.iter_mut().enumerate() {
-            let next = snapshot.cylinder_pressure[(k + 1) % CYCLE_TABLE];
-            let previous = snapshot.cylinder_pressure[(k + CYCLE_TABLE - 1) % CYCLE_TABLE];
-            *slope = 0.5 * (next - previous) * CYCLE_TABLE as f32;
-        }
+        let pressure_slope = slope_of(&snapshot.cylinder_pressure);
 
         Self {
             exhaust,
@@ -1803,13 +1861,6 @@ const MECHANICAL_RUMBLE_HZ: f32 = 380.0;
 /// with overspeed `(rpm - float_rpm)`.
 const FLOAT_GAIN_PER_RPM: f32 = 0.005;
 
-/// Scaling of valve impact resonant frequency (brightness) with float overspeed [1 / (rev/min)].
-///
-/// Higher impact velocity sharpens the contact pulse, shifting the spectral
-/// centroid of the metallic seating ring upward into a brighter, harsher
-/// clatter.
-const FLOAT_FREQ_PER_RPM: f32 = 0.0006;
-
 /// Extra piston slap on a stone-cold engine, as a fraction of the warm level [-].
 ///
 /// A piston is aluminium in an iron bore and expands at twice the rate, so the
@@ -1894,10 +1945,6 @@ pub struct ImpulsiveSource {
     pub body: ModalBank,
     pub level_law: LevelLaw,
     pub base_level: f32,
-    pub base_frequency: f32,
-    pub base_q: f32,
-    pub current_frequency: f32,
-    pub float_rpm: Option<f32>,
     /// Extra level at [`EngineSnapshot::cold_fraction`] of 1, as a fraction [-].
     ///
     /// Zero on every source whose loudness has nothing to do with running
@@ -1929,10 +1976,6 @@ impl ImpulsiveSource {
             body,
             level_law,
             base_level,
-            base_frequency: 0.0,
-            base_q: 0.0,
-            current_frequency: 0.0,
-            float_rpm: None,
             cold_rise: 0.0,
             gain: Smoothed::new(0.0, sample_rate, 0.040),
             event_hz: Smoothed::new(0.0, sample_rate, 0.030),
@@ -1969,30 +2012,7 @@ impl ImpulsiveSource {
         let law_gain = self.level_law.compute(snapshot, cycle_hz)
             * (1.0 + self.cold_rise * snapshot.cold_fraction);
 
-        let overspeed = match self.float_rpm {
-            Some(threshold) if snapshot.rpm > threshold => snapshot.rpm - threshold,
-            _ => 0.0,
-        };
-
-        if overspeed > 0.0 {
-            let amp_scale = 1.0 + FLOAT_GAIN_PER_RPM * overspeed;
-            self.gain.set_target(self.base_level * law_gain * amp_scale);
-
-            if self.base_frequency > 0.0 {
-                let float_freq = (self.base_frequency * (1.0 + FLOAT_FREQ_PER_RPM * overspeed))
-                    .min(self.sample_rate * 0.45);
-                self.body
-                    .retune(self.sample_rate, 0, float_freq, self.base_q);
-                self.current_frequency = float_freq;
-            }
-        } else {
-            self.gain.set_target(self.base_level * law_gain);
-            if self.current_frequency != self.base_frequency && self.base_frequency > 0.0 {
-                self.body
-                    .retune(self.sample_rate, 0, self.base_frequency, self.base_q);
-                self.current_frequency = self.base_frequency;
-            }
-        }
+        self.gain.set_target(self.base_level * law_gain);
     }
 
     /// Renders one audio sample of this impulsive source.
@@ -2042,23 +2062,16 @@ impl ImpulsiveSource {
 ///
 /// # The two components
 ///
-/// - **Lifter clicks.** Impulsive, bright, and locked to the cam — the "sewing
-///   machine" tick. Their rate is [`VALVE_EVENTS_PER_CYLINDER`] times the
-///   cylinder count times the cycle rate, so unlike everything else in this
-///   module they are *not* driven by the firing order: they keep going on a cut
-///   cylinder, because a cam does not care whether the plug fired.
+/// - **Clicks.** Impulsive sources at their own orders: piston slap, injector,
+///   chain, gears and accessory. Valve seating is not here; it is computed
+///   from the valve train by [`crate::audio::impacts`].
 /// - **Rumble.** Broadband, twice-lowpassed, and scaled by FMEP. This is
 ///   bearing shear, windage and ring drag — a continuum rather than events.
 ///
-/// Both scale with [`EngineSnapshot::friction_mep`], but with different
-/// exponents, because they are different mechanisms. Valve spring force is set
-/// by the cam profile and is nearly independent of load, so the clicks stay
-/// close to constant; hydrodynamic and pumping losses grow steeply with speed,
-/// so the rumble follows FMEP directly.
+/// Both scale with [`EngineSnapshot::friction_mep`]: hydrodynamic and pumping
+/// losses grow steeply with speed, so the rumble follows FMEP directly.
 #[derive(Debug, Clone)]
 pub struct MechanicalVoice {
-    pub intake_valve: Option<ImpulsiveSource>,
-    pub exhaust_valve: Option<ImpulsiveSource>,
     pub piston_slap: Option<ImpulsiveSource>,
     pub injector: Option<ImpulsiveSource>,
     pub timing_chain: Option<ImpulsiveSource>,
@@ -2078,44 +2091,6 @@ pub type MechanicalRig = MechanicalVoice;
 impl MechanicalVoice {
     /// Builds a mechanical noise rig from a specification.
     pub fn from_spec(spec: &MechanicalSpec, sample_rate: f32) -> Self {
-        let intake_valve = spec.intake_valve.map(|s| {
-            let mut src = ImpulsiveSource::new(
-                sample_rate,
-                s.rate,
-                0.40,
-                0.0005,
-                ModalBank::single(sample_rate, 3_800.0, 1.4),
-                LevelLaw::CamLash { base_ratio: 0.45 },
-                s.level,
-            );
-            src.cold_rise = COLD_TAPPET_RISE;
-            src.phase = 0.0;
-            src.base_frequency = 3_800.0;
-            src.base_q = 1.4;
-            src.current_frequency = 3_800.0;
-            src.float_rpm = spec.float_rpm;
-            src
-        });
-
-        let exhaust_valve = spec.exhaust_valve.map(|s| {
-            let mut src = ImpulsiveSource::new(
-                sample_rate,
-                s.rate,
-                0.40,
-                0.0008,
-                ModalBank::single(sample_rate, 2_600.0, 1.1),
-                LevelLaw::CamLash { base_ratio: 0.45 },
-                s.level,
-            );
-            src.cold_rise = COLD_TAPPET_RISE;
-            src.phase = 0.5;
-            src.base_frequency = 2_600.0;
-            src.base_q = 1.1;
-            src.current_frequency = 2_600.0;
-            src.float_rpm = spec.float_rpm;
-            src
-        });
-
         let piston_slap = spec.piston_slap.map(|s| {
             let mut src = ImpulsiveSource::new(
                 sample_rate,
@@ -2195,8 +2170,6 @@ impl MechanicalVoice {
         });
 
         Self {
-            intake_valve,
-            exhaust_valve,
             piston_slap,
             injector,
             timing_chain,
@@ -2221,12 +2194,6 @@ impl MechanicalVoice {
     fn tune(&mut self, snapshot: &EngineSnapshot, cycle_hz: f32, cylinders: usize) {
         let drag = (snapshot.friction_mep / REFERENCE_FMEP).clamp(0.0, 1.5);
 
-        if let Some(s) = &mut self.intake_valve {
-            s.tune(snapshot, cycle_hz, cylinders);
-        }
-        if let Some(s) = &mut self.exhaust_valve {
-            s.tune(snapshot, cycle_hz, cylinders);
-        }
         if let Some(s) = &mut self.piston_slap {
             s.tune(snapshot, cycle_hz, cylinders);
         }
@@ -2270,12 +2237,6 @@ impl MechanicalVoice {
         }
 
         let mut clicks = 0.0f32;
-        if let Some(s) = &mut self.intake_valve {
-            clicks += s.process(noise);
-        }
-        if let Some(s) = &mut self.exhaust_valve {
-            clicks += s.process(noise);
-        }
         if let Some(s) = &mut self.piston_slap {
             clicks += s.process(noise);
         }
@@ -2302,12 +2263,6 @@ impl MechanicalVoice {
     }
 
     fn reset(&mut self) {
-        if let Some(s) = &mut self.intake_valve {
-            s.reset();
-        }
-        if let Some(s) = &mut self.exhaust_valve {
-            s.reset();
-        }
         if let Some(s) = &mut self.piston_slap {
             s.reset();
         }
@@ -3426,6 +3381,9 @@ pub struct EngineSynth {
     wastegate: WastegateVoice,
     backfire: BackfireVoice,
     mechanical: MechanicalVoice,
+    /// Valve seatings and the casting they ring; `None` without valves.
+    impacts: Option<ValveImpacts>,
+    casting: CastingRadiator,
     starter: StarterVoice,
     knock: KnockVoice,
     propagation: PropagationModel,
@@ -3511,6 +3469,9 @@ pub struct EngineSynth {
     /// Fixed geometry, so the area ratio and both references are collapsed into
     /// one multiply at construction rather than run per sample.
     combustion_scale: f32,
+    /// What each cylinder's burn phasing this cycle adds to the pressure
+    /// slope over the cycle [Pa/cycle].
+    burn_slope: Vec<[f32; CYCLE_TABLE]>,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
 }
@@ -3737,6 +3698,19 @@ impl EngineSynth {
             wastegate: WastegateVoice::new(fs),
             backfire: BackfireVoice::new(fs),
             mechanical: MechanicalVoice::from_spec(&config.mechanical, fs),
+            impacts: {
+                let phases: Vec<f32> = config.cylinders.iter().map(|t| t.evo_phase).collect();
+                let [intake, exhaust] = config.valve_sizes;
+                let sizes = [
+                    config.mechanical.intake_valve.map(|_| intake),
+                    config.mechanical.exhaust_valve.map(|_| exhaust),
+                ];
+                sizes
+                    .iter()
+                    .any(Option::is_some)
+                    .then(|| ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases))
+            },
+            casting: CastingRadiator::new(fs, &Casting::of(&config.structure, config.bank_count)),
             starter: StarterVoice::new(fs),
             knock: KnockVoice::new(fs),
             propagation,
@@ -3775,6 +3749,7 @@ impl EngineSynth {
             structure: StructuralPath::new(fs, &config.structure.modes()),
             knock_scale: 0.0,
             combustion_scale: combustion_drive(1.0, config.structure.bore as f32),
+            burn_slope: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             fade_in: Smoothed::new(0.0, fs, 0.015),
             config,
         };
@@ -3917,6 +3892,11 @@ impl EngineSynth {
         self.blow_off.reset();
         self.wastegate.reset();
         self.mechanical.reset();
+        if let Some(impacts) = &mut self.impacts {
+            impacts.reset();
+        }
+        self.casting.reset();
+        self.burn_slope.fill([0.0; CYCLE_TABLE]);
         self.starter.reset();
         self.knock.reset();
         self.propagation.reset();
@@ -4018,6 +3998,18 @@ impl EngineSynth {
         }
         self.mechanical
             .tune(&self.snapshot, cycle_hz, self.config.cylinders.len());
+        if let Some(impacts) = &mut self.impacts {
+            impacts.set_closing(self.snapshot.valve_closing_phase);
+            // Cold clearances are wide, and a floating valve misses its ramp:
+            // both land it faster.
+            let cold = 1.0 + COLD_TAPPET_RISE * self.snapshot.cold_fraction;
+            let overspeed = self
+                .config
+                .mechanical
+                .float_rpm
+                .map_or(0.0, |float| (self.snapshot.rpm - float).max(0.0));
+            impacts.set_speed_factor(cold * (1.0 + FLOAT_GAIN_PER_RPM * overspeed));
+        }
         // Straight off the physics, with no state of its own: a zero here is a
         // pinion out of mesh, and the voice goes quiet because there is nothing
         // left turning it.
@@ -4212,6 +4204,7 @@ impl EngineSynth {
             let quiet = (tap.evo_phase + 0.5).rem_euclid(1.0);
             if (quiet - previous).rem_euclid(1.0) < increment && alive {
                 self.reroll_variation(index, depth);
+                self.rephase_burn(index);
             }
         }
 
@@ -4219,6 +4212,24 @@ impl EngineSynth {
             .phase_fixed
             .wrapping_add((increment * PHASE_ONE) as u32);
         true
+    }
+
+    /// Takes cylinder `index`'s next burn from the snapshot and works out
+    /// what it changes in the pressure slope. Called half a cycle from the
+    /// burn, where the change is zero.
+    fn rephase_burn(&mut self, index: usize) {
+        let mut change = [0.0f32; CYCLE_TABLE];
+        burn::rephase(
+            &self.snapshot.cylinder_pressure,
+            &self.snapshot.cylinder_volume,
+            self.snapshot.valve_closing_phase[0],
+            self.snapshot.burn_shift[index],
+            self.snapshot.burn_scale[index],
+            &mut change,
+        );
+        if let Some(slope) = self.burn_slope.get_mut(index) {
+            *slope = slope_of(&change);
+        }
     }
 
     /// Acoustic pressure this cycle's exhaust port launches at its peak flow [Pa].
@@ -4340,11 +4351,12 @@ impl EngineSynth {
             let cylinder = phase - tap.evo_phase;
             let combustion = cylinder - variation.phase_offset;
             self.excitations[index] = amplitude * self.cycle.exhaust_at(combustion, blend);
-            // The same retard applies to the structural path, and for the same
-            // reason: a cycle whose flame took longer to develop reaches the
-            // block late as well as reaching the port late.
+            // The block is driven at the bare cylinder phase, since a late
+            // flame does not move the compression stroke, plus what this
+            // cycle's own burn changes.
             if alive {
-                rise += self.cycle.pressure_slope_at(combustion, blend);
+                rise += self.cycle.pressure_slope_at(cylinder, blend)
+                    + CycleTables::read(&self.burn_slope[index], cylinder);
             }
             // Reciprocating inertia force, at the bare cylinder phase rather
             // than `combustion`'s: the piston does not wait for the flame to
@@ -4461,7 +4473,9 @@ impl EngineSynth {
     #[inline(always)]
     fn tick(&mut self) -> (f32, f32) {
         let cycle_hz = self.cycle_hz.next_value();
+        let before = self.phase_fixed;
         let turning = self.advance_crank(cycle_hz);
+        let turned = f64::from(self.phase_fixed.wrapping_sub(before)) / f64::from(PHASE_ONE);
         // dP/dtheta in cycles, times cycles per second, is dP/dt — so the same
         // pressure curve drives the block harder at speed, which is why
         // combustion noise climbs with rpm on every engine ever measured.
@@ -4518,7 +4532,7 @@ impl EngineSynth {
         };
         // Combustion, reciprocating inertia, the mechanical rig and knock all
         // arrive at the block as one force, because the block cannot tell them
-        // apart: a lifter landing on a valve, a flame front arriving at the
+        // apart: a skirt landing on a bore, a flame front arriving at the
         // piston crown and a piston reversing at the top of its stroke are all
         // metal being hit or hauled to a stop, and all of them reach the
         // listener only by shaking the casing. Summing them before the bank
@@ -4529,7 +4543,15 @@ impl EngineSynth {
             + self.mechanical.process(&mut self.noise) * self.config.mechanical_level as f32
             + self.starter.process(&mut self.noise) * self.config.starter_level as f32
             + self.knock.process(&mut self.noise) * self.knock_scale;
-        let block_rad = turbo
+        // Valve seatings come out of the casting in pascals.
+        let force = self
+            .impacts
+            .as_mut()
+            .map_or(0.0, |impacts| impacts.step(turned, cycle_hz));
+        let casing = (self.config.structure_level / STRUCTURE_LEVEL) as f32;
+        let seating = self.casting.process(force) * casing / PASCALS_PER_UNIT;
+        let block_rad = seating
+            + turbo
             + roots
             + centrifugal
             + blow_off
