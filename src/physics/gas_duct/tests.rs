@@ -699,6 +699,12 @@ fn the_ghost_beyond_a_face_cannot_carry_burnt_fraction_out_of_range() {
 /// reflection has the load's size and its end correction.
 #[test]
 fn a_radiating_end_reflects_as_its_load() {
+    assert_reflects_as_its_load(0.0);
+}
+
+/// The test above at 10 mm, for an end that also loses `loss` dynamic heads of
+/// what comes in.
+fn assert_reflects_as_its_load(loss: f64) {
     let radius = 0.053;
     let (length, dx) = (4.0, 0.01);
     let n = (length / dx) as usize;
@@ -725,6 +731,7 @@ fn a_radiating_end_reflects_as_its_load() {
             if radiates {
                 duct.set_boundary(End::Right, open(P0, 300.0));
                 duct.set_radiation(End::Right, flanged);
+                duct.set_inflow_loss(End::Right, loss);
             }
             // The echo alone passes 2.5 m: from 3 m of travel to 8 m.
             (0..(8.0 / c / dt) as usize)
@@ -791,7 +798,7 @@ fn a_steady_stream_leaves_a_radiating_end_at_the_outside_pressure() {
 
 /// Draws through a pipe from the air at 101325 Pa into a lower pressure and
 /// returns, at its mouth, the total pressure lost [Pa] and the dynamic head.
-fn entry_loss(k: f64) -> (f64, f64) {
+fn entry_loss(k: f64, radiates: bool) -> (f64, f64) {
     let gas = Ideal {
         gamma: 1.4,
         gas_constant: 287.0,
@@ -800,6 +807,9 @@ fn entry_loss(k: f64) -> (f64, f64) {
     duct.set_boundary(End::Left, open(101_325.0, 300.0));
     duct.set_boundary(End::Right, open(97_000.0, 300.0));
     duct.set_inflow_loss(End::Left, k);
+    if radiates {
+        duct.set_radiation(End::Left, false);
+    }
     // Long enough for the start-up wave to leave through the two ends.
     for _ in 0..100 {
         duct.step(2.0e-3).unwrap();
@@ -813,9 +823,21 @@ fn entry_loss(k: f64) -> (f64, f64) {
 #[test]
 fn air_coming_in_an_open_end_loses_its_share_of_the_dynamic_head() {
     for k in [0.0, 0.05, 0.5] {
-        let (lost, head) = entry_loss(k);
+        let (lost, head) = entry_loss(k, false);
         println!("k {k}: lost {lost:.1} Pa of a {head:.1} Pa head");
         assert!(head > 1000.0, "{head}");
         assert!((lost / head - k).abs() < 0.03, "{lost} Pa at k {k}");
     }
+}
+
+/// A radiating mouth loses the same head to a steady inflow, and the loss is
+/// too small on a small pulse to move what the load reflects.
+#[test]
+fn a_radiating_end_also_loses_its_entry_head() {
+    for k in [0.05, 0.5] {
+        let (lost, head) = entry_loss(k, true);
+        assert!(head > 1000.0, "{head}");
+        assert!((lost / head - k).abs() < 0.03, "{lost} Pa at k {k}");
+    }
+    assert_reflects_as_its_load(0.5);
 }
