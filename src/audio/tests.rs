@@ -544,7 +544,10 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
     );
 
     // Render audio through EngineSynth and measure peak level
-    let mut fuel_synth = EngineSynth::new(SynthConfig::from_block(&block, 48_000.0));
+    // A claim about the source: listen without the car body around it.
+    let mut fuel_config = SynthConfig::from_block(&block, 48_000.0);
+    fuel_config.car_around_engine = false;
+    let mut fuel_synth = EngineSynth::new(fuel_config);
     let mut buffer = vec![0.0f32; 200 * 2];
     let mut fuel_peak = 0.0f32;
     for frame in 0..(2 * 240) {
@@ -564,7 +567,8 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
         spark_cut_snap.unburnt_fuel_mass > 0.0,
         "spark-cut limiter must deliver unburnt fuel into the exhaust"
     );
-    let config = SynthConfig::from_block(&block, 48_000.0);
+    let mut config = SynthConfig::from_block(&block, 48_000.0);
+    config.car_around_engine = false;
     assert!(
         spark_cut_snap.unburnt_fuel_mass as f64 > config.backfire_fuel_threshold,
         "spark-cut unburnt fuel ({:.1} mg) must exceed backfire threshold ({:.1} mg)",
