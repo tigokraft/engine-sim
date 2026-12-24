@@ -788,3 +788,91 @@ fn a_steady_stream_leaves_a_radiating_end_at_the_outside_pressure() {
         "exit pressure",
     );
 }
+
+/// A pulse in 700 K gas sent out of a radiating end into 300 K air: what the
+/// pipe loses, one less the square of what comes back against a wall in the
+/// same place, is what the mouth radiates from the flow through it into that
+/// air. To .04 of the incident energy, the limit of the straight pipe's energy
+/// benchmark: its two 0.02 on `|R|`.
+#[test]
+fn a_hot_mouth_radiates_the_energy_the_pipe_loses() {
+    use crate::audio::gas_path::incident;
+    use crate::audio::radiation::Mouth;
+
+    let radius = 0.053;
+    let area = std::f64::consts::PI * radius * radius;
+    let (length, dx) = (4.0, 0.01);
+    let n = (length / dx) as usize;
+    let rest = still(AIR, P0, 700.0);
+    let c = AIR.sound_speed(P0, rest.density);
+    let dt = 0.5 * dx / c;
+    let outside = still(AIR, P0, 300.0);
+    let outside = outside.density * AIR.sound_speed(P0, outside.density);
+
+    let mut duct = GasDuct::new(length, &areas(n, |_| area), AIR);
+    for i in 0..n {
+        duct.set_cell(i, rest);
+    }
+    let mut wall = duct.clone();
+    duct.set_boundary(End::Right, open(P0, 300.0));
+    duct.set_radiation(End::Right, false);
+    // At rest until the load has taken the duct's gas.
+    advance(&mut duct, 0.2);
+    let lip = duct.lip_gas(End::Right);
+    assert!((lip.excess - 400.0).abs() < 1.0, "{}", lip.excess);
+
+    let mut mouth = Mouth::new((1.0 / dt) as f32, radius as f32, false, c as f32);
+    mouth.heat(lip.excess);
+    // The echo past 2.5 m, the pressure arriving at the wall and the radiated.
+    let (mut back, mut back_wall) = (Vec::new(), Vec::new());
+    let (mut arriving, mut radiated) = (Vec::new(), Vec::new());
+    for duct in [&mut duct, &mut wall] {
+        for i in 0..n {
+            let x = (i as f64 + 0.5) * dx;
+            let p = 100.0 * (-((x - 1.0) / 0.04).powi(2)).exp();
+            duct.set_cell(
+                i,
+                Primitive {
+                    density: rest.density + p / (c * c),
+                    velocity: p / (rest.density * c),
+                    pressure: P0 + p,
+                    burned_fraction: 0.0,
+                },
+            );
+        }
+    }
+    for k in 0..(8.0 / c / dt) as usize {
+        duct.step(dt).unwrap();
+        wall.step(dt).unwrap();
+        let echo = |duct: &GasDuct| {
+            if k as f64 * dt * c >= 3.0 {
+                duct.cell(250).pressure - P0
+            } else {
+                0.0
+            }
+        };
+        back.push(echo(&duct));
+        back_wall.push(echo(&wall));
+        arriving.push(0.5 * (wall.cell(n - 1).pressure - P0));
+        let volume = duct.end_state(End::Right).velocity * area;
+        let wave = incident(volume as f32, outside as f32, &lip, area as f32);
+        radiated.push(f64::from(mouth.radiate_flow(wave)));
+    }
+    for ka in [0.25, 0.5, 1.0] {
+        let omega = ka * c / radius;
+        let energy = |x: &[f64]| {
+            let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |sum, (k, p)| {
+                let (s, co) = (omega * k as f64 * dt).sin_cos();
+                (sum.0 + p * co, sum.1 - p * s)
+            });
+            re * re + im * im
+        };
+        let lost = 1.0 - energy(&back) / energy(&back_wall);
+        // Over a sphere of 1 m of the air outside, against the plane wave in
+        // the pipe.
+        let sphere = 4.0 * std::f64::consts::PI / outside;
+        let share = sphere * energy(&radiated) / (area / (rest.density * c) * energy(&arriving));
+        println!("ka {ka}: lost {lost:.4}, radiated {share:.4}");
+        assert!((lost - share).abs() <= 0.04, "ka {ka}: {lost} {share}");
+    }
+}

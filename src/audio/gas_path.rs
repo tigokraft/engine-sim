@@ -84,7 +84,7 @@ pub(crate) fn radiate(mouth: &mut Mouth, _sample_rate: f32, incident: f32) -> f3
 /// that matters, not mass: where hot gas follows cold out of the pipe the mass
 /// flow steps while the volume flow runs on unbroken, so radiating the mass
 /// would put a click at every such boundary.
-fn incident(volume: f32, outside: f32, lip: &MouthGas, area: f32) -> f32 {
+pub(crate) fn incident(volume: f32, outside: f32, lip: &MouthGas, area: f32) -> f32 {
     let inside = (lip.density * lip.sound_speed) as f32;
     (outside * inside).sqrt() * volume / (2.0 * area)
 }
