@@ -39,8 +39,8 @@ use crate::physics::thermal::{EngineThermal, OilViscosity};
 use crate::physics::thermodynamics::PortFlows as ValveFlows;
 use crate::physics::thermodynamics::crossed;
 use crate::physics::thermodynamics::{
-    crossed, flow_function, CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver,
-    StepPlan, StepReport, ThermoState, STOICH_AFR,
+    CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan, StepReport,
+    ThermoState, STOICH_AFR,
 };
 
 /// One cell per crank degree over the full four-stroke cycle.
@@ -2090,12 +2090,14 @@ impl EngineBlock {
     ///
     /// - Inflow assumes the cylinder follows the manifold, which holds the
     ///   pressure ratio and so leaves `m_dot` proportional to `p_up`.
-    /// - Backflow keeps the cylinder as upstream and re-evaluates `Phi` against
-    ///   the new manifold pressure.
+    /// - Backflow is replayed as logged, as the exhaust flux is. The cylinder
+    ///   drives it, and re-evaluating `Phi` from a logged cylinder pressure
+    ///   close to the manifold's, where its slope has no bound, made the draw
+    ///   depend on the substep the pressure was logged at.
     ///
     /// Neither re-solves the cylinder: its pressure, temperature and residual
     /// stay as logged, so a manifold that moves a long way within one cycle is
-    /// followed to first order only. The exhaust flux is replayed as logged.
+    /// followed to first order only.
     fn port_flows(&self, cylinder: usize, from: f64, advanced: f64) -> PortFlows {
         let offset = self
             .firing
@@ -2103,7 +2105,6 @@ impl EngineBlock {
             .get(cylinder)
             .map_or(0.0, |c| c.firing_offset);
         let plenum = self.intake.pressure();
-        let gamma = self.model.gas.gamma_burned;
         let mut flows = PortFlows::default();
 
         let start = wrap_cycle(from - offset).to_degrees();
@@ -2134,14 +2135,7 @@ impl EngineBlock {
             if sample.intake_flow >= 0.0 {
                 flows.intake_forward += sample.intake_flow * (plenum / then) * weight;
             } else {
-                let cylinder = sample.pressure.max(1.0);
-                let logged = flow_function(then / cylinder, gamma);
-                let ratio = if logged > 0.05 {
-                    (flow_function(plenum / cylinder, gamma) / logged).min(2.0)
-                } else {
-                    1.0
-                };
-                let back = sample.intake_flow * ratio * weight;
+                let back = sample.intake_flow * weight;
                 flows.intake_reversion += back;
                 flows.reversion_enthalpy += back * sample.temperature;
             }
