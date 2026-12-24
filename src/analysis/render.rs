@@ -15,9 +15,11 @@ use anyhow::{Context, Result};
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
+use crate::audio::gas_path::GasPath;
 use crate::audio::{Induction, SnapshotSource};
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
+use crate::physics::gas_exhaust::build::Grid;
 
 /// Physics updates per second.
 ///
@@ -72,6 +74,8 @@ pub struct RenderPlan<'a> {
     pub sample_rate: f32,
     /// Ambient conditions the block is solved in.
     pub environment: Environment,
+    /// The grid of the gas solver's exhaust, or `None` for the waveguide's.
+    pub gas_exhaust: Option<Grid>,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -84,7 +88,14 @@ impl<'a> RenderPlan<'a> {
             gain: 1.0,
             sample_rate: OFFLINE_RATE,
             environment: Environment::default(),
+            gas_exhaust: None,
         }
+    }
+
+    /// Plays the exhaust from the gas solver on `grid`.
+    pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
+        self.gas_exhaust = Some(grid);
+        self
     }
 
     /// Fits — or removes — an induction, overriding the preset's.
@@ -122,6 +133,9 @@ impl<'a> RenderPlan<'a> {
             .with_induction(self.induction);
         config.master_gain *= self.gain;
         let mut synth = EngineSynth::new(config);
+        if let Some(grid) = self.gas_exhaust {
+            synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
+        }
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
         // anything is listening to it, and they have to agree.
@@ -146,6 +160,7 @@ impl<'a> RenderPlan<'a> {
 
             block.update(dt, rpm);
             synth.set_snapshot(&source.sample(&block, rpm, dt, controls));
+            synth.update_gas_exhaust(&block);
 
             let entered = Instant::now();
             synth.render(&mut chunk, CHANNELS);
@@ -154,6 +169,10 @@ impl<'a> RenderPlan<'a> {
             samples.extend_from_slice(&chunk);
         }
         let wall_seconds = started.elapsed().as_secs_f64();
+        if let Some(error) = synth.gas_exhaust_failure() {
+            // Silence in a measurement would read as a result.
+            panic!("the gas exhaust failed: {error}");
+        }
 
         let sample_rate = self.sample_rate as f64;
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
