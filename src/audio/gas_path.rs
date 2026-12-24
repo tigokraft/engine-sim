@@ -66,10 +66,11 @@ pub(crate) fn mouth_pascals(corner_hz: f32, sample_rate: f32) -> f32 {
 }
 
 /// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
-/// built for that distance and `sample_rate` [Pa].
-pub(crate) fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
-    let pascals = mouth_pascals(mouth.corner_hz(), sample_rate);
-    mouth.step(incident).1 * pascals
+/// built for that distance and sample rate [Pa], with the load the solver puts
+/// on a pipe's end. A flow that the solver has already loaded goes through
+/// [`Mouth::radiate_flow`] instead.
+pub(crate) fn radiate(mouth: &mut Mouth, _sample_rate: f32, incident: f32) -> f32 {
+    mouth.radiate_incident(incident)
 }
 
 /// The wave a linear open end would have had arriving at a mouth [Pa] that
@@ -96,7 +97,6 @@ pub struct GasPath {
     /// [kg/m^3].
     ambient_density: f32,
     flow: Vec<f64>,
-    sample_rate: f32,
     failure: Option<DuctError>,
 }
 
@@ -139,7 +139,6 @@ impl GasPath {
             },
             ambient_density: block.environment.air_density() as f32,
             flow: vec![0.0; banks],
-            sample_rate,
             failure: None,
         }
     }
@@ -208,7 +207,7 @@ impl GasPath {
             let flow = self.flow[bank] as f32;
             let volume = self.exhaust.volume_flow(bank) as f32;
             let incident = incident(volume, self.ambient_density, c, area);
-            let pulse = radiate(&mut self.mouths[bank], self.sample_rate, incident);
+            let pulse = self.mouths[bank].radiate_flow(incident);
             let jet = free_jet(
                 f64::from(flow),
                 f64::from((volume.abs() / area).min(c)),
@@ -237,7 +236,6 @@ pub struct IntakePath {
     /// [kg/m^3].
     ambient_density: f32,
     flow: Vec<f64>,
-    sample_rate: f32,
     failure: Option<DuctError>,
 }
 
@@ -264,7 +262,6 @@ impl IntakePath {
             intake,
             mouths,
             ambient_density: block.environment.air_density() as f32,
-            sample_rate,
             failure: None,
         })
     }
@@ -312,7 +309,7 @@ impl IntakePath {
             let area = self.intake.mouth_area(i) as f32;
             let volume = self.intake.volume_flow(i) as f32;
             let incident = incident(volume, self.ambient_density, c, area);
-            *out = radiate(&mut self.mouths[i], self.sample_rate, incident) / PASCALS_PER_UNIT;
+            *out = self.mouths[i].radiate_flow(incident) / PASCALS_PER_UNIT;
         }
     }
 }
@@ -361,7 +358,7 @@ mod tests {
         let mut peak = 0.0f32;
         for i in 0..48_000 {
             let volume = amplitude * (TAU * hz * i as f32 / rate).sin();
-            let p = radiate(&mut mouth, rate, incident(volume, ambient, c, area));
+            let p = mouth.radiate_flow(incident(volume, ambient, c, area));
             if i > 4_800 {
                 peak = peak.max(p.abs());
             }

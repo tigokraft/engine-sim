@@ -23,6 +23,7 @@
 //! note was synthesised rather than recorded, and it costs one filter to fix.
 
 use crate::audio::filters::{speed_of_sound, OnePole};
+use crate::physics::gas_duct::mouth_load::MouthLoad;
 
 /// End correction of a plain, unbaffled open pipe, as a multiple of the radius [-].
 ///
@@ -229,6 +230,65 @@ pub fn radiation_gain(radius: f32, distance: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
+// The field of a solved mouth
+// ---------------------------------------------------------------------------
+
+/// `s (g1 + g2 s) / (1 + d1 s + d2 s^2)` with `s` in units of `c / a`, stepped
+/// by the bilinear transform.
+#[derive(Debug, Clone, Copy, Default)]
+struct Field {
+    b: [f32; 3],
+    a: [f32; 2],
+    x: [f32; 2],
+    y: [f32; 2],
+}
+
+impl Field {
+    /// Coefficients for `rate` samples in the time `a / c`, keeping the state.
+    fn set(&mut self, rate: f64, [g1, g2]: [f64; 2], [d1, d2]: [f64; 2]) {
+        let k = 2.0 * rate;
+        let a0 = 1.0 + d1 * k + d2 * k * k;
+        self.b =
+            [g1 * k + g2 * k * k, -2.0 * g2 * k * k, g2 * k * k - g1 * k].map(|b| (b / a0) as f32);
+        self.a = [2.0 - 2.0 * d2 * k * k, 1.0 - d1 * k + d2 * k * k].map(|a| (a / a0) as f32);
+    }
+
+    #[inline(always)]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
+            - self.a[0] * self.y[0]
+            - self.a[1] * self.y[1];
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
+    }
+}
+
+/// What a mouth with the [`MouthLoad`] radiates, per `a / r` of what drives it.
+///
+/// The load's real part is `x^2 (kappa + b a2 x^2)` over the square of its
+/// denominator, `x = ka`, which is the square of the size of
+///
+/// ```text
+/// H(s) = s (sqrt(kappa) + sqrt(b a2) s) / (1 + a1 s + a2 s^2)
+/// ```
+///
+/// So `p = rho c (a / 2r) H u`, spread over a sphere, carries exactly the power
+/// `Re(Z) |U|^2` the load takes from the pipe; at long waves it is the monopole
+/// `rho dU/dt / (4 pi r)` of an unflanged mouth. Given the wave arriving
+/// instead of the velocity, `u = 2 p+ / (rho c (1 + zeta))`, the same field is
+/// `H / (1 + zeta)`, a filter of the same order.
+///
+/// Returns the two filters' numerators and denominators, for the velocity and
+/// for the arriving wave.
+fn field_of(load: MouthLoad) -> ([f64; 2], [[f64; 2]; 2]) {
+    let zeros = [load.kappa.sqrt(), (load.b() * load.a2).sqrt()];
+    let flow = [load.a1, load.a2];
+    let incident = [load.a1 + load.delta, load.a2 + load.b()];
+    (zeros, [flow, incident])
+}
+
+// ---------------------------------------------------------------------------
 // The mouth
 // ---------------------------------------------------------------------------
 
@@ -287,6 +347,10 @@ pub struct Mouth {
     vortex: f32,
     /// Shelf state putting the shedding loss below the shear corner and not above.
     shear: OnePole,
+    /// The radiated field, from the flow through the mouth and from a wave
+    /// arriving at it.
+    from_flow: Field,
+    from_incident: Field,
 }
 
 impl Mouth {
@@ -298,7 +362,7 @@ impl Mouth {
     pub fn new(sample_rate: f32, radius: f32, flanged: bool, speed_of_sound: f32) -> Self {
         let radius = radius.max(1e-4);
         let corner = corner_hz(radius, speed_of_sound);
-        Self {
+        let mut mouth = Self {
             radius,
             flanged,
             sample_rate,
@@ -309,7 +373,34 @@ impl Mouth {
             mach: 0.0,
             vortex: 1.0,
             shear: OnePole::new(sample_rate, shear_corner_hz(0.0, corner)),
-        }
+            from_flow: Field::default(),
+            from_incident: Field::default(),
+        };
+        mouth.set_field();
+        mouth
+    }
+
+    fn set_field(&mut self) {
+        // Samples in `a / c`, which is `1 / (2 pi f_c)`.
+        let rate = f64::from(self.sample_rate / self.corner_hz) / std::f64::consts::TAU;
+        let (zeros, [flow, incident]) = field_of(MouthLoad::of(self.flanged));
+        self.from_flow.set(rate, zeros, flow);
+        self.from_incident.set(rate, zeros, incident);
+    }
+
+    /// The pressure at [`REFERENCE_DISTANCE`] of a solved mouth [Pa], given
+    /// its volume flow `Q` as `rho_0 c Q / 2A`, the wave a pressure release
+    /// would have had arriving [Pa]. The solver has already loaded the flow.
+    #[inline(always)]
+    pub(crate) fn radiate_flow(&mut self, wave: f32) -> f32 {
+        self.from_flow.process(wave) * self.radius / REFERENCE_DISTANCE
+    }
+
+    /// The same for a wave [Pa] arriving at the mouth, which the load turns
+    /// part of back.
+    #[inline(always)]
+    pub(crate) fn radiate_incident(&mut self, incident: f32) -> f32 {
+        self.from_incident.process(incident) * self.radius / REFERENCE_DISTANCE
     }
 
     /// The same mouth heard from `distance` metres away instead of from
@@ -331,6 +422,7 @@ impl Mouth {
             .set_cutoff(self.sample_rate, DUCT_CUT_ON * self.corner_hz);
         self.shear
             .set_cutoff(self.sample_rate, shear_corner_hz(self.mach, self.corner_hz));
+        self.set_field();
     }
 
     /// Sets the mean-flow Mach number of the gas leaving the mouth [-].
@@ -460,6 +552,9 @@ impl Mouth {
         self.reflection.reset();
         self.plane_wave.reset();
         self.shear.reset();
+        for field in [&mut self.from_flow, &mut self.from_incident] {
+            (field.x, field.y) = ([0.0; 2], [0.0; 2]);
+        }
     }
 }
 
@@ -495,6 +590,45 @@ mod tests {
             }
         }
         (2.0 * (re * re + im * im).sqrt() / measure as f64) as f32
+    }
+
+    /// Over a sphere, a solved mouth radiates the power its load takes: of the
+    /// flow through it `Re(Z) |U|^2`, of a wave arriving `1 - |R|^2`.
+    #[test]
+    fn the_radiated_power_is_what_the_load_takes() {
+        let (radius, rate) = (0.053f32, 192_000.0f32);
+        for flanged in [false, true] {
+            for ka in [0.25f32, 0.5, 1.0, 2.0] {
+                let hz = ka * C / (TAU * radius);
+                let mut mouth = Mouth::new(rate, radius, flanged, C);
+                let (mut flow, mut incident) = (0.0f64, 0.0f64);
+                let n = 192_000;
+                for i in 0..n {
+                    let x = (std::f64::consts::TAU * f64::from(hz) * i as f64 / f64::from(rate))
+                        .sin() as f32;
+                    let (a, b) = (mouth.radiate_flow(x), mouth.radiate_incident(x));
+                    if i >= n / 2 {
+                        flow += f64::from(a * a) / f64::from(n / 2);
+                        incident += f64::from(b * b) / f64::from(n / 2);
+                    }
+                }
+                // Of an amplitude of one, `a / r` squared over two taken out.
+                let unit = 0.5 * f64::from(radius * radius);
+                let (re, im) = MouthLoad::of(flanged).impedance(f64::from(ka));
+                let taken = 4.0 * re / ((1.0 + re).powi(2) + im * im);
+                assert!(
+                    (flow / (unit * re) - 1.0).abs() < 0.01,
+                    "flanged {flanged}, ka {ka}: {} against {re}",
+                    flow / unit
+                );
+                // `4 pi r^2 <p^2>` over `pi a^2 <p+^2>` of a unit wave.
+                let share = 4.0 * incident / unit;
+                assert!(
+                    (share - taken).abs() < 0.01,
+                    "flanged {flanged}, ka {ka}: {share} against {taken}"
+                );
+            }
+        }
     }
 
     fn db(ratio: f32) -> f32 {
