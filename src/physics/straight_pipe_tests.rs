@@ -9,7 +9,7 @@ use std::f64::consts::{PI, TAU};
 
 use crate::audio::gas_path::radiate;
 use crate::audio::propagation::{Aperture, Listener, PropagationModel};
-use crate::audio::radiation::{end_correction, Mouth};
+use crate::audio::radiation::Mouth;
 use crate::physics::gas_duct::{
     physical_flux, Boundary, End, Gas, GasDuct, Ideal, Primitive, Wall,
 };
@@ -298,6 +298,7 @@ fn echo(length: f64, open: bool, dx: f64) -> (Vec<f64>, Vec<f64>, f64) {
                 burned_fraction: 0.0,
             },
         );
+        duct.set_radiation(End::Right, false);
     }
     // Read at 2.5 m exactly: two ducts of unequal length do not have their
     // cell centres in the same places.
@@ -316,13 +317,11 @@ fn echo(length: f64, open: bool, dx: f64) -> (Vec<f64>, Vec<f64>, f64) {
 }
 
 /// `|R|` and the end correction over the radius of the open end as the exhaust
-/// builds it, at each `ka`: the tube lengthened by the end correction with an
-/// ideal pressure release on it, against a wall where the mouth really is, so
-/// that what the grid loses on the way cancels.
+/// builds it, at each `ka`: the radiating load on the mouth, against a wall where
+/// the mouth is, so that what the grid loses on the way cancels.
 fn open_end_of_the_chain(dx: f64, kas: &[f64]) -> Vec<(f64, f64)> {
     let length = 4.0;
-    let built = length + end_correction(TAIL_RADIUS, false);
-    let (_, open, dt) = echo(built, true, dx);
+    let (_, open, dt) = echo(length, true, dx);
     let (_, closed, _) = echo(length, false, dx);
     let (_, c) = uniform(300.0, 0.0);
     kas.iter()
