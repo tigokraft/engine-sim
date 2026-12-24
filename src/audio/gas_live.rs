@@ -33,9 +33,10 @@ use crate::physics::gas_exhaust::frame::ExhaustFrame;
 /// Most tailpipes a live exhaust carries.
 pub const MAX_BANKS: usize = 4;
 
-/// The grids a live exhaust can run on, best first. The first is within 1 dB of
-/// the 20 mm offline grid in third octaves up to 4 kHz at idle and 3000 rpm;
-/// the second is up to 3 dB low around 2 kHz and costs about a sixth less.
+/// The grids a live exhaust can run on, best first. In third octaves up to
+/// 4 kHz at idle and 3000 rpm the first is about 1 dB from the 20 mm offline
+/// grid (1.4 dB in one weak band); the second is coarser than the 30 mm grid
+/// measured at up to 3 dB low around 2 kHz, for about a sixth less time.
 pub const LIVE_GRIDS: [Grid; 2] = [
     Grid {
         cell_length: 0.025,
