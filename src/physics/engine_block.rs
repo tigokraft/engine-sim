@@ -76,23 +76,37 @@ pub const CYCLE_TABLE: usize = 128;
 /// infinity and take the gas properties with it.
 pub const MAX_TRACKED_AFR: f64 = 60.0;
 
-/// Air path left round a shut throttle plate, as a fraction of the intake
-/// valves' reference area [-].
+/// Radial clearance left round a shut throttle plate [m].
 ///
-/// Plate clearance and nothing else. It used to be nearly seven times this,
-/// because it was standing in for the idle bypass as well; the bypass is now
-/// its own term with its own actuator, so this is back to being the leak it is
-/// named after. On its own it will not idle an engine, which is correct: shut
-/// the bypass on a warm engine with your foot off the pedal and it stalls.
-pub const PLATE_LEAK_FRACTION: f64 = 0.005;
+/// A butterfly has to turn in its bore, so it closes to a thin annulus of
+/// `pi * D * c` per body. Eight micrometres is a close production fit, and it is
+/// only a fraction of the air an engine idles on: the rest is the idle valve's.
+pub const PLATE_CLEARANCE: f64 = 8.0e-6;
 
-/// Air the idle bypass can pass at full travel, on the same scale [-].
+/// Cylinder filling an engine idles at, as a fraction of its swept volume [-].
+pub const IDLE_FILLING: f64 = 0.35;
+
+/// Full travel of the idle valve over the air a warm idle needs [-].
 ///
-/// Sized so an engine idles with the bypass only part way open, which is what
-/// gives the governor authority in both directions: it can starve the engine
-/// towards a stall as well as feed it. A governor that can only add air
-/// cannot overshoot, and an idle that cannot overshoot cannot lope.
-pub const IDLE_BYPASS_AUTHORITY: f64 = 0.050;
+/// Room for thick cold oil, the fast idle and a cam with a lot of overlap.
+pub const IDLE_AIR_MARGIN: f64 = 4.0;
+
+/// Idle speed assumed until a preset names its own [rev/min].
+pub const DEFAULT_IDLE_RPM: f64 = 800.0;
+
+/// Flow area of the idle valve at full travel [m^2].
+///
+/// The area that passes [`IDLE_AIR_MARGIN`] times the warm idle's air while
+/// choked, as it is against an idling manifold's vacuum. Sized from swept
+/// volume and idle speed, so it follows the engine rather than its throttle
+/// body.
+pub fn idle_valve_area(displacement: f64, idle_rpm: f64, environment: &Environment) -> f64 {
+    // Choked flow per unit area is `0.685 * p / sqrt(R T)`.
+    let density = environment.air_density();
+    let flux = 0.685 * (environment.pressure * density).sqrt() * 0.9;
+    let demand = density * displacement * idle_rpm / 120.0 * IDLE_FILLING;
+    IDLE_AIR_MARGIN * demand / flux
+}
 
 /// Typical intake valve diameter as a fraction of cylinder bore [-], the
 /// usual two-valve-per-cylinder rule of thumb.
@@ -1460,6 +1474,10 @@ pub struct EngineBlock {
     /// the throttle body's leak area. Zero is a shut bypass, which is a stall
     /// on any engine whose plate is shut as well.
     pub idle_bypass: f64,
+    /// Flow area of the idle valve at full travel [m^2], see [`idle_valve_area`].
+    pub idle_valve_area: f64,
+    /// Shut-plate clearance area over the plate bore area [-].
+    plate_leak_fraction: f64,
     /// Engine control unit: fuelling, timing, knock retard, limiters, and cylinder health.
     pub ecu: EngineControlUnit,
     /// Real turbocharger hardware, if this engine is boosted — see
@@ -1514,7 +1532,7 @@ impl EngineBlock {
         let throttle = ThrottleBody::new(
             (4.0 * intake_valve_area / PI).sqrt(),
             0.9,
-            PLATE_LEAK_FRACTION,
+            4.0 * PLATE_CLEARANCE / (4.0 * intake_valve_area / PI).sqrt(),
         );
         let intake = IntakePlenum::at_ambient(
             model.geometry.displacement() * firing.len() as f64 * 0.8,
@@ -1542,7 +1560,7 @@ impl EngineBlock {
 
         Self {
             model,
-            firing,
+            firing: firing.clone(),
             solver: Rk4Solver::default(),
             master,
             ring: PhaseRing::new(),
@@ -1559,6 +1577,12 @@ impl EngineBlock {
             thermal,
             throttle: 1.0,
             idle_bypass: 0.0,
+            idle_valve_area: idle_valve_area(
+                model.geometry.displacement() * firing.len() as f64,
+                DEFAULT_IDLE_RPM,
+                &environment,
+            ),
+            plate_leak_fraction: 4.0 * PLATE_CLEARANCE / (4.0 * intake_valve_area / PI).sqrt(),
             ecu,
             forced_induction: Vec::new(),
             exhaust_mass_fed: 0.0,
@@ -1654,6 +1678,12 @@ impl EngineBlock {
             }
         };
         self.intake.throttle.bore = (4.0 * bore_area / PI).sqrt().max(1e-4);
+        // Each body closes to its own annulus, so the fraction goes by the
+        // diameter of one body, not of the equivalent single bore.
+        let body = match self.intake_system.throttle {
+            ThrottleLayout::Single { bore } | ThrottleLayout::IndividualBodies { bore } => bore,
+        };
+        self.plate_leak_fraction = 4.0 * PLATE_CLEARANCE / body.max(1e-4);
     }
 
     /// A 4.0 litre cross-plane V8 on the default cylinder model.
@@ -2244,30 +2274,12 @@ impl EngineBlock {
             ValveDraw::new(reversion_flow, reversion_temperature),
         ];
 
-        // Plate clearance and the idle bypass are two holes in parallel round
-        // the same plate, but only one of them is a property of the plate.
-        // `PLATE_LEAK_FRACTION` is manufacturing clearance round a butterfly
-        // that happens to be shut, which is [`ThrottleBody::leak_area_fraction`]'s
-        // own native unit — a fraction of *this* plate's own bore — so it is
-        // used exactly as declared, whatever bore a preset was cast with.
-        //
-        // The idle bypass is a separate, real actuator with its own sizing,
-        // tracking an engine's idle air demand rather than its WOT throttle
-        // body, so [`IDLE_BYPASS_AUTHORITY`] is a fraction of a reference area
-        // sized off the cylinder bore instead. The reference is bore, not the
-        // live intake valve or port diameter: a named port profile (see
-        // `physics::rotor`) can legitimately size its own curtain area far
-        // past a stock valve's on purpose, and that is a WOT and reversion
-        // claim, not an idle-bypass one — coupling the two would move this
-        // engine's idle authority every time a cam or port profile changed,
-        // for a reason that has nothing to do with idle.
-        let bore_reference_area =
-            PI * (self.model.geometry.bore * INTAKE_VALVE_TO_BORE_RATIO).powi(2) / 4.0
-                * self.firing.len() as f64;
-        let plate_bore_area = self.intake.throttle.bore_area().max(1e-9);
-        let bypass_authority = IDLE_BYPASS_AUTHORITY * bore_reference_area / plate_bore_area;
-        self.intake.throttle.leak_area_fraction = (PLATE_LEAK_FRACTION
-            + bypass_authority * self.idle_bypass.clamp(0.0, 1.0))
+        // Plate clearance and the idle valve are two holes in parallel round
+        // the same plate, both given to the throttle body as a fraction of its
+        // own bore.
+        let valve = self.idle_valve_area * self.idle_bypass.clamp(0.0, 1.0);
+        self.intake.throttle.leak_area_fraction = (self.plate_leak_fraction
+            + valve / self.intake.throttle.bore_area().max(1e-9))
         .clamp(0.0, 1.0);
         // Read before this frame's `advance_exhaust` below, so a fitted
         // compressor's shaft is loaded with *this* frame's power draw rather
