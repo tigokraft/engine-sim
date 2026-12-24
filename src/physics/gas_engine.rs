@@ -477,3 +477,6 @@ impl GasEngine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
