@@ -1190,7 +1190,7 @@ fn a_cold_engine_idles_above_a_warm_one_and_converges() {
 
     let mut block = preset.block(Environment::default());
     block.cold_start();
-    let mut driveline = Driveline::new(&preset);
+    let mut driveline = Driveline::cranking(&preset, &mut block);
 
     // Ten seconds of a cold start: the governor is holding a fast idle.
     let idle_for = |block: &mut EngineBlock, driveline: &mut Driveline, seconds: f64| {
