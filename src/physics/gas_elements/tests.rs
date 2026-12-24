@@ -153,75 +153,80 @@ fn a_monolith_keeps_mass_and_energy() {
     assert!((network.total_energy() / energy - 1.0).abs() < 1e-12);
 }
 
-/// Impedance of the holes and of the Delany-Bazley packing behind them, a plane
-/// layer `depth` deep against a rigid shell (Delany and Bazley, Applied
-/// Acoustics 3, 1970; `0.01 < rho f / sigma < 1`), as `Z / (rho c)` with the
-/// time factor `exp(j omega t)`.
-fn delany_bazley(omega: f64, depth: f64, c: f64) -> C {
-    let x = still().density * omega / (std::f64::consts::TAU * hot_resistivity());
-    let impedance = C(1.0 + 0.0571 * x.powf(-0.754), -0.087 * x.powf(-0.732));
-    let k = C(
-        omega / c * (1.0 + 0.0978 * x.powf(-0.700)),
-        -omega / c * 0.189 * x.powf(-0.595),
-    );
-    let (re, im) = (k.0 * depth, k.1 * depth);
-    let cos = C(re.cos() * im.cosh(), -re.sin() * im.sinh());
-    let sin = C(re.sin() * im.cosh(), re.cos() * im.sinh());
-    let layer = C(0.0, -1.0 / PACKING_POROSITY)
-        .mul(impedance)
-        .mul(cos.div(sin));
-    C(layer.0, layer.1 + omega * hole_length() / c)
+/// Attenuation of a small pulse in a long lined pipe of 63 mm bore at 800 K,
+/// from two stations 0.2 m apart, at each of `hz` [dB/m].
+fn lined_attenuation(depth: f64, hz: &[f64]) -> Vec<f64> {
+    let (bore, dt, dx) = (0.063_f64, 1.0e-5, 0.02);
+    let area = std::f64::consts::FRAC_PI_4 * bore * bore;
+    let still = Primitive {
+        density: gas().density(PRESSURE, 800.0, 1.0),
+        velocity: 0.0,
+        pressure: PRESSURE,
+        burned_fraction: 1.0,
+    };
+    let c = gas().sound_speed(&still);
+    let pipe = |length: f64| {
+        let cells = (length / dx).round() as usize;
+        let mut duct = GasDuct::new(length, &vec![area; cells + 1], gas());
+        duct.fill(still);
+        duct
+    };
+    let mut network = GasNetwork::new(gas());
+    let mut ahead = pipe(8.0);
+    for i in 0..ahead.cells() {
+        let x = (i as f64 + 0.5) * dx;
+        let dp = 50.0 * (-0.5 * ((x - 5.0) / 0.05).powi(2)).exp();
+        let mut w = still;
+        w.pressure += dp;
+        w.density += dp / (c * c);
+        ahead.set_cell(i, w);
+    }
+    let ahead = network.add_duct(ahead);
+    let lined = network.add_duct(pipe(2.0));
+    let behind = network.add_duct(pipe(6.0));
+    network.join((ahead, End::Right), (lined, End::Left));
+    network.join((lined, End::Right), (behind, End::Left));
+    network.add_lining(lined, depth);
+    let (mut near, mut far) = (Vec::new(), Vec::new());
+    for _ in 0..(9.0 / c / dt) as usize {
+        network.step(dt).unwrap();
+        near.push(network.duct(lined).cell(10).pressure - PRESSURE);
+        far.push(network.duct(lined).cell(20).pressure - PRESSURE);
+    }
+    let (near, far) = ((near, dt), (far, dt));
+    hz.iter()
+        .map(|&hz| 100.0 * (component(&near, hz) / component(&far, hz)).log10())
+        .collect()
 }
 
-/// Substep the lining is checked at [s]: the exchange is split from the fluxes,
-/// whose error falls with the step.
-const FINE: f64 = 4.0e-6;
-
-/// The lined section against the same wall impedance solved as a uniform duct,
-/// and printed beside the textbook porous layer it stands for.
+/// Against the least attenuated mode of the axisymmetric bulk-reacting
+/// silencer without flow (Selamet, Xu, Lee and Huff, 2004): a core of radius
+/// `a`, wool to radius `b` with a rigid shell, a perforate between them,
+///
+/// ```text
+/// k1^2 = k0^2 - kz^2,  k2^2 = k^2 - kz^2
+/// p1'/p1 = (rho~/rho) / (p2/p2' - rho c zeta / (j omega rho~))   at r = a
+/// p1 = J0(k1 r),  p2 = J0(k2 r) Y1(k2 b) - J1(k2 b) Y0(k2 r)
+/// ```
+///
+/// with Miki's `rho~` and `k` at 10 000 Pa s/m^2 cold, the perforate of Sullivan
+/// and Crocker with the wool's load of Kirby and Cummings, and `kz` solved
+/// numerically outside this crate at c = 551.53 m/s, rho = 0.4374 kg/m^3.
 #[test]
-fn a_lined_section_loses_what_its_wall_impedance_says() {
-    let (length, depth, bore) = (0.4, 0.04, 0.063_f64);
-    let area = std::f64::consts::FRAC_PI_4 * bore * bore;
-    let open = pulse_behind(FINE, length, area, |_, _| {});
-    let fitted = pulse_behind(FINE, length, area, |n, duct| n.add_lining(duct, depth));
-    // The step the engine's grid takes, whose splitting error is printed.
-    let coarse_open = pulse_behind(2.0e-5, length, area, |_, _| {});
-    let coarse = pulse_behind(2.0e-5, length, area, |n, duct| n.add_lining(duct, depth));
-    let c = gas().sound_speed(&still());
-    let rho = still().density;
-    let shell = bore + 2.0 * depth;
-    let depth_of_gas = PACKING_POROSITY * (shell * shell - bore * bore) / (4.0 * bore);
-    // Continuity of the core: 1 + 4 rho c^2 / (D j omega Z).
-    let shunt = |omega: f64, z: C| {
-        let add = C(4.0 * c / (bore * omega), 0.0).div(C(0.0, 1.0).mul(z));
-        C(1.0 + add.0, add.1)
-    };
-    for hz in [50.0, 100.0, 200.0, 300.0, 400.0, 800.0] {
-        let measured = 20.0 * (component(&open, hz) / component(&fitted, hz)).log10();
-        let engine = 20.0 * (component(&coarse_open, hz) / component(&coarse, hz)).log10();
-        let omega = std::f64::consts::TAU * hz;
-        let mass = rho * (hole_length() + depth / 3.0);
-        let wall = C(
-            hot_resistivity() * depth / 3.0 / (rho * c),
-            (omega * mass - rho * c * c / (omega * depth_of_gas)) / (rho * c),
-        );
-        let expected = transmission_loss(omega / c, length, C(1.0, 0.0), shunt(omega, wall));
-        let textbook = transmission_loss(
-            omega / c,
-            length,
-            C(1.0, 0.0),
-            shunt(omega, delany_bazley(omega, depth, c)),
-        );
-        println!(
-            "lining {hz} Hz: {measured:.2} dB, {expected:.2} dB for its impedance, \
-             {textbook:.2} dB Delany-Bazley, \
-             {engine:.2} dB at a 20 us step"
-        );
-        assert!(
-            (measured - expected).abs() < 0.1 * expected + 0.3,
-            "{hz} Hz: {measured} against {expected}"
-        );
+fn a_lining_attenuates_as_a_bulk_reacting_silencer_does() {
+    let hz = [250.0, 500.0, 1_000.0, 2_000.0];
+    for (depth, theory) in [
+        (0.04, [11.5, 32.0, 72.2, 137.4]),
+        (0.075, [26.3, 52.0, 86.9, 115.8]),
+    ] {
+        for ((&hz, expected), measured) in hz.iter().zip(theory).zip(lined_attenuation(depth, &hz))
+        {
+            println!("lining {depth} m, {hz} Hz: {measured:.1} dB/m, {expected:.1} in theory");
+            assert!(
+                (measured / expected - 1.0).abs() < 0.2,
+                "{depth} m at {hz} Hz: {measured} against {expected}"
+            );
+        }
     }
 }
 
