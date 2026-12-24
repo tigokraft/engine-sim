@@ -55,7 +55,8 @@
 //! Turbulence a one-dimensional flow does not make, pushing back and forth on
 //! the pipe where the flow separates from it; see [`separation`].
 
-use super::gas_duct::{End, Gas, GasDuct};
+use super::gas_duct::porous::{Holes, Row, Thermal};
+use super::gas_duct::{End, GasDuct};
 use super::thermal::EXHAUST_VISCOSITY;
 
 pub mod separation;
@@ -98,6 +99,8 @@ const RING: f64 = 0.02;
 const FIBRE_HEAT: f64 = 120.0 * 840.0;
 /// Ratio of specific heats of exhaust gas, for the time step only [-].
 const GAMMA: f64 = 1.35;
+/// How often the packing's longest substep is worked out again [s].
+const REFRESH: f64 = 1.0e-3;
 
 /// Effective length of the gas in the holes, per unit of core wall [m].
 pub fn hole_length() -> f64 {
@@ -109,180 +112,179 @@ pub fn hot_resistivity() -> f64 {
     PACKING_RESISTIVITY * EXHAUST_VISCOSITY / COLD_VISCOSITY
 }
 
-/// One ring of the packing beside one core cell.
-#[derive(Debug, Clone, Copy)]
-struct Ring {
-    /// Gas volume [m^3].
-    volume: f64,
-    /// [kg, J, kg]. The energy is the gas's and, from the temperature the
-    /// packing started at, the fibre's.
-    mass: f64,
-    energy: f64,
-    burned: f64,
-    /// [K], and [J/K] of fibre.
-    temperature: f64,
-    start: f64,
-    fibre: f64,
-    /// [Pa], at the start of the substep.
-    pressure: f64,
-    /// Area of the ring's inner face, and of its end [m^2].
-    inner: f64,
-    end: f64,
-    /// Volume flow per unit area out through the inner face and on towards the
-    /// next cell's ring [m/s].
-    radial: f64,
-    axial: f64,
-}
-
-/// The packing round one duct: `rings` to a core cell, the innermost first.
+/// The packing round one duct: `rings` to a core cell. Every array holds a row
+/// of rings along the duct after another, the innermost first.
 #[derive(Debug, Clone)]
 struct Lining {
     duct: usize,
     rings: usize,
+    /// Core cells.
+    cells: usize,
     /// Ring depth and cell length [m].
     dr: f64,
     dx: f64,
-    cells: Vec<Ring>,
+    /// [kg, J, kg]. The energy is the gas's and, from the temperature the
+    /// packing started at, the fibre's.
+    mass: Vec<f64>,
+    energy: Vec<f64>,
+    burned: Vec<f64>,
+    /// [Pa], at the start of the substep.
+    pressure: Vec<f64>,
+    /// As the last substep left them: temperature [K], pressure per unit of
+    /// mass [Pa/kg], specific enthalpy [J/kg] and burnt fraction.
+    temperature: Vec<f64>,
+    stiffness: Vec<f64>,
+    enthalpy: Vec<f64>,
+    fraction: Vec<f64>,
+    /// Gas volume and its inverse [m^3, 1/m^3], [J/K] of fibre and the
+    /// temperature it started at [K].
+    volume: Vec<f64>,
+    inverse_volume: Vec<f64>,
+    fibre: Vec<f64>,
+    start: Vec<f64>,
+    /// Area of each ring's inner face, and of the face on to the next cell's
+    /// ring [m^2].
+    inner: Vec<f64>,
+    end: Vec<f64>,
+    /// Volume flow per unit area out through the inner face and on towards the
+    /// next cell's ring [m/s].
+    radial: Vec<f64>,
+    axial: Vec<f64>,
+    /// What the core gains in a substep, and the fluxes along a row.
+    gain: [Vec<f64>; 4],
+    flux: [Vec<f64>; 3],
+    /// Seconds since the longest substep was worked out, and what it was [s].
+    age: f64,
+    stable_dt: f64,
 }
 
-/// Gas about to cross a face: what it carries, from the side it leaves.
-struct Crossing {
-    mass: f64,
-    enthalpy: f64,
-    burned: f64,
-}
-
-/// The velocity after `h` seconds of `inertia dv/dt = drive - damping v`,
-/// staggered half a step from the pressures, the resistance taken at the middle
-/// of the step: second order in `h`.
-fn accelerate(v: f64, drive: f64, damping: f64, inertia: f64, h: f64) -> f64 {
-    let half = 0.5 * h * damping / inertia;
-    (v * (1.0 - half) + h * drive / inertia) / (1.0 + half)
+/// Row `$k` of a lining's gas.
+macro_rules! row {
+    ($lining:ident, $k:expr, $mass:expr, $energy:expr, $burned:expr) => {{
+        let at = $k * $lining.cells..($k + 1) * $lining.cells;
+        Row {
+            mass: $mass,
+            energy: $energy,
+            burned: $burned,
+            pressure: &$lining.pressure[at.clone()],
+            enthalpy: &$lining.enthalpy[at.clone()],
+            fraction: &$lining.fraction[at.clone()],
+            inverse_volume: &$lining.inverse_volume[at],
+        }
+    }};
 }
 
 impl Lining {
-    fn exchange(&mut self, duct: &mut GasDuct, h: f64) {
-        let gas = duct.gas();
-        for ring in &mut self.cells {
-            let burned = ring.burned / ring.mass;
-            ring.pressure = ring.mass / ring.volume * gas.r(burned) * ring.temperature;
-        }
-        self.holes(duct, h);
-        self.wool(&gas, h);
-        for ring in &mut self.cells {
-            let burned = ring.burned / ring.mass;
-            let held = ring.mass * gas.internal_energy(ring.temperature, burned)
-                + ring.fibre * (ring.temperature - ring.start);
-            let capacity = ring.mass * gas.r(burned) / (GAMMA - 1.0) + ring.fibre;
-            ring.temperature += (ring.energy - held) / capacity;
-        }
+    /// Solves each ring's temperature for what it now holds.
+    fn warm(&mut self, duct: &GasDuct) {
+        duct.porous_thermal(
+            GAMMA,
+            Thermal {
+                mass: &self.mass,
+                energy: &self.energy,
+                burned: &self.burned,
+                inverse_volume: &self.inverse_volume,
+                fibre: &self.fibre,
+                start: &self.start,
+                temperature: &mut self.temperature,
+                stiffness: &mut self.stiffness,
+                enthalpy: &mut self.enthalpy,
+                fraction: &mut self.fraction,
+            },
+        );
     }
 
-    /// The flow through the perforated wall.
-    fn holes(&mut self, duct: &mut GasDuct, h: f64) {
-        let gas = duct.gas();
-        let jet = (1.0 - OPEN_SHARE * OPEN_SHARE) / (2.0 * (HOLE_DISCHARGE * OPEN_SHARE).powi(2));
+    /// Longest substep the gas and the holes allow [s].
+    fn longest_step(&self) -> f64 {
+        let grid = self.dr.powi(-2) + self.dx.powi(-2);
         let length = hole_length() + 0.5 * self.dr / PACKING_POROSITY;
-        let resistance = hot_resistivity() * (0.425 * HOLE_BORE / OPEN_SHARE + 0.5 * self.dr);
-        for (i, ring) in self.cells.iter_mut().step_by(self.rings).enumerate() {
-            let w = duct.cell(i);
-            let density = ring.mass / ring.volume;
-            let damping = resistance + jet * density * ring.radial.abs();
-            ring.radial = accelerate(
-                ring.radial,
-                w.pressure - ring.pressure,
-                damping,
-                density * length,
-                h,
-            );
-
-            let outward = ring.radial > 0.0;
-            let (upstream, held) = if outward {
-                (w.density, w.density * duct.cell_area(i) * duct.dx())
+        let mut dt = f64::INFINITY;
+        for i in 0..self.mass.len() {
+            let square = self.stiffness[i] * self.volume[i];
+            // The gas in the wall on the spring of the core and the ring.
+            let wall = if i < self.cells {
+                let bore = 0.5 * self.inner[i] / (std::f64::consts::PI * self.dx);
+                let core = std::f64::consts::PI * bore * bore * self.dx;
+                square * self.inner[i] * (GAMMA / core + self.inverse_volume[i]) / length
             } else {
-                (density, ring.mass)
+                0.0
             };
-            // Never more than a quarter of what the side it leaves holds.
-            let crossing =
-                (upstream * ring.radial * ring.inner * h).clamp(-0.25 * held, 0.25 * held);
-            let (enthalpy, fraction, momentum) = if outward {
-                (
-                    gas.enthalpy(duct.temperature(i), w.burned_fraction)
-                        + 0.5 * w.velocity * w.velocity,
-                    w.burned_fraction,
-                    w.velocity,
-                )
-            } else {
-                // It enters the core with no motion along it.
-                let burned = ring.burned / ring.mass;
-                (gas.enthalpy(ring.temperature, burned), burned, 0.0)
-            };
-            ring.mass += crossing;
-            ring.energy += crossing * enthalpy;
-            ring.burned += crossing * fraction;
-            duct.add_to_cell(
-                i,
-                [
-                    -crossing,
-                    -crossing * momentum,
-                    -crossing * enthalpy,
-                    -crossing * fraction,
-                ],
-            );
+            dt = dt.min(1.0 / (square * grid).max(wall).sqrt());
         }
+        dt
     }
 
-    /// The flow through the wool: out from ring to ring, and along them.
-    fn wool(&mut self, gas: &Gas, h: f64) {
-        let (rings, dr, dx) = (self.rings, self.dr, self.dx);
+    /// The flow through the perforated wall, then through the wool: out from
+    /// row to row, and along each.
+    fn exchange(&mut self, duct: &mut GasDuct, h: f64) {
+        let pressures = self.pressure.iter_mut().zip(&self.mass);
+        for ((pressure, mass), stiffness) in pressures.zip(&self.stiffness) {
+            *pressure = mass * stiffness;
+        }
+        let n = self.cells;
         let sigma = hot_resistivity();
-        for i in 0..self.cells.len() {
-            // Out through the inner face, from the ring inside.
-            if i % rings != 0 {
-                let (from, to) = (self.cells[i - 1], self.cells[i]);
-                let density = 0.5 * (from.mass / from.volume + to.mass / to.volume);
-                let v = accelerate(
-                    to.radial,
-                    (from.pressure - to.pressure) / dr,
-                    sigma,
-                    density / PACKING_POROSITY,
-                    h,
-                );
-                self.cells[i].radial = v;
-                self.cross(gas, i - 1, i, v * to.inner * h);
-            }
-            // On to the ring of the next cell; the shell's ends are closed.
-            if i + rings < self.cells.len() {
-                let (from, to) = (self.cells[i], self.cells[i + rings]);
-                let density = 0.5 * (from.mass / from.volume + to.mass / to.volume);
-                let v = accelerate(
-                    from.axial,
-                    (from.pressure - to.pressure) / dx,
-                    sigma,
-                    density / PACKING_POROSITY,
-                    h,
-                );
-                self.cells[i].axial = v;
-                self.cross(gas, i, i + rings, v * 0.5 * (from.end + to.end) * h);
-            }
-        }
-    }
-
-    /// Moves a volume of gas between two rings, at the density it leaves with.
-    fn cross(&mut self, gas: &Gas, from: usize, to: usize, volume: f64) {
-        let source = self.cells[if volume > 0.0 { from } else { to }];
-        let burned = source.burned / source.mass;
-        let mass =
-            (source.mass / source.volume * volume).clamp(-0.25 * source.mass, 0.25 * source.mass);
-        let crossing = Crossing {
-            mass,
-            enthalpy: mass * gas.enthalpy(source.temperature, burned),
-            burned: mass * burned,
+        let holes = Holes {
+            resistance: sigma * (0.425 * HOLE_BORE / OPEN_SHARE + 0.5 * self.dr),
+            jet: (1.0 - OPEN_SHARE * OPEN_SHARE) / (2.0 * (HOLE_DISCHARGE * OPEN_SHARE).powi(2)),
+            length: hole_length() + 0.5 * self.dr / PACKING_POROSITY,
         };
-        for (i, sign) in [(from, -1.0), (to, 1.0)] {
-            self.cells[i].mass += sign * crossing.mass;
-            self.cells[i].energy += sign * crossing.enthalpy;
-            self.cells[i].burned += sign * crossing.burned;
+        let ring = row!(
+            self,
+            0,
+            &mut self.mass[..n],
+            &mut self.energy[..n],
+            &mut self.burned[..n]
+        );
+        duct.porous_holes(
+            h,
+            holes,
+            &self.inner[..n],
+            &mut self.radial[..n],
+            ring,
+            &mut self.gain,
+        );
+        let [mass, momentum, energy, burned] = &self.gain;
+        duct.add_to_cells([mass, momentum, energy, burned]);
+
+        for k in 0..self.rings {
+            let at = k * n..(k + 1) * n;
+            if k > 0 {
+                let (inner_mass, mass) = self.mass[(k - 1) * n..at.end].split_at_mut(n);
+                let (inner_energy, energy) = self.energy[(k - 1) * n..at.end].split_at_mut(n);
+                let (inner_burned, burned) = self.burned[(k - 1) * n..at.end].split_at_mut(n);
+                duct.porous_radial(
+                    h,
+                    self.dr,
+                    sigma,
+                    PACKING_POROSITY,
+                    &self.inner[at.clone()],
+                    &mut self.radial[at.clone()],
+                    row!(self, k - 1, inner_mass, inner_energy, inner_burned),
+                    row!(self, k, mass, energy, burned),
+                );
+            }
+            let row = row!(
+                self,
+                k,
+                &mut self.mass[at.clone()],
+                &mut self.energy[at.clone()],
+                &mut self.burned[at.clone()]
+            );
+            duct.porous_axial(
+                h,
+                sigma,
+                PACKING_POROSITY,
+                &self.end[at.clone()],
+                &mut self.axial[at],
+                row,
+                &mut self.flux,
+            );
+        }
+        self.warm(duct);
+        self.age += h;
+        if self.age >= REFRESH {
+            self.age = 0.0;
+            self.stable_dt = self.longest_step();
         }
     }
 }
@@ -325,39 +327,67 @@ impl Elements {
         let gas = duct.gas();
         let rings = (depth / RING - 1e-9).ceil().max(1.0) as usize;
         let dr = depth / rings as f64;
-        let mut cells = Vec::with_capacity(duct.cells() * rings);
-        for i in 0..duct.cells() {
-            let w = duct.cell(i);
-            let temperature = duct.temperature(i);
-            let bore = (duct.cell_area(i) / std::f64::consts::PI).sqrt();
-            for k in 0..rings {
-                let inner = bore + k as f64 * dr;
-                let end = std::f64::consts::PI * ((inner + dr).powi(2) - inner * inner);
-                let volume = PACKING_POROSITY * end * duct.dx();
-                let mass = w.density * volume;
-                cells.push(Ring {
-                    volume,
-                    mass,
-                    energy: mass * gas.internal_energy(temperature, w.burned_fraction),
-                    burned: mass * w.burned_fraction,
-                    temperature,
-                    start: temperature,
-                    fibre: FIBRE_HEAT * end * duct.dx(),
-                    pressure: w.pressure,
-                    inner: 2.0 * std::f64::consts::PI * inner * duct.dx(),
-                    end,
-                    radial: 0.0,
-                    axial: 0.0,
-                });
-            }
-        }
-        self.linings.push(Lining {
+        let (cells, dx) = (duct.cells(), duct.dx());
+        let n = rings * cells;
+        let zeros = vec![0.0; n];
+        let mut lining = Lining {
             duct: id,
             rings,
-            dr,
-            dx: duct.dx(),
             cells,
-        });
+            dr,
+            dx,
+            mass: zeros.clone(),
+            energy: zeros.clone(),
+            burned: zeros.clone(),
+            pressure: zeros.clone(),
+            temperature: zeros.clone(),
+            stiffness: zeros.clone(),
+            enthalpy: zeros.clone(),
+            fraction: zeros.clone(),
+            volume: zeros.clone(),
+            inverse_volume: zeros.clone(),
+            fibre: zeros.clone(),
+            start: zeros.clone(),
+            inner: zeros.clone(),
+            end: zeros.clone(),
+            radial: zeros.clone(),
+            axial: zeros,
+            gain: std::array::from_fn(|_| vec![0.0; cells]),
+            flux: std::array::from_fn(|_| vec![0.0; cells]),
+            age: 0.0,
+            stable_dt: f64::INFINITY,
+        };
+        let face = |i: usize, k: usize| {
+            let bore = (duct.cell_area(i) / std::f64::consts::PI).sqrt();
+            let inner = bore + k as f64 * dr;
+            let end = std::f64::consts::PI * ((inner + dr).powi(2) - inner * inner);
+            (inner, end)
+        };
+        for k in 0..rings {
+            for i in 0..cells {
+                let at = k * cells + i;
+                let w = duct.cell(i);
+                let temperature = duct.temperature(i);
+                let (inner, end) = face(i, k);
+                let volume = PACKING_POROSITY * end * dx;
+                let mass = w.density * volume;
+                lining.volume[at] = volume;
+                lining.inverse_volume[at] = 1.0 / volume;
+                lining.mass[at] = mass;
+                lining.energy[at] = mass * gas.internal_energy(temperature, w.burned_fraction);
+                lining.burned[at] = mass * w.burned_fraction;
+                lining.temperature[at] = temperature;
+                lining.start[at] = temperature;
+                lining.fibre[at] = FIBRE_HEAT * end * dx;
+                lining.inner[at] = 2.0 * std::f64::consts::PI * inner * dx;
+                if i + 1 < cells {
+                    lining.end[at] = 0.5 * (end + face(i + 1, k).1);
+                }
+            }
+        }
+        lining.warm(duct);
+        lining.stable_dt = lining.longest_step();
+        self.linings.push(lining);
     }
 
     /// Makes the flow entering duct `id` at `end` separate there, its noise
@@ -380,33 +410,18 @@ impl Elements {
 
     /// Longest substep the linings' gas and holes allow [s].
     pub(crate) fn stable_dt(&self) -> f64 {
-        let mut dt = f64::INFINITY;
-        for lining in &self.linings {
-            let grid = lining.dr.powi(-2) + lining.dx.powi(-2);
-            let length = hole_length() + 0.5 * lining.dr / PACKING_POROSITY;
-            for (i, ring) in lining.cells.iter().enumerate() {
-                let square = ring.pressure * ring.volume / ring.mass;
-                // The gas in the wall on the spring of the core and the ring.
-                let wall = if i % lining.rings == 0 {
-                    let bore = 0.5 * ring.inner / (std::f64::consts::PI * lining.dx);
-                    let core = std::f64::consts::PI * bore * bore * lining.dx;
-                    square * ring.inner * (GAMMA / core + 1.0 / ring.volume) / length
-                } else {
-                    0.0
-                };
-                dt = dt.min(1.0 / (square * grid).max(wall).sqrt());
-            }
-        }
-        dt
+        self.linings
+            .iter()
+            .fold(f64::INFINITY, |dt, lining| dt.min(lining.stable_dt))
     }
 
     /// `[mass, energy, burnt mass]` held beside the ducts [kg, J, kg].
     pub(crate) fn held(&self) -> [f64; 3] {
         let mut held = [0.0; 3];
-        for ring in self.linings.iter().flat_map(|l| &l.cells) {
-            held[0] += ring.mass;
-            held[1] += ring.energy;
-            held[2] += ring.burned;
+        for lining in &self.linings {
+            held[0] += lining.mass.iter().sum::<f64>();
+            held[1] += lining.energy.iter().sum::<f64>();
+            held[2] += lining.burned.iter().sum::<f64>();
         }
         held
     }
