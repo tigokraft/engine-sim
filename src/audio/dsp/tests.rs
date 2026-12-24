@@ -2857,7 +2857,14 @@ fn a_cold_engine_carries_a_louder_mechanical_floor() {
         render(&mut synth, 48_000);
         rms(&render(&mut synth, 48_000))
     };
-    let cold_floor = floor(&cold);
+    // The floor also carries the combustion rise ringing the block, and a
+    // cold charge burns slower: with friction taken out of both, the cold
+    // snapshot renders at a sixth of the warm one (0.00024 against 0.0014),
+    // which hides what the oil does. So the burn is held at the warm one and
+    // only the friction is the cold engine's.
+    let mut cold_oil = hot;
+    cold_oil.friction_mep = cold.friction_mep;
+    let cold_floor = floor(&cold_oil);
     let hot_floor = floor(&hot);
     assert!(
         cold_floor > 1.10 * hot_floor,
