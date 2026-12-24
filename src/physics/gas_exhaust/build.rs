@@ -88,6 +88,8 @@ pub struct ExhaustDucts {
     pub network: GasNetwork,
     /// The network's valve for each cylinder.
     pub valves: Vec<usize>,
+    /// Each cylinder's primary duct; the valve is on its left end.
+    pub primaries: Vec<usize>,
     /// Each bank's tailpipe duct; its right end is the mouth.
     pub tailpipes: Vec<usize>,
     pub ducts: Vec<DuctInfo>,
@@ -283,6 +285,7 @@ pub fn build(
     let outlet = exhaust.collector.outlet_area;
 
     let mut valves = vec![0; banks.len()];
+    let mut primaries = vec![0; banks.len()];
     let mut heads: Vec<Vec<(Port, PipeSection)>> = vec![Vec::new(); bank_count];
     for (cylinder, &bank) in banks.iter().enumerate() {
         let spec = if exhaust.primaries.is_empty() {
@@ -298,6 +301,7 @@ pub fn build(
             spec.wall_temperature,
         );
         valves[cylinder] = b.network.add_valve((id, End::Left));
+        primaries[cylinder] = id;
         heads[bank].push(((id, End::Right), spec));
     }
 
@@ -409,6 +413,7 @@ pub fn build(
     ExhaustDucts {
         network: b.network,
         valves,
+        primaries,
         tailpipes,
         ducts: b.ducts,
     }

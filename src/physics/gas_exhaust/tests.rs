@@ -296,3 +296,72 @@ mod engine {
 
     const TOLERANCE: f64 = 0.05;
 }
+
+mod jets {
+    use super::super::jet::*;
+
+    const R: f64 = 290.0;
+    const G: f64 = 1.33;
+
+    fn at(p1: f64, mass_flow: f64) -> Jet {
+        valve_jet(p1, 1_100.0, 101_325.0, G, R, mass_flow, 0.003)
+    }
+
+    #[test]
+    fn no_flow_makes_no_sound() {
+        assert_eq!(at(3.0e5, 0.0), Jet::default());
+        assert_eq!(at(101_325.0, 0.01), Jet::default());
+        assert_eq!(free_jet(0.0, 0.0, 0.06, 343.0).power, 0.0);
+        let mut noise = JetNoise::new(48_000.0, 7);
+        assert!((0..1_000).all(|_| noise.next(0.0, 1_000.0) == 0.0));
+    }
+
+    /// Power in proportion to the flow, and to the standard's efficiency of the
+    /// pressure ratio.
+    #[test]
+    fn power_follows_the_formula() {
+        let one = at(2.5e5, 0.01).power;
+        assert!((at(2.5e5, 0.02).power / one - 2.0).abs() < 1e-9);
+        // Choked, below a jet Mach number of root two:
+        // eta = 1e-4 M^(6.6 F_L^2) of mdot c^2 / 2.
+        let (p1, p2): (f64, f64) = (2.5e5, 101_325.0);
+        let critical = (2.0 / (G + 1.0)).powf(G / (G - 1.0));
+        let choking = p1 * (1.0 - 0.81 * (1.0 - critical));
+        let ratio = p1 / (critical * p1 / choking * p2);
+        let mach = (2.0 / (G - 1.0) * (ratio.powf((G - 1.0) / G) - 1.0)).sqrt();
+        assert!(mach > 1.0 && mach < std::f64::consts::SQRT_2, "{mach}");
+        let sonic = 2.0 * G * R * 1_100.0 / (G + 1.0);
+        let expected = 1e-4 * mach.powf(6.6 * 0.81) * 0.5 * 0.01 * sonic;
+        assert!(
+            (one / expected - 1.0).abs() < 1e-9,
+            "{one} against {expected}"
+        );
+        // Subsonic efficiency goes as M^3, so a small drop is far quieter.
+        assert!(at(1.1e5, 0.01).power < 0.05 * one);
+        // And the two regimes meet.
+        let meet = p2 / (1.0 - 0.81 * (1.0 - critical));
+        let below = at(meet * 0.999_999, 0.01).power;
+        let above = at(meet * 1.000_001, 0.01).power;
+        assert!((below / above - 1.0).abs() < 1e-3, "{below} {above}");
+        // Lighthill: the eighth power of speed with the flow in proportion.
+        let slow = free_jet(0.05, 50.0, 0.06, 343.0).power;
+        let fast = free_jet(0.10, 100.0, 0.06, 343.0).power;
+        assert!((fast / slow - 256.0).abs() < 1e-6);
+    }
+
+    /// The bands together hold what the standard's spectrum holds from 90 Hz to
+    /// 22 kHz, within what their overlap adds.
+    #[test]
+    fn the_noise_has_the_power_it_is_given_and_repeats_from_its_seed() {
+        let run = || {
+            let mut noise = JetNoise::new(48_000.0, 3);
+            (0..96_000)
+                .map(|_| noise.next(4.0, 2_000.0))
+                .collect::<Vec<_>>()
+        };
+        let x = run();
+        assert_eq!(x, run());
+        let square = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
+        assert!((2.0..8.0).contains(&square), "{square} against about 4");
+    }
+}
