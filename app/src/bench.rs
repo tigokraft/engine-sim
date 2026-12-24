@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use eframe::egui::{self, Align, ColorImage, Key, Layout, RichText};
+use eframe::egui::{
+    self, Align, Align2, Color32, ColorImage, FontId, Key, Layout, Pos2, Rect, RichText, Stroke,
+    StrokeKind, UiBuilder, Vec2,
+};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::vehicle::Gear;
 use rust_engine_sim::session::Session;
@@ -207,7 +210,7 @@ impl eframe::App for Bench {
         egui::Panel::right("readouts")
             .exact_size(280.0)
             .show(ui, |ui| readouts(ui, telemetry));
-        egui::CentralPanel::default().show(ui, |ui| tach::show(ui, telemetry));
+        egui::CentralPanel::default().show(ui, |ui| centre(ui, telemetry));
 
         if let Some(position) = set {
             self.pedal = position;
@@ -218,6 +221,60 @@ impl eframe::App for Bench {
         }
         ui.ctx().request_repaint_after(FRAME);
     }
+}
+
+/// Gap between the panes of the centre area [pt].
+const GAP: f32 = 6.0;
+
+/// The centre area: the rev counter with the torque and power graph beside it,
+/// and cylinder pressure with the spectrum below, the two lower panes equal.
+fn centre(ui: &mut egui::Ui, telemetry: &Telemetry) {
+    let area = ui.max_rect();
+    let width = area.width();
+    let top_height = (area.height() - GAP) / 2.0;
+    let bottom_top = area.top() + top_height + GAP;
+    // Square, at most 42 % of the centre width and half its height (a row is just under half).
+    let dial = (width * 0.42).min(top_height).max(0.0);
+    let half_width = ((width - GAP) / 2.0).max(0.0);
+
+    let dial_rect = Rect::from_min_size(area.min, Vec2::splat(dial));
+    let curve_rect = Rect::from_min_max(
+        Pos2::new(area.left() + dial + GAP, area.top()),
+        Pos2::new(area.right(), area.top() + top_height),
+    );
+    let pressure_rect = Rect::from_min_size(
+        Pos2::new(area.left(), bottom_top),
+        Vec2::new(half_width, top_height),
+    );
+    let spectrum_rect = Rect::from_min_size(
+        Pos2::new(area.left() + half_width + GAP, bottom_top),
+        Vec2::new(half_width, top_height),
+    );
+
+    ui.scope_builder(UiBuilder::new().max_rect(dial_rect), |ui| {
+        tach::show(ui, telemetry)
+    });
+    pane(ui, curve_rect, "torque and power");
+    pane(ui, pressure_rect, "cylinder pressure");
+    pane(ui, spectrum_rect, "spectrum");
+}
+
+/// An empty framed pane with its name in the middle, until its graph is drawn.
+fn pane(ui: &mut egui::Ui, rect: Rect, name: &str) {
+    let painter = ui.painter_at(rect);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, Color32::from_gray(70)),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        name,
+        FontId::proportional(14.0),
+        Color32::from_gray(120),
+    );
 }
 
 /// The column of numbers on the right, label left and value with unit right.
