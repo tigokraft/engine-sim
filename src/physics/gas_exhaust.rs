@@ -338,6 +338,21 @@ impl GasExhaust {
         }
     }
 
+    /// Cylinder `i` in the middle of a substep, `h` seconds on and at cycle
+    /// angle `at`, moved there by `flow` through its valve. Left at the start
+    /// of the substep it would lag the pipe by half of one, and an open valve
+    /// would feed the waves instead of only passing them.
+    fn halfway(&self, i: usize, flow: ValveFlow, h: f64, at: f64) -> ValveCylinder {
+        let now = self.state(&self.cylinders[i]);
+        let half = self.moved(i, &now, flow, h, at, at);
+        let burned = (half.burned / half.mass).clamp(0.0, 1.0);
+        if half.mass > 0.0 && half.energy > half.mass * self.gas.internal_energy(200.0, burned) {
+            self.state(&half)
+        } else {
+            now
+        }
+    }
+
     /// The fluctuation of cylinder `i`'s valve area at the present time, as a
     /// fraction of the area [-].
     ///
@@ -403,7 +418,11 @@ impl GasExhaust {
             let valve = self.ducts.valves[i];
             let mut fluctuation = 0.0;
             if self.cylinders[i].open {
-                let state = self.state(&self.cylinders[i]);
+                // The duct's faces are half a substep on, and so must the
+                // cylinder be, moved by what its valve last passed.
+                let flow = self.ducts.network.valve_flow(valve);
+                let ahead = wrap_cycle(angle + ahead);
+                let state = self.halfway(i, flow, 0.5 * self.last, ahead);
                 self.ducts.network.set_cylinder(valve, state);
                 if self.jet_noise {
                     let lift = self.valve.lift(angle + ahead);
@@ -442,14 +461,22 @@ impl GasExhaust {
         Ok(())
     }
 
-    /// Moves an open cylinder through `h` seconds: what its exhaust valve
-    /// passed, what its intake valve did during the overlap, its walls and its
-    /// piston.
-    fn exchange(&mut self, i: usize, exhaust: ValveFlow, h: f64) {
+    /// Cylinder `i` after `h` seconds: what its exhaust valve passed, what
+    /// its intake valve did during the overlap, its walls and its piston,
+    /// which ends at cycle angle `to`. The piston works against, and gas
+    /// pushed back leaves as, `middle`: the state half way, which makes the
+    /// step second order. The tables are read at `at`, the angle there.
+    fn moved(
+        &self,
+        i: usize,
+        middle: &ValveCylinder,
+        exhaust: ValveFlow,
+        h: f64,
+        at: f64,
+        to: f64,
+    ) -> Reservoir {
         let c = self.cylinders[i];
-        let state = self.state(&c);
-        let angle = wrap_cycle(self.crank - c.offset);
-        let cell = ((angle / CYCLE_ANGLE * PHASE_CELLS as f64) as usize).min(PHASE_CELLS - 1);
+        let cell = ((at / CYCLE_ANGLE * PHASE_CELLS as f64) as usize).min(PHASE_CELLS - 1);
         let (intake_flow, wall_loss) = if self.frame.disabled[i] {
             (
                 &self.frame.motored_intake_flow,
@@ -459,31 +486,46 @@ impl GasExhaust {
             (&self.frame.intake_flow, &self.frame.wall_loss)
         };
         let intake = intake_flow[cell] * h;
-        let volume = self.geometry.safe_volume(angle);
+        let volume = self.geometry.safe_volume(to);
 
-        let mut mass = c.mass - exhaust.mass * h + intake;
+        let mass = c.mass - exhaust.mass * h + intake;
         let mut energy = c.energy
             - exhaust.energy * h
             - wall_loss[cell] * h
-            - state.pressure * (volume - c.volume);
+            - middle.pressure * (volume - c.volume);
         let mut burned = c.burned - exhaust.burned * h;
         if intake >= 0.0 {
             energy += intake * self.gas.enthalpy(self.frame.intake_temperature, 0.0);
         } else {
-            energy += intake * self.gas.enthalpy(state.temperature, state.burned_fraction);
-            burned += intake * state.burned_fraction;
+            energy += intake
+                * self
+                    .gas
+                    .enthalpy(middle.temperature, middle.burned_fraction);
+            burned += intake * middle.burned_fraction;
         }
-        // A cylinder cannot be emptied: these only guard the arithmetic.
-        mass = mass.max(1e-9);
-        burned = burned.clamp(0.0, mass);
-        energy = energy.max(mass * self.gas.internal_energy(200.0, burned / mass));
+        Reservoir {
+            mass,
+            energy,
+            burned,
+            angle: to,
+            volume,
+            out: c.out + exhaust.mass * h,
+            ..c
+        }
+    }
 
-        let c = &mut self.cylinders[i];
-        c.mass = mass;
-        c.energy = energy;
-        c.burned = burned;
-        c.angle = angle;
-        c.volume = volume;
-        c.out += exhaust.mass * h;
+    /// Takes an open cylinder through the substep just taken, with exactly
+    /// what its valve passed in it.
+    fn exchange(&mut self, i: usize, exhaust: ValveFlow, h: f64) {
+        let angle = wrap_cycle(self.crank - self.cylinders[i].offset);
+        let at = wrap_cycle(angle - 0.5 * self.omega * h);
+        let middle = self.halfway(i, exhaust, 0.5 * h, at);
+        let mut c = self.moved(i, &middle, exhaust, h, at, angle);
+        // A cylinder cannot be emptied: these only guard the arithmetic.
+        c.mass = c.mass.max(1e-9);
+        c.burned = c.burned.clamp(0.0, c.mass);
+        let least = c.mass * self.gas.internal_energy(200.0, c.burned / c.mass);
+        c.energy = c.energy.max(least);
+        self.cylinders[i] = c;
     }
 }
