@@ -273,9 +273,12 @@ impl Field {
 /// H(s) = s (sqrt(kappa) + sqrt(b a2) s) / (1 + a1 s + a2 s^2)
 /// ```
 ///
-/// So `p = rho c (a / 2r) H u`, spread over a sphere, carries exactly the power
-/// `Re(Z) |U|^2` the load takes from the pipe; at long waves it is the monopole
-/// `rho dU/dt / (4 pi r)` of an unflanged mouth. Given the wave arriving
+/// With `rho c` of the gas at the lip and `rho0 c0` of the air outside,
+/// `p = sqrt(rho0 c0 rho c) (a / 2r) H u`, spread over a sphere of that air,
+/// carries exactly the power `Re(Z) |U|^2` the load takes from the pipe. In cold
+/// gas its long waves are the monopole `rho0 dU/dt / (4 pi r)` of an unflanged
+/// mouth; in hot gas they are `(rho c0 / (rho0 c))^(1/2) m^(1/2)` of that, the
+/// `m` of [`MouthLoad::heated`]. Given the wave arriving
 /// instead of the velocity, `u = 2 p+ / (rho c (1 + zeta))`, the same field is
 /// `H / (1 + zeta)`, a filter of the same order.
 ///
@@ -336,6 +339,8 @@ fn field_of(load: MouthLoad) -> ([f64; 2], [[f64; 2]; 2]) {
 pub struct Mouth {
     radius: f32,
     flanged: bool,
+    /// Temperature of the gas in the mouth over the air's [K].
+    excess: f64,
     sample_rate: f32,
     corner_hz: f32,
     gain: f32,
@@ -365,6 +370,7 @@ impl Mouth {
         let mut mouth = Self {
             radius,
             flanged,
+            excess: 0.0,
             sample_rate,
             corner_hz: corner,
             gain: radiation_gain(radius, REFERENCE_DISTANCE),
@@ -383,21 +389,31 @@ impl Mouth {
     fn set_field(&mut self) {
         // Samples in `a / c`, which is `1 / (2 pi f_c)`.
         let rate = f64::from(self.sample_rate / self.corner_hz) / std::f64::consts::TAU;
-        let (zeros, [flow, incident]) = field_of(MouthLoad::of(self.flanged));
+        let load = MouthLoad::of(self.flanged).heated(self.excess);
+        let (zeros, [flow, incident]) = field_of(load);
         self.from_flow.set(rate, zeros, flow);
         self.from_incident.set(rate, zeros, incident);
     }
 
+    /// Gives the solved field the load of gas `excess` kelvin hotter than the
+    /// air outside, keeping the filters' state. Call with [`Mouth::tune`].
+    pub fn heat(&mut self, excess: f64) {
+        self.excess = excess;
+        self.set_field();
+    }
+
     /// The pressure at [`REFERENCE_DISTANCE`] of a solved mouth [Pa], given
-    /// its volume flow `Q` as `rho_0 c Q / 2A`, the wave a pressure release
-    /// would have had arriving [Pa]. The solver has already loaded the flow.
+    /// its volume flow `Q` as `sqrt(rho0 c0 rho c) Q / 2A`, the air's `rho0 c0`
+    /// and the lip's `rho c`: in cold gas the wave a pressure release would
+    /// have had arriving [Pa]. The solver has already loaded the flow.
     #[inline(always)]
     pub(crate) fn radiate_flow(&mut self, wave: f32) -> f32 {
         self.from_flow.process(wave) * self.radius / REFERENCE_DISTANCE
     }
 
     /// The same for a wave [Pa] arriving at the mouth, which the load turns
-    /// part of back.
+    /// part of back. A wave in hot gas is given `sqrt(rho0 c0 / (rho c))` times
+    /// over.
     #[inline(always)]
     pub(crate) fn radiate_incident(&mut self, incident: f32) -> f32 {
         self.from_incident.process(incident) * self.radius / REFERENCE_DISTANCE

@@ -33,7 +33,7 @@ use isa::Isa;
 #[cfg(test)]
 use kernel::monotonised_central;
 use kernel::{Factors, Quad, Side, WallTerms};
-use mouth_load::{MouthLoad, Radiator};
+use mouth_load::{LipGas, MouthLoad, Radiator};
 
 use super::gas_junction::{bracketed_root, secant};
 
@@ -391,8 +391,11 @@ impl GasDuct {
         self.radiation[end as usize] = Some(Radiator::new(
             MouthLoad::of(flanged),
             radius,
-            self.gas.density(pressure, temperature, y),
-            (self.gas.gamma(temperature, y) * self.gas.r(y) * temperature).sqrt(),
+            LipGas {
+                density: self.gas.density(pressure, temperature, y),
+                sound_speed: (self.gas.gamma(temperature, y) * self.gas.r(y) * temperature).sqrt(),
+                excess: 0.0,
+            },
         ));
     }
 
@@ -402,6 +405,23 @@ impl GasDuct {
     pub fn set_inflow_loss(&mut self, end: End, k: f64) {
         assert!(k >= 0.0, "a loss coefficient cannot be negative");
         self.inflow_loss[end as usize] = k;
+    }
+
+    /// The gas the load of a radiating end is set from, which is what the sound
+    /// it radiates must use. An end that does not radiate has its face's gas,
+    /// as no hotter than outside.
+    pub fn lip_gas(&self, end: End) -> LipGas {
+        match &self.radiation[end as usize] {
+            Some(radiator) => radiator.gas,
+            None => {
+                let w = self.end_state(end);
+                LipGas {
+                    density: w.density,
+                    sound_speed: self.gas.sound_speed(&w),
+                    excess: 0.0,
+                }
+            }
+        }
     }
 
     pub fn set_wall(&mut self, wall: Wall) {
@@ -756,9 +776,25 @@ impl GasDuct {
             // a pipe at rest would settle its load by rounding noise.
             let cell = self.cell(self.end_cell(end));
             let u = end.outward() * self.end_state[end as usize].velocity;
-            let open = matches!(self.boundary[end as usize], Boundary::Open { .. });
-            if let (true, Some(radiator)) = (open, &mut self.radiation[end as usize]) {
-                radiator.advance(h, u, cell.density, self.gas.sound_speed(&cell));
+            if let (
+                Boundary::Open {
+                    temperature: outside,
+                    ..
+                },
+                Some(radiator),
+            ) = (
+                self.boundary[end as usize],
+                &mut self.radiation[end as usize],
+            ) {
+                let temperature =
+                    self.gas
+                        .temperature(cell.pressure, cell.density, cell.burned_fraction);
+                let lip = LipGas {
+                    density: cell.density,
+                    sound_speed: self.gas.sound_speed(&cell),
+                    excess: temperature - outside,
+                };
+                radiator.advance(h, u, lip);
             }
         }
         let Wall {

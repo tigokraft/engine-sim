@@ -64,14 +64,7 @@ pub struct CycleRecord {
     pub expelled: f64,
 }
 
-/// The gas at a mouth, as the radiation from it needs it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MouthGas {
-    /// [kg/m^3].
-    pub density: f64,
-    /// [m/s].
-    pub sound_speed: f64,
-}
+pub use crate::physics::gas_duct::mouth_load::LipGas as MouthGas;
 
 /// One valve's jet noise, made at the output rate and read between samples.
 #[derive(Debug, Clone)]
@@ -234,14 +227,12 @@ impl GasExhaust {
         duct.cell_area(duct.cells() - 1)
     }
 
-    /// The gas on a mouth's face.
+    /// The gas at a mouth's lip, as its load has it.
     pub fn mouth_gas(&self, bank: usize) -> MouthGas {
-        let duct = self.ducts.network.duct(self.ducts.tailpipes[bank]);
-        let w = duct.end_state(End::Right);
-        MouthGas {
-            density: w.density,
-            sound_speed: self.gas.sound_speed(&w),
-        }
+        self.ducts
+            .network
+            .duct(self.ducts.tailpipes[bank])
+            .lip_gas(End::Right)
     }
 
     /// What the last exhaust event of a cylinder moved, once one has finished.
