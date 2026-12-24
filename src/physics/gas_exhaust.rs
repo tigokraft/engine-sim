@@ -96,7 +96,7 @@ pub struct GasExhaust {
 
 impl GasExhaust {
     /// The exhaust of `block`, at rest at ambient pressure and wall
-    /// temperature, with the crank where the master's exhaust valve opens.
+    /// temperature, with the master crank at zero.
     pub fn new(block: &EngineBlock, sample_rate: f64, grid: Grid, open_cutout: bool) -> Self {
         let gas = Gas::from(block.model.gas.mixture);
         let ambient = Ambient {
@@ -111,7 +111,6 @@ impl GasExhaust {
             .map(|c| c.bank as usize % banks_fitted)
             .collect();
         let ducts = build::build(&block.exhaust, &banks, gas, ambient, grid, open_cutout);
-        let crank = block.model.valves.exhaust.open_angle;
         let cylinders = block
             .firing
             .cylinders
@@ -130,7 +129,7 @@ impl GasExhaust {
             valve: block.model.valves.exhaust,
             frame: ExhaustFrame::new(block),
             cylinders,
-            crank,
+            crank: 0.0,
             omega: 0.0,
             last: 0.0,
             time: 0.0,
