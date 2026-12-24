@@ -578,7 +578,9 @@ fn one_minus_exp<const EXACT: bool>(x: f64) -> f64 {
     if EXACT {
         -(-x).exp_m1()
     } else {
-        x * (1.0 - x / 2.0 * (1.0 - x / 3.0 * (1.0 - x / 4.0 * (1.0 - x / 5.0))))
+        // Multiplied by the reciprocals: a third and a fifth are not exact,
+        // and the compiler will not do it unasked.
+        x * (1.0 - x / 2.0 * (1.0 - x * (1.0 / 3.0) * (1.0 - x / 4.0 * (1.0 - x * 0.2))))
     }
 }
 
