@@ -7,6 +7,7 @@
 //! ```text
 //!   Up / W, Down / S   throttle, 0-100 %
 //!   SPACE              ignition cut — 2-step launch control, pops on the way out
+//!   E                  starter, for an engine that has stopped
 //!   1 - 6              inline-4, cross-plane V8, flat-plane V8, V10, V12, 2-rotor
 //!   M                  mute
 //!   Q / Esc            quit
@@ -340,6 +341,9 @@ fn simulation_thread(
                     // key being held down, so tracking it as a hold would either
                     // stutter with the auto-repeat delay or never release.
                     rig.driveline.manual_cut = !rig.driveline.manual_cut;
+                }
+                Ok(Command::StartEngine) => {
+                    rig.driveline.start_engine(&rig.preset, &mut rig.block);
                 }
                 Ok(Command::ToggleMute) => {
                     muted = !muted;

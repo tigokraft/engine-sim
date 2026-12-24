@@ -66,6 +66,8 @@ pub enum Command {
     CycleLimiterCut,
     /// Toggle cylinder health for cylinder index.
     ToggleCylinder(usize),
+    /// Put the starter back on an engine that has stopped.
+    StartEngine,
 }
 
 /// Something that happened to the simulation which the dashboard should show.

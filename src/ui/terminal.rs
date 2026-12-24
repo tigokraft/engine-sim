@@ -478,6 +478,7 @@ impl Dashboard {
                 Some(Command::Throttle(-THROTTLE_STEP))
             }
             KeyCode::Char(' ') => Some(Command::ToggleCut),
+            KeyCode::Char('e') | KeyCode::Char('E') => Some(Command::StartEngine),
             KeyCode::Char('m') | KeyCode::Char('M') => Some(Command::ToggleMute),
             KeyCode::Char('g') | KeyCode::Char('G') => Some(Command::ToggleExhaust),
             KeyCode::Char('v') | KeyCode::Char('V') => {
@@ -1929,6 +1930,7 @@ impl Dashboard {
         };
         let mut spans = Vec::new();
         spans.extend(key("↑/W ↓/S", "pedal"));
+        spans.extend(key("E", "start"));
         spans.extend(key("V", "layout"));
         spans.extend(key("TAB", "pane"));
         spans.extend(key("F1-F5", "views"));

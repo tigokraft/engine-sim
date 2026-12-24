@@ -36,6 +36,12 @@ fn the_documented_bindings_all_do_what_the_footer_says() {
         dashboard.on_key(press(KeyCode::Char(' '))),
         Some(Command::ToggleCut)
     );
+    for key in ['e', 'E'] {
+        assert_eq!(
+            dashboard.on_key(press(KeyCode::Char(key))),
+            Some(Command::StartEngine)
+        );
+    }
     assert_eq!(
         dashboard.on_key(press(KeyCode::Char('M'))),
         Some(Command::ToggleMute)
