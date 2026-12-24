@@ -945,6 +945,8 @@ mod tests {
             throttle: ThrottleLayout::Single { bore: 0.065 },
             airbox: None,
             snorkel: None,
+            filter_box: None,
+            tube: None,
             trumpet_flanged: false,
         };
         let fs = 48_000.0;
@@ -1004,6 +1006,8 @@ mod tests {
             throttle: ThrottleLayout::Single { bore: 0.065 },
             airbox: None,
             snorkel: None,
+            filter_box: None,
+            tube: None,
             trumpet_flanged: false,
         };
         let mut net = IntakeNetwork::new(&system, 1, 48_000.0);
@@ -1044,6 +1048,8 @@ mod tests {
             throttle: ThrottleLayout::IndividualBodies { bore: 0.045 },
             airbox: None,
             snorkel: None,
+            filter_box: None,
+            tube: None,
             trumpet_flanged: true,
         };
 
@@ -1053,6 +1059,8 @@ mod tests {
             throttle: ThrottleLayout::Single { bore: 0.065 },
             airbox: Some(crate::physics::PipeSection::new(0.20, 0.015, 300.0)),
             snorkel: Some(crate::physics::PipeSection::new(0.30, 0.003, 300.0)),
+            filter_box: None,
+            tube: None,
             trumpet_flanged: false,
         };
 
@@ -1292,6 +1300,8 @@ mod tests {
             throttle: ThrottleLayout::IndividualBodies { bore: 0.047 },
             airbox: boxed.then(|| PipeSection::from_diameter(0.50, 0.143, 300.0)),
             snorkel: boxed.then(|| PipeSection::from_diameter(0.40, 0.11, 300.0)),
+            filter_box: None,
+            tube: None,
             trumpet_flanged: false,
         }
     }
@@ -1442,6 +1452,8 @@ mod tests {
             throttle: ThrottleLayout::IndividualBodies { bore: 2.0 * radius },
             airbox: None,
             snorkel: None,
+            filter_box: None,
+            tube: None,
             trumpet_flanged: false,
         };
         let c = speed_of_sound(INTAKE_AIR_GAMMA, INTAKE_GAS_CONSTANT, 300.0);

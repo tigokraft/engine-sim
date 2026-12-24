@@ -380,6 +380,12 @@ pub struct IntakeSystem {
     pub airbox: Option<PipeSection>,
     /// Air inlet snorkel / feed tract from exterior atmosphere, if fitted.
     pub snorkel: Option<PipeSection>,
+    /// A filter box ahead of the airbox, the filter in its middle. Fitted
+    /// with `tube`, never without: the airbox is then the plenum and holds no
+    /// filter of its own.
+    pub filter_box: Option<PipeSection>,
+    /// The duct from the filter box to the airbox.
+    pub tube: Option<PipeSection>,
     /// Whether runner entries feature flared velocity stack trumpets.
     pub trumpet_flanged: bool,
 }
@@ -754,6 +760,8 @@ impl IntakeSystem {
             },
             airbox: Some(PipeSection::from_diameter(0.20, 0.070, 300.0)),
             snorkel: Some(PipeSection::from_diameter(0.35, 0.065, 300.0)),
+            filter_box: None,
+            tube: None,
             trumpet_flanged: true,
         }
     }

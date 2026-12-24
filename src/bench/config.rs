@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, CentrifugalVoicing, ImpulsiveSpec, Induction,
     MechanicalSpec, RootsVoicing, SourceRate, TurboVoicing, WastegateVoicing,
@@ -37,7 +38,6 @@ use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
     FASTEST_RAMP,
 };
-use crate::audio::listening::Listening;
 use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, Gearbox, RoadLoad};
 
@@ -487,6 +487,10 @@ pub struct IntakeConfig {
     pub throttle: ThrottleConfig,
     pub airbox: Option<PipeConfig>,
     pub snorkel: Option<PipeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_box: Option<PipeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tube: Option<PipeConfig>,
     #[serde(default)]
     pub trumpet_flanged: bool,
 }
@@ -1020,6 +1024,12 @@ impl EngineConfig {
         };
         let airbox = preset.intake.airbox.as_ref().map(PipeConfig::from_section);
         let snorkel = preset.intake.snorkel.as_ref().map(PipeConfig::from_section);
+        let filter_box = preset
+            .intake
+            .filter_box
+            .as_ref()
+            .map(PipeConfig::from_section);
+        let tube = preset.intake.tube.as_ref().map(PipeConfig::from_section);
 
         let intake = IntakeConfig {
             runners,
@@ -1027,6 +1037,8 @@ impl EngineConfig {
             throttle,
             airbox,
             snorkel,
+            filter_box,
+            tube,
             trumpet_flanged: preset.intake.trumpet_flanged,
         };
 
@@ -1047,20 +1059,23 @@ impl EngineConfig {
                     rattle_hz: w.rattle_hz,
                     level: w.level,
                 }),
-                hardware: preset.forced_induction.first().map(|(spec, banks, twin_scroll)| {
-                    debug_assert!(
-                        !*twin_scroll,
-                        "twin-scroll fitment is not yet expressible in the engine TOML"
-                    );
-                    debug_assert!(
-                        matches!(banks.as_slice(), [0] | [1]),
-                        "only a single-bank turbo fitment is expressible in the engine TOML"
-                    );
-                    Box::new(ForcedInductionHardwareConfig::from_spec(
-                        spec,
-                        preset.forced_induction.len() > 1,
-                    ))
-                }),
+                hardware: preset
+                    .forced_induction
+                    .first()
+                    .map(|(spec, banks, twin_scroll)| {
+                        debug_assert!(
+                            !*twin_scroll,
+                            "twin-scroll fitment is not yet expressible in the engine TOML"
+                        );
+                        debug_assert!(
+                            matches!(banks.as_slice(), [0] | [1]),
+                            "only a single-bank turbo fitment is expressible in the engine TOML"
+                        );
+                        Box::new(ForcedInductionHardwareConfig::from_spec(
+                            spec,
+                            preset.forced_induction.len() > 1,
+                        ))
+                    }),
             },
             Induction::RootsSupercharged { voice } => InductionConfig::RootsSupercharged {
                 belt_ratio: voice.belt_ratio,
@@ -1453,6 +1468,8 @@ impl EngineConfig {
         };
         let airbox = self.intake.airbox.as_ref().map(PipeConfig::to_section);
         let snorkel = self.intake.snorkel.as_ref().map(PipeConfig::to_section);
+        let filter_box = self.intake.filter_box.as_ref().map(PipeConfig::to_section);
+        let tube = self.intake.tube.as_ref().map(PipeConfig::to_section);
 
         let intake = IntakeSystem {
             runners,
@@ -1460,6 +1477,8 @@ impl EngineConfig {
             throttle,
             airbox,
             snorkel,
+            filter_box,
+            tube,
             trumpet_flanged: self.intake.trumpet_flanged,
         };
 
@@ -1615,6 +1634,11 @@ impl EnginePreset {
     /// Deserializes an [`EnginePreset`] from a TOML string.
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
         let config: EngineConfig = toml::from_str(s)?;
+        if config.intake.filter_box.is_some() != config.intake.tube.is_some() {
+            return Err(serde::de::Error::custom(
+                "[intake.filter_box] and [intake.tube] go together: fit both or neither",
+            ));
+        }
         Ok(config.to_preset())
     }
 

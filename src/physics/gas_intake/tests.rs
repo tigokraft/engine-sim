@@ -28,8 +28,16 @@ fn system(throttle: ThrottleLayout) -> IntakeSystem {
         throttle,
         airbox: Some(PipeSection::from_diameter(0.50, 0.143, 300.0)),
         snorkel: Some(PipeSection::from_diameter(0.40, 0.065, 300.0)),
+        filter_box: None,
+        tube: None,
         trumpet_flanged: false,
     }
+}
+
+/// Fits a filter box and the tube from it.
+fn fit_parts(geometry: &mut IntakeSystem) {
+    geometry.filter_box = Some(PipeSection::from_diameter(0.30, 0.206, 300.0));
+    geometry.tube = Some(PipeSection::from_diameter(0.35, 0.090, 300.0));
 }
 
 /// An inline row of `n` cylinders.
@@ -156,10 +164,13 @@ fn every_layout_builds() {
     let single = ThrottleLayout::Single { bore: 0.070 };
     let bodies = ThrottleLayout::IndividualBodies { bore: 0.048 };
     for throttle in [single, bodies] {
-        for airbox in [true, false] {
+        for (airbox, parts) in [(true, false), (true, true), (false, false), (false, true)] {
             for snorkel in [true, false] {
                 for forced in [true, false] {
                     let mut geometry = system(throttle);
+                    if parts {
+                        fit_parts(&mut geometry);
+                    }
                     if !airbox {
                         geometry.airbox = None;
                     }
@@ -506,4 +517,63 @@ fn a_short_end_of_the_box_is_part_of_the_chamber_beside_it() {
         (found / (airbox.area * airbox.length) - 1.0).abs() < 1e-9,
         "{found}"
     );
+}
+
+/// Volume of every duct but the runners and what lies between them and the
+/// plates, and of the chambers [m^3].
+fn tract_volume(ducts: &IntakeDucts, runners: usize) -> f64 {
+    let pipes: f64 = ducts
+        .ducts
+        .iter()
+        .skip(runners)
+        .map(|info| {
+            let duct = ducts.network.duct(info.duct);
+            duct.cells() as f64 * duct.dx() * duct.cell_area(0)
+        })
+        .sum();
+    let chambers: f64 = ducts
+        .places
+        .iter()
+        .map(|&id| ducts.network.junction_volume(id))
+        .sum();
+    pipes + chambers
+}
+
+#[test]
+fn a_filter_box_and_tube_keep_their_volume() {
+    let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    fit_parts(&mut geometry);
+    // A box short enough that both its ends are part of their chambers.
+    for length in [0.50, 0.20] {
+        geometry.airbox = Some(PipeSection::from_diameter(length, 0.2019, 300.0));
+        let ducts = build(
+            &geometry,
+            &row(4),
+            SPACING,
+            AIR,
+            AMBIENT,
+            Grid::default(),
+            false,
+        );
+        let inlet = geometry.snorkel.unwrap();
+        let mouth_end = 0.6133 * 0.5 * inlet.diameter() * inlet.area;
+        let sections = [
+            geometry.airbox,
+            geometry.filter_box,
+            geometry.tube,
+            Some(inlet),
+        ];
+        let expected: f64 = sections
+            .into_iter()
+            .flatten()
+            .map(|s| s.area * s.length)
+            .sum::<f64>()
+            + mouth_end;
+        // A runner is two ducts, one each side of its plate.
+        let found = tract_volume(&ducts, 8);
+        assert!(
+            (found / expected - 1.0).abs() < 1e-9,
+            "{found} m^3 against {expected}"
+        );
+    }
 }

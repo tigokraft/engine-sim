@@ -22,17 +22,24 @@
 //! - **Single body**: the runners open into the plenum, the plate follows it,
 //!   then the airbox and its inlet duct, whichever are fitted. With neither the
 //!   plate is the inlet, on a short pipe of its own bore.
+//! - **Filter box and tube**: the two go together. From the mouth the air then
+//!   passes the inlet duct, the box, the tube and the airbox, which is the
+//!   plenum: the duct along the banks behind individual bodies, the volume
+//!   upstream of a single one. Without an inlet duct the box's outer half is
+//!   the duct to the open air.
 //! - **Airbox without an inlet duct**: a box open over its whole section is a
 //!   pipe, so behind individual bodies its inlet end opens on the air, and
 //!   behind a single body it is built as the duct to the open air.
 //! - **Filter**: fitted with an airbox, the resistive sheet of
 //!   [`intake_voice`](crate::audio::intake_voice) at the box's section, on the
-//!   inlet side of the box. All the engine's air passes it.
+//!   inlet side of the box. With a filter box it is at that box's section,
+//!   between two ducts of half its length each. All the engine's air passes it.
 //! - **Plenums**: a boosted engine's, and a single body's, have a volume and no
 //!   length, so each is one chamber that everything opens into.
 //! - **Forced induction**: nothing ahead of the compressor is built. The plate
 //!   draws from a boundary held at the compressor's outlet pressure and
-//!   temperature, so there is no mouth.
+//!   temperature, so there is no mouth, and the airbox, filter box, tube and
+//!   inlet duct are all left out.
 //! - **Open end**: the duct is lengthened by the end correction and ends on the
 //!   ambient pressure.
 
@@ -189,6 +196,41 @@ impl Builder {
         self.open(mouth);
         ((from, End::Left), mouth)
     }
+
+    /// Everything between the open air and the airbox: the inlet duct, or a
+    /// filter box and tube with the inlet duct, if any, ahead of them. `None`
+    /// if none is fitted. Returns what [`Self::inlet`] does.
+    fn tract(&mut self, intake: &IntakeSystem, resistance: Option<f64>) -> Option<(Port, usize)> {
+        let flanged = intake.trumpet_flanged;
+        let Some((filter_box, tube)) = intake.filter_box.zip(intake.tube) else {
+            return intake
+                .snorkel
+                .map(|snorkel| self.inlet(snorkel, flanged, resistance));
+        };
+        let half = PipeSection::new(
+            0.5 * filter_box.length,
+            filter_box.area,
+            filter_box.wall_temperature,
+        );
+        let tube = self.duct(tube.length, tube.area, 1.0, tube.wall_temperature);
+        let near = self.duct(half.length, half.area, 1.0, half.wall_temperature);
+        self.network.join((tube, End::Right), (near, End::Left));
+        let (port, mouth) = match intake.snorkel {
+            Some(snorkel) => {
+                let far = self.duct(half.length, half.area, 1.0, half.wall_temperature);
+                let (port, mouth) = self.inlet(snorkel, flanged, None);
+                self.network.join((far, End::Right), port);
+                ((far, End::Left), mouth)
+            }
+            None => self.inlet(half, flanged, None),
+        };
+        let filter = self.network.add_restriction((near, End::Right), port);
+        if let Some(resistance) = resistance {
+            self.network
+                .set_restriction(filter, f64::INFINITY, resistance);
+        }
+        Some(((tube, End::Left), mouth))
+    }
 }
 
 /// Builds the network for the cylinders of `firing`, their runners taken from
@@ -268,8 +310,10 @@ pub fn build(
     let mut places = Vec::new();
     let mut box_ducts = Vec::new();
     let mut supply = None;
-    let filter = intake
-        .airbox
+    let parts = intake.filter_box.zip(intake.tube);
+    let filter = parts
+        .map(|(filter_box, _)| filter_box)
+        .or(intake.airbox)
         .map(|a| FILTER_MEDIUM_RAYLS as f64 / (FILTER_PLEAT_RATIO as f64 * a.area));
     let volume_of = |s: PipeSection| s.area * s.length;
 
@@ -321,33 +365,30 @@ pub fn build(
                         ports.push((duct, End::Left));
                     } else {
                         let near = at(0) - 0.5 * slice;
-                        match intake.snorkel {
-                            Some(snorkel) => {
-                                let last = (near >= shortest).then(|| {
-                                    let duct = b.duct(near, area, 1.0, wall);
-                                    box_ducts.push(duct);
-                                    duct
-                                });
-                                let (port, mouth) =
-                                    b.inlet(snorkel, intake.trumpet_flanged, filter);
-                                match last {
-                                    Some(last) => {
-                                        b.network.join((last, End::Right), port);
-                                        ports.push((last, End::Left));
-                                    }
-                                    None => {
-                                        merged += near;
-                                        ports.push(port);
-                                    }
+                        if parts.is_some() || intake.snorkel.is_some() {
+                            let last = (near >= shortest).then(|| {
+                                let duct = b.duct(near, area, 1.0, wall);
+                                box_ducts.push(duct);
+                                duct
+                            });
+                            let (port, mouth) =
+                                b.tract(intake, filter).expect("something is fitted");
+                            match last {
+                                Some(last) => {
+                                    b.network.join((last, End::Right), port);
+                                    ports.push((last, End::Left));
                                 }
-                                mouths.push(mouth);
+                                None => {
+                                    merged += near;
+                                    ports.push(port);
+                                }
                             }
-                            None => {
-                                let open = PipeSection::new(near, area, wall);
-                                let (port, mouth) = b.inlet(open, intake.trumpet_flanged, filter);
-                                ports.push(port);
-                                mouths.push(mouth);
-                            }
+                            mouths.push(mouth);
+                        } else {
+                            let open = PipeSection::new(near, area, wall);
+                            let (port, mouth) = b.inlet(open, intake.trumpet_flanged, filter);
+                            ports.push(port);
+                            mouths.push(mouth);
                         }
                     }
                     places.push(b.network.add_junction(area * (slice + merged), &ports));
@@ -370,7 +411,8 @@ pub fn build(
             let inner = b.duct(stub, area, 1.0, warm);
             ends.push((inner, End::Left));
             chamber = Some(b.network.add_junction(plenum_volume, &ends));
-            let fitted = !forced && (intake.airbox.is_some() || intake.snorkel.is_some());
+            let fitted =
+                !forced && (parts.is_some() || intake.airbox.is_some() || intake.snorkel.is_some());
             let beyond = if forced || fitted {
                 stub
             } else {
@@ -385,21 +427,23 @@ pub fn build(
             if forced {
                 supply = Some(outer);
             } else {
-                match (intake.airbox, intake.snorkel) {
-                    (Some(a), Some(snorkel)) => {
-                        let (port, mouth) = b.inlet(snorkel, intake.trumpet_flanged, filter);
+                match (intake.airbox, b.tract(intake, filter)) {
+                    (Some(a), Some((port, mouth))) => {
                         b.network.add_junction(volume_of(a), &[from, port]);
+                        mouths.push(mouth);
+                    }
+                    (None, Some((port, mouth))) => {
+                        b.network.join(from, port);
+                        mouths.push(mouth);
+                    }
+                    (Some(airbox), None) => {
+                        let (port, mouth) = b.inlet(airbox, intake.trumpet_flanged, filter);
+                        b.network.join(from, port);
                         mouths.push(mouth);
                     }
                     (None, None) => {
                         b.open(outer);
                         mouths.push(outer);
-                    }
-                    (airbox, snorkel) => {
-                        let section = snorkel.or(airbox).expect("one is fitted");
-                        let (port, mouth) = b.inlet(section, intake.trumpet_flanged, filter);
-                        b.network.join(from, port);
-                        mouths.push(mouth);
                     }
                 }
             }

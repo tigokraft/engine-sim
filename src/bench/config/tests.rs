@@ -96,3 +96,36 @@ fn engine_config_open_headers_mode_override() {
     // conversion leaves fitment untouched rather than forcing it on.
     assert!(!built.exhaust.cutout_fitted);
 }
+
+/// A filter box and its tube are kept by an engine file, and one without the
+/// other is refused.
+#[test]
+fn a_filter_box_and_tube_round_trip_and_go_together() {
+    let mut preset = EnginePreset::flat_plane_v8();
+    let section = |length, diameter| {
+        Some(crate::physics::plumbing::PipeSection::from_diameter(
+            length, diameter, 300.0,
+        ))
+    };
+    preset.intake.filter_box = section(0.30, 0.206);
+    preset.intake.tube = section(0.35, 0.090);
+    let loaded = EnginePreset::from_toml(&preset.to_toml().unwrap()).unwrap();
+    for (found, expected) in [
+        (loaded.intake.filter_box, preset.intake.filter_box),
+        (loaded.intake.tube, preset.intake.tube),
+    ] {
+        let (found, expected) = (found.unwrap(), expected.unwrap());
+        assert!((found.length - expected.length).abs() < 1e-12);
+        assert!((found.diameter() - expected.diameter()).abs() < 1e-12);
+    }
+    for tube in [true, false] {
+        let mut half = preset.clone();
+        if tube {
+            half.intake.filter_box = None;
+        } else {
+            half.intake.tube = None;
+        }
+        let error = EnginePreset::from_toml(&half.to_toml().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("go together"), "{error}");
+    }
+}
