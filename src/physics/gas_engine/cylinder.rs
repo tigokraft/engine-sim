@@ -410,3 +410,6 @@ impl GasCylinder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
