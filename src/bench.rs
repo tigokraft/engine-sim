@@ -2474,7 +2474,9 @@ impl Driveline {
         // twice for one pedal position. Takes effect on the block's next
         // `update`, same one-frame lag as every other quantity read here off
         // last cycle's ring.
-        block.throttle = effective;
+        // The idle valve reaches the cylinder through `idle_bypass`, so the
+        // plate is the driver's alone.
+        block.throttle = self.throttle;
 
         self.torque = block.mean_brake_torque(self.rpm);
         let drive = if self.is_cutting(block) {
