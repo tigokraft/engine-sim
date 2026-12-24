@@ -2244,3 +2244,16 @@ fn the_bmw_s65_file_is_the_engine_bmw_describes() {
     let gaps = preset.firing.bank_gaps(0);
     assert!(gaps.iter().any(|gap| (gap - gaps[0]).abs() > 1.0), "{gaps:?}");
 }
+
+/// Secondary pipes are kept by an engine file, not dropped on loading it.
+#[test]
+fn secondary_pipes_round_trip() {
+    let mut preset = EnginePreset::flat_plane_v8();
+    preset.exhaust.secondary = vec![crate::physics::plumbing::PipeSection::from_diameter(
+        0.5, 0.055, 700.0,
+    )];
+    let loaded = EnginePreset::from_toml(&preset.to_toml().unwrap()).unwrap();
+    assert_eq!(loaded.exhaust.secondary.len(), 1);
+    let pipe = loaded.exhaust.secondary[0];
+    assert!((pipe.length - 0.5).abs() < 1e-12 && (pipe.diameter() - 0.055).abs() < 1e-12);
+}

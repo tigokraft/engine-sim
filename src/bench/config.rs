@@ -403,6 +403,9 @@ pub enum SilencerConfig {
 pub struct ExhaustConfig {
     pub primaries: Vec<PipeConfig>,
     pub collector: CollectorConfig,
+    /// Pipes between each bank's collector and its silencers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<PipeConfig>,
     pub crossover: CrossoverConfig,
     pub silencers: Vec<SilencerConfig>,
     pub tailpipe: PipeConfig,
@@ -933,6 +936,12 @@ impl EngineConfig {
         let exhaust = ExhaustConfig {
             primaries,
             collector,
+            secondary: preset
+                .exhaust
+                .secondary
+                .iter()
+                .map(PipeConfig::from_section)
+                .collect(),
             crossover,
             silencers,
             tailpipe,
@@ -1329,7 +1338,12 @@ impl EngineConfig {
         let mut exhaust = ExhaustSystem {
             primaries,
             collector,
-            secondary: Vec::new(),
+            secondary: self
+                .exhaust
+                .secondary
+                .iter()
+                .map(PipeConfig::to_section)
+                .collect(),
             crossover,
             silencers,
             tailpipe,
