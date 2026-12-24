@@ -371,7 +371,8 @@ impl GasNetwork {
     /// Makes a duct a monolith of channels `channel_diameter` metres wide;
     /// see [`gas_elements`](super::gas_elements).
     pub fn add_monolith(&mut self, duct: usize, channel_diameter: f64) {
-        self.elements.add_monolith(duct, channel_diameter);
+        self.elements
+            .add_monolith(duct, &self.ducts[duct], channel_diameter);
     }
 
     /// Wraps a duct's perforated wall in `depth` metres of packing; see
