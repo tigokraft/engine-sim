@@ -67,6 +67,9 @@ pub const EXHAUST_PRANDTL: f64 = 0.72;
 /// Specific heat at constant pressure of exhaust gas [J/(kg K)].
 pub const EXHAUST_CP: f64 = 1_150.0;
 
+/// Valve lift over diameter below which the port is stirred by the valve jet [-].
+pub const PORT_JET_LIFT: f64 = 0.2;
+
 /// Enhancement of the gas-side film coefficient by flow pulsation [-].
 ///
 /// Dittus-Boelter describes steady pipe flow. Exhaust flow is not steady: it
@@ -305,6 +308,54 @@ pub fn gas_film_coefficient(mass_flow: f64, diameter: f64) -> f64 {
     PULSATION_ENHANCEMENT * nusselt * EXHAUST_CONDUCTIVITY / d
 }
 
+/// Film coefficient in the exhaust port behind a valve [W/(m^2 K)].
+///
+/// J. A. Caton's port correlations (MIT, 1979; Caton and Heywood, Int. J. Heat
+/// Mass Transfer 24, 1981), as restated in section 3.1 of the MIT thesis "A
+/// computer model for the heat losses in the exhaust manifold of an internal
+/// combustion engine", <https://dspace.mit.edu/handle/1721.1/100066>.
+///
+/// Below a lift of 0.2 valve diameters the gas enters as a jet that stirs the
+/// whole port, and `Nu` follows the Reynolds number of the jet, on the valve's
+/// diameter and the velocity through it:
+///
+/// ```text
+/// opening:  Nu = 0.4 Re_j^0.6
+/// closing:  Nu = 0.5 Re_j^0.5
+/// ```
+///
+/// Above it the port runs as a pipe, `Nu = 0.023 Re^0.8 Pr^0.3`. The source
+/// also has entrance, bend and roughness factors, which need a port shape no
+/// engine here gives and are left at one. `flow_area` is the open area of all
+/// the valves that feed the port.
+pub fn port_film_coefficient(
+    mass_flow: f64,
+    lift: f64,
+    opening: bool,
+    valve_diameter: f64,
+    flow_area: f64,
+    port_diameter: f64,
+) -> f64 {
+    let flow = mass_flow.abs();
+    if lift < PORT_JET_LIFT * valve_diameter {
+        if flow_area <= 0.0 {
+            return 0.0;
+        }
+        // rho V_j = m_dot / A, so no density is needed.
+        let reynolds = flow * valve_diameter / (flow_area * EXHAUST_VISCOSITY);
+        let nusselt = if opening {
+            0.4 * reynolds.powf(0.6)
+        } else {
+            0.5 * reynolds.sqrt()
+        };
+        nusselt * EXHAUST_CONDUCTIVITY / valve_diameter
+    } else {
+        let reynolds = 4.0 * flow / (PI * port_diameter * EXHAUST_VISCOSITY);
+        let nusselt = 0.023 * reynolds.powf(0.8) * EXHAUST_PRANDTL.powf(0.3);
+        nusselt * EXHAUST_CONDUCTIVITY / port_diameter
+    }
+}
+
 /// Gas temperature leaving a pipe section whose wall sits at `wall` [K].
 ///
 /// The steady constant-wall-temperature tube solution:
@@ -389,15 +440,20 @@ impl SectionThermal {
         }
     }
 
+    /// Gas temperature leaving the section for a stream entering at `inlet`,
+    /// with the wall as it stands [K].
+    pub fn outlet(&self, inlet: f64, mass_flow: f64) -> f64 {
+        let film = gas_film_coefficient(mass_flow, self.diameter);
+        outlet_temperature(inlet, self.wall.temperature, mass_flow, film, self.area)
+    }
+
     /// Advances the wall by one frame under a gas stream entering at `inlet`.
     ///
     /// Returns the gas temperature at the outlet, which is the next section's
     /// inlet. This is the whole of the gradient: each section takes what its own
     /// length, bore and flow let it take, and hands the rest downstream.
     pub fn integrate(&mut self, dt: f64, inlet: f64, mass_flow: f64) -> f64 {
-        let film = gas_film_coefficient(mass_flow, self.diameter);
-        self.gas_outlet =
-            outlet_temperature(inlet, self.wall.temperature, mass_flow, film, self.area);
+        self.gas_outlet = self.outlet(inlet, mass_flow);
         let heat = stream_heat(mass_flow, inlet, self.gas_outlet);
         self.wall.integrate(dt, heat);
         self.gas_outlet
@@ -792,6 +848,29 @@ mod tests {
         // Halve the flow and the same pipe takes more out of it.
         let slower = outlet_temperature(1_100.0, 900.0, 0.0068, h, area);
         assert!(slower < out, "less flow must be cooled further");
+    }
+
+    #[test]
+    fn the_port_film_follows_catons_three_flow_regimes() {
+        let (valve, area, port) = (0.03, 3.0e-4, 0.042);
+        let film =
+            |flow, lift, opening| port_film_coefficient(flow, lift, opening, valve, area, port);
+        // Doubling the flow raises each by two to its Reynolds exponent.
+        for (lift, opening, exponent) in
+            [(0.003, true, 0.6), (0.003, false, 0.5), (0.010, true, 0.8)]
+        {
+            approx(
+                film(0.04, lift, opening) / film(0.02, lift, opening),
+                2.0_f64.powf(exponent),
+                1e-9,
+            );
+        }
+        let jet = 0.02 * valve / (area * EXHAUST_VISCOSITY);
+        approx(
+            film(0.02, 0.003, true),
+            0.4 * jet.powf(0.6) * EXHAUST_CONDUCTIVITY / valve,
+            1e-9,
+        );
     }
 
     #[test]

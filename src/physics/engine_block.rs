@@ -37,7 +37,9 @@ use crate::physics::cylinder::{deg, wrap_cycle, CylinderGeometry, GasProperties,
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 use crate::physics::scatter::{imep_cov, CombustionScatter, BACKFLOW_BURNED_SHARE};
-use crate::physics::thermal::{EngineThermal, OilViscosity};
+use crate::physics::thermal::{
+    outlet_temperature, port_film_coefficient, EngineThermal, OilViscosity,
+};
 use crate::physics::thermodynamics::crossed;
 use crate::physics::thermodynamics::PortFlows as ValveFlows;
 use crate::physics::thermodynamics::{
@@ -1378,23 +1380,57 @@ struct PortFlows {
 impl PortFlows {
     /// The master's mean flows over an interval, from the solver's own steps.
     ///
-    /// Takes a step's mean flux through each valve, the cylinder temperature
-    /// and the step's share of the interval.
-    fn add_step(&mut self, ports: ValveFlows, temperature: f64, weight: f64) {
+    /// Takes a step's mean flux through each valve, the temperature of the
+    /// gas and the step's share of the interval. Exhaust out is at the port's
+    /// exit; the intake's backflow is at the cylinder's.
+    fn add_step(&mut self, ports: ValveFlows, cylinder: f64, port_exit: f64, weight: f64) {
         let out = -ports.exhaust * weight;
         self.exhaust_net += out;
         if out > 0.0 {
             self.exhaust_out += out;
-            self.exhaust_enthalpy += out * temperature;
+            self.exhaust_enthalpy += out * port_exit;
         }
         let into = ports.intake * weight;
         if into >= 0.0 {
             self.intake_forward += into;
         } else {
             self.intake_reversion += into;
-            self.reversion_enthalpy += into * temperature;
+            self.reversion_enthalpy += into * cylinder;
         }
     }
+}
+
+/// Temperature at the port's exit of gas leaving a cylinder [K].
+///
+/// `flow` is outward [kg/s] and `theta` the cylinder's own crank angle, which
+/// says how far the valve is open. The port is taken to have the bore of the
+/// valves' combined seat area and, an estimate, to be one cylinder bore long:
+/// from the valve to the face of a head half as wide again as the bore. Its
+/// wall is the head's.
+fn port_exit_temperature(model: &CylinderModel, theta: f64, flow: f64, temperature: f64) -> f64 {
+    if flow <= 0.0 {
+        return temperature;
+    }
+    let valve = &model.valves.exhaust;
+    let bore = valve.diameter * f64::from(valve.count).sqrt();
+    let film = port_film_coefficient(
+        flow,
+        valve.lift(theta),
+        wrap_cycle(theta - valve.open_angle) < 0.5 * valve.duration,
+        valve.diameter,
+        valve.effective_area(theta),
+        bore,
+    );
+    if film <= 0.0 {
+        return temperature;
+    }
+    outlet_temperature(
+        temperature,
+        model.heat.wall_temperature,
+        flow,
+        film,
+        PI * bore * model.geometry.bore,
+    )
 }
 
 /// Everything the block reports after one frame.
@@ -1540,6 +1576,11 @@ pub struct EngineBlock {
     /// The master's charge at its last intake valve close [kg]; `None` until
     /// a valve has closed.
     trapped_mass: Option<f64>,
+    /// Gas temperature at the exhaust port's exit, over the last cycle that
+    /// passed any [K].
+    port_temperature: f64,
+    /// Temperature of the gas leaving the cylinder, over the same cycle [K].
+    valve_face_temperature: f64,
 }
 
 impl EngineBlock {
@@ -1641,6 +1682,8 @@ impl EngineBlock {
             exhaust_mass_fed: 0.0,
             knock_counted: false,
             trapped_mass: None,
+            port_temperature: 900.0,
+            valve_face_temperature: 900.0,
         }
     }
 
@@ -1893,8 +1936,10 @@ impl EngineBlock {
         // The master is cylinder 1, which lives on bank 0.
         if let Some(bank) = self.exhaust_banks.first() {
             ports.exhaust.pressure = bank.port_pressure();
-            ports.exhaust.temperature = bank.plenum.temperature;
         }
+        // Gas drawn back through the valve is what the cylinder has just left
+        // at its face, not what has cooled its way to the collector.
+        ports.exhaust.temperature = self.valve_face_temperature;
         ports
     }
 
@@ -2082,7 +2127,13 @@ impl EngineBlock {
                         knocked_cycles += 1;
                     }
                     let share = travelled / take;
-                    own.add_step(ports_mean, st.cylinder.temperature, share);
+                    let exit = port_exit_temperature(
+                        model,
+                        theta,
+                        -ports_mean.exhaust,
+                        st.cylinder.temperature,
+                    );
+                    own.add_step(ports_mean, st.cylinder.temperature, exit, share);
                     ring.record_step(previous_theta, theta, sample);
                     ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
                 },
@@ -2109,7 +2160,18 @@ impl EngineBlock {
                         let theta = st.cylinder.theta;
                         let sample = phase_sample(model, st, &flows, ports_mean);
                         let travelled = (theta - previous_theta).rem_euclid(CYCLE_ANGLE);
-                        motored_own.add_step(ports_mean, st.cylinder.temperature, travelled / take);
+                        let exit = port_exit_temperature(
+                            model,
+                            theta,
+                            -ports_mean.exhaust,
+                            st.cylinder.temperature,
+                        );
+                        motored_own.add_step(
+                            ports_mean,
+                            st.cylinder.temperature,
+                            exit,
+                            travelled / take,
+                        );
                         ring.record_step(previous_theta, theta, sample);
                         ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
                     },
@@ -2241,7 +2303,9 @@ impl EngineBlock {
             flows.exhaust_net += out;
             if out > 0.0 {
                 flows.exhaust_out += out;
-                flows.exhaust_enthalpy += out * sample.temperature;
+                let theta = (((cell - 1) % PHASE_CELLS) as f64 + 0.5).to_radians();
+                flows.exhaust_enthalpy += out
+                    * port_exit_temperature(&self.model, theta, out / weight, sample.temperature);
             }
 
             let then = ring.intake_pressure(cell - 1).unwrap_or(plenum);
@@ -2298,10 +2362,11 @@ impl EngineBlock {
         } else {
             0.0
         };
-        let port_temperature = self
-            .exhaust_banks
-            .first()
-            .map_or(self.environment.temperature, |bank| bank.plenum.temperature);
+        if port_flow > 0.0 {
+            self.port_temperature = self.port_exit_mean();
+            self.valve_face_temperature = self.cylinder_out_mean();
+        }
+        let port_temperature = self.port_temperature;
 
         let banks = self.firing.bank_count().max(1);
         self.thermal.integrate(
@@ -2315,6 +2380,43 @@ impl EngineBlock {
 
         let area = self.model.heat.mean_surface_area(&self.model.geometry);
         self.model.heat.wall_temperature = self.thermal.wall_temperature(chamber_heat, area);
+    }
+
+    /// Mass-averaged temperature of the gas leaving the master's exhaust port
+    /// over the logged cycle [K].
+    pub fn port_exit_mean(&self) -> f64 {
+        let mut mass = 0.0;
+        let mut heat = 0.0;
+        for (cell, sample) in self.ring.cells().iter().enumerate() {
+            let out = -sample.exhaust_flow;
+            if out > 0.0 {
+                let theta = (cell as f64 + 0.5).to_radians();
+                mass += out;
+                heat += out * port_exit_temperature(&self.model, theta, out, sample.temperature);
+            }
+        }
+        if mass > 0.0 {
+            heat / mass
+        } else {
+            self.port_temperature
+        }
+    }
+
+    /// Mass-averaged temperature of the gas leaving the master cylinder over
+    /// the logged cycle [K].
+    fn cylinder_out_mean(&self) -> f64 {
+        let mut mass = 0.0;
+        let mut heat = 0.0;
+        for sample in self.ring.cells() {
+            let out = (-sample.exhaust_flow).max(0.0);
+            mass += out;
+            heat += out * sample.temperature;
+        }
+        if mass > 0.0 {
+            heat / mass
+        } else {
+            self.valve_face_temperature
+        }
     }
 
     /// Sets the dressed block mass, resizing the thermal mass that follows it.
@@ -2404,7 +2506,7 @@ impl EngineBlock {
         // rather than diluting down with whatever the baseline flow's own
         // enthalpy happens to be.
         let anti_lag_active = self.ecu.is_anti_lag_active(self.throttle, rpm);
-        let flows: Vec<PortFlows> = (0..self.firing.len())
+        let mut flows: Vec<PortFlows> = (0..self.firing.len())
             .map(|i| {
                 if self.firing.cylinders[i].firing_offset == 0.0 {
                     if self.is_cylinder_live(i) {
@@ -2417,6 +2519,20 @@ impl EngineBlock {
                 }
             })
             .collect();
+        // Each primary takes its share of the heat before its stream reaches
+        // the collector, at the flow the primary's own wall is warmed by in
+        // `ExhaustThermal`.
+        let primaries = &self.thermal.exhaust.primaries;
+        let primary_flow =
+            self.cylinder_mean(|ring| ring.cycle_mean(|s| (-s.exhaust_flow).max(0.0)));
+        for (i, flow) in flows.iter_mut().enumerate() {
+            if let Some(primary) = primaries.get(i % primaries.len().max(1)) {
+                if flow.exhaust_out > 1e-12 {
+                    let inlet = flow.exhaust_enthalpy / flow.exhaust_out;
+                    flow.exhaust_enthalpy = flow.exhaust_out * primary.outlet(inlet, primary_flow);
+                }
+            }
+        }
         let bank_flux: Vec<BankFlux> = (0..self.exhaust_banks.len() as u8)
             .map(|bank| {
                 let mut flux = 0.0;
