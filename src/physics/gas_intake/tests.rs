@@ -1,4 +1,8 @@
 use super::build::*;
+use super::GasIntake;
+use crate::bench::EnginePreset;
+use crate::environment::Environment;
+use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::{Ideal, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
@@ -156,5 +160,142 @@ fn every_layout_builds() {
                 }
             }
         }
+    }
+}
+
+const RATE: f64 = 48_000.0;
+
+fn s65() -> EnginePreset {
+    EnginePreset::from_file("engines/bmw_s65.toml").unwrap()
+}
+
+/// The block at a held speed, and its intake run alongside for `cycles`.
+fn settled(
+    preset: &EnginePreset,
+    rpm: f64,
+    throttle: f64,
+    cycles: f64,
+) -> (EngineBlock, GasIntake) {
+    let mut block = preset.block(Environment::default());
+    block.throttle = throttle;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, rpm);
+    }
+    let mut intake = GasIntake::new(&block, RATE, Grid::default());
+    intake.set_cycle_hz(rpm / 120.0);
+    run(&mut block, &mut intake, rpm, cycles * 120.0 / rpm);
+    (block, intake)
+}
+
+/// Runs both for `seconds` more.
+fn run(block: &mut EngineBlock, intake: &mut GasIntake, rpm: f64, seconds: f64) {
+    let mut flow = vec![0.0; intake.mouths()];
+    let end = intake.time() + seconds;
+    let mut sample = 0;
+    while intake.time() < end {
+        if sample % 200 == 0 {
+            block.update(1.0 / 240.0, rpm);
+            intake.update(block);
+        }
+        intake.next_sample(&mut flow).unwrap();
+        sample += 1;
+    }
+}
+
+#[test]
+fn what_comes_in_the_mouth_goes_through_the_valves() {
+    let preset = s65();
+    for rpm in [3000.0, 5000.0, 7000.0] {
+        let (mut block, mut intake) = settled(&preset, rpm, 1.0, 12.0);
+        let (taken, delivered) = intake.tallies();
+        run(&mut block, &mut intake, rpm, 30.0 * 120.0 / rpm);
+        let (taken, delivered) = (intake.tallies().0 - taken, intake.tallies().1 - delivered);
+        println!("{rpm} rpm: mouth {taken:.5} kg, valves {delivered:.5} kg");
+        assert!(delivered > 0.0);
+        assert!(
+            (taken / delivered - 1.0).abs() < 0.01,
+            "{rpm} rpm: mouth {taken} against valves {delivered}"
+        );
+    }
+}
+
+#[test]
+fn the_filling_at_3000_rpm_matches_the_blocks() {
+    let preset = s65();
+    for rpm in [3000.0, 5000.0, 7000.0] {
+        let (block, intake) = settled(&preset, rpm, 1.0, 20.0);
+        let n = block.firing.len();
+        let trapped: f64 = (0..n)
+            .map(|i| intake.cycle_record(i).unwrap().at_closing)
+            .collect::<Vec<_>>()
+            .iter()
+            .sum::<f64>()
+            / n as f64;
+        let theirs = block
+            .ring
+            .sample(block.model.valves.intake.close_angle())
+            .mass;
+        println!("{rpm} rpm: trapped {trapped:.6} kg, block {theirs:.6} kg");
+        if rpm == 3000.0 {
+            for i in 0..n {
+                let ours = intake.cycle_record(i).unwrap().at_closing;
+                assert!(
+                    (ours / theirs - 1.0).abs() < 0.10,
+                    "cylinder {i}: {ours} against {theirs}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shut_throttle_pulls_a_vacuum() {
+    for name in ["bmw_s65", "cross_plane_v8"] {
+        let preset = EnginePreset::from_file(format!("engines/{name}.toml")).unwrap();
+        let (mut block, mut intake) = settled(&preset, 3000.0, 0.0, 30.0);
+        // The mean over a cycle at the valve: what a manifold gauge would read.
+        let (mut sum, mut low, mut high, mut count) = (0.0, f64::INFINITY, 0.0f64, 0);
+        for _ in 0..(RATE * 120.0 / 3000.0) as usize {
+            run(&mut block, &mut intake, 3000.0, 0.5 / RATE);
+            let p = intake.port_pressure(0);
+            sum += p;
+            low = low.min(p);
+            high = high.max(p);
+            count += 1;
+        }
+        let port = sum / f64::from(count);
+        println!(
+            "{name}: port mean {port:.0} Pa ({low:.0} to {high:.0}), block plenum {:.0} Pa",
+            block.intake.pressure()
+        );
+        assert!(port < 0.6 * block.environment.pressure, "{name}: {port} Pa");
+    }
+}
+
+#[test]
+fn every_preset_runs_a_second() {
+    for preset in EnginePreset::catalogue()
+        .into_iter()
+        .chain(EnginePreset::gt3_cup_collection())
+    {
+        let mut block = preset.block(Environment::default());
+        block.throttle = 1.0;
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, 3000.0);
+        }
+        let mut intake = GasIntake::new(&block, RATE, Grid::default());
+        intake.set_cycle_hz(3000.0 / 120.0);
+        let mut flow = vec![0.0; intake.mouths()];
+        let started = std::time::Instant::now();
+        for sample in 0..48_000 {
+            if sample % 200 == 0 {
+                block.update(1.0 / 240.0, 3000.0);
+                intake.update(&block);
+            }
+            if let Err(error) = intake.next_sample(&mut flow) {
+                panic!("{}: {error} at sample {sample}", preset.name);
+            }
+        }
+        println!("{}: {:.1} s", preset.name, started.elapsed().as_secs_f64());
     }
 }
