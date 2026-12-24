@@ -36,6 +36,8 @@ pub mod intake;
 pub mod plumbing;
 pub mod rotor;
 pub mod scatter;
+#[cfg(test)]
+mod straight_pipe_tests;
 pub mod thermal;
 pub mod thermodynamics;
 pub mod turbine;
