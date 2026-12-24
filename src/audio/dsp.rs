@@ -832,8 +832,8 @@ pub struct MechanicalSpec {
 impl Default for MechanicalSpec {
     fn default() -> Self {
         Self {
-            intake_valve: Some(ImpulsiveSpec::per_cylinder(0.50)),
-            exhaust_valve: Some(ImpulsiveSpec::per_cylinder(0.50)),
+            intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
+            exhaust_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
             piston_slap: Some(ImpulsiveSpec::per_cylinder(0.40)),
             injector: Some(ImpulsiveSpec::per_cylinder(0.35)),
             timing_chain: Some(ImpulsiveSpec::order(19.0, 0.25)),
@@ -857,8 +857,8 @@ impl MechanicalSpec {
     /// torque reversals the pump puts through it — and a gear train sings.
     pub fn diesel() -> Self {
         Self {
-            intake_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
-            exhaust_valve: Some(ImpulsiveSpec::per_cylinder(0.65)),
+            intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
+            exhaust_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
             piston_slap: Some(ImpulsiveSpec::per_cylinder(0.80)),
             injector: Some(ImpulsiveSpec::per_cylinder(1.00)),
             timing_chain: None,
