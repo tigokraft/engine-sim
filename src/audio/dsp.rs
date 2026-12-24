@@ -99,6 +99,7 @@ use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
 use crate::audio::structure::{combustion_drive, shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
+use crate::physics::burn;
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
 use crate::physics::engine_block::bank_angle;
 use crate::physics::engine_block::EngineBlock;
@@ -363,6 +364,11 @@ pub struct EngineSnapshot {
     /// BDC, where the box is at its largest, and it shrinks from there as the
     /// piston comes up the bore under the open valve.
     pub cylinder_volume: [f32; CYCLE_TABLE],
+    /// How much later than the solved cycle each cylinder's present cycle
+    /// burns [cycle].
+    pub burn_shift: [f32; MAX_CYLINDERS],
+    /// Its burn duration over the solved one [-].
+    pub burn_scale: [f32; MAX_CYLINDERS],
     /// Intake then exhaust valve closing, in cycles after exhaust valve
     /// opening [-].
     pub valve_closing_phase: [f32; 2],
@@ -412,6 +418,8 @@ impl Default for EngineSnapshot {
             peak_cylinder_pressure: 0.0,
             indicated_torque: 0.0,
             inertia: 0.25,
+            burn_shift: [0.0; MAX_CYLINDERS],
+            burn_scale: [1.0; MAX_CYLINDERS],
             valve_closing_phase: [440.0 / 720.0, 240.0 / 720.0],
             cylinder_pressure: [0.0; CYCLE_TABLE],
             exhaust_port_flow: [0.0; CYCLE_TABLE],
@@ -497,6 +505,20 @@ impl EngineSnapshot {
         guard!(peak_cylinder_pressure, 0.0, 50.0e6);
         guard!(indicated_torque, -500.0, 50_000.0);
         guard!(inertia, 0.010, 100.0);
+        for s in &mut self.burn_shift {
+            *s = if s.is_finite() {
+                s.clamp(-0.1, 0.1)
+            } else {
+                0.0
+            };
+        }
+        for s in &mut self.burn_scale {
+            *s = if s.is_finite() {
+                s.clamp(0.5, 2.0)
+            } else {
+                1.0
+            };
+        }
         for p in &mut self.valve_closing_phase {
             *p = if p.is_finite() {
                 p.rem_euclid(1.0)
@@ -1443,6 +1465,17 @@ impl Default for CycleTables {
     }
 }
 
+/// Central difference of a cycle table, per cycle.
+fn slope_of(table: &[f32; CYCLE_TABLE]) -> [f32; CYCLE_TABLE] {
+    let mut slope = [0.0f32; CYCLE_TABLE];
+    for (k, out) in slope.iter_mut().enumerate() {
+        let next = table[(k + 1) % CYCLE_TABLE];
+        let previous = table[(k + CYCLE_TABLE - 1) % CYCLE_TABLE];
+        *out = 0.5 * (next - previous) * CYCLE_TABLE as f32;
+    }
+    slope
+}
+
 impl CycleTables {
     /// Derives the playable curves from one physics frame.
     ///
@@ -1475,12 +1508,7 @@ impl CycleTables {
         // Central difference on the master pressure trace. The table wraps, so
         // the derivative does too — the compression stroke's rise is continuous
         // with the previous cycle's expansion, and there is no seam at EVO.
-        let mut pressure_slope = [0.0f32; CYCLE_TABLE];
-        for (k, slope) in pressure_slope.iter_mut().enumerate() {
-            let next = snapshot.cylinder_pressure[(k + 1) % CYCLE_TABLE];
-            let previous = snapshot.cylinder_pressure[(k + CYCLE_TABLE - 1) % CYCLE_TABLE];
-            *slope = 0.5 * (next - previous) * CYCLE_TABLE as f32;
-        }
+        let pressure_slope = slope_of(&snapshot.cylinder_pressure);
 
         Self {
             exhaust,
@@ -3431,6 +3459,9 @@ pub struct EngineSynth {
     /// Fixed geometry, so the area ratio and both references are collapsed into
     /// one multiply at construction rather than run per sample.
     combustion_scale: f32,
+    /// What each cylinder's burn phasing this cycle adds to the pressure
+    /// slope over the cycle [Pa/cycle].
+    burn_slope: Vec<[f32; CYCLE_TABLE]>,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
 }
@@ -3707,6 +3738,7 @@ impl EngineSynth {
             structure: StructuralPath::new(fs, &config.structure.modes()),
             knock_scale: 0.0,
             combustion_scale: combustion_drive(1.0, config.structure.bore as f32),
+            burn_slope: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             fade_in: Smoothed::new(0.0, fs, 0.015),
             config,
         };
@@ -3853,6 +3885,7 @@ impl EngineSynth {
             impacts.reset();
         }
         self.casting.reset();
+        self.burn_slope.fill([0.0; CYCLE_TABLE]);
         self.starter.reset();
         self.knock.reset();
         self.propagation.reset();
@@ -4157,6 +4190,7 @@ impl EngineSynth {
             let quiet = (tap.evo_phase + 0.5).rem_euclid(1.0);
             if (quiet - previous).rem_euclid(1.0) < increment && alive {
                 self.reroll_variation(index, depth);
+                self.rephase_burn(index);
             }
         }
 
@@ -4164,6 +4198,24 @@ impl EngineSynth {
             .phase_fixed
             .wrapping_add((increment * PHASE_ONE) as u32);
         true
+    }
+
+    /// Takes cylinder `index`'s next burn from the snapshot and works out
+    /// what it changes in the pressure slope. Called half a cycle from the
+    /// burn, where the change is zero.
+    fn rephase_burn(&mut self, index: usize) {
+        let mut change = [0.0f32; CYCLE_TABLE];
+        burn::rephase(
+            &self.snapshot.cylinder_pressure,
+            &self.snapshot.cylinder_volume,
+            self.snapshot.valve_closing_phase[0],
+            self.snapshot.burn_shift[index],
+            self.snapshot.burn_scale[index],
+            &mut change,
+        );
+        if let Some(slope) = self.burn_slope.get_mut(index) {
+            *slope = slope_of(&change);
+        }
     }
 
     /// Acoustic pressure this cycle's exhaust port launches at its peak flow [Pa].
@@ -4285,11 +4337,12 @@ impl EngineSynth {
             let cylinder = phase - tap.evo_phase;
             let combustion = cylinder - variation.phase_offset;
             self.excitations[index] = amplitude * self.cycle.exhaust_at(combustion, blend);
-            // The same retard applies to the structural path, and for the same
-            // reason: a cycle whose flame took longer to develop reaches the
-            // block late as well as reaching the port late.
+            // The block is driven at the bare cylinder phase, since a late
+            // flame does not move the compression stroke, plus what this
+            // cycle's own burn changes.
             if alive {
-                rise += self.cycle.pressure_slope_at(combustion, blend);
+                rise += self.cycle.pressure_slope_at(cylinder, blend)
+                    + CycleTables::read(&self.burn_slope[index], cylinder);
             }
             // Reciprocating inertia force, at the bare cylinder phase rather
             // than `combustion`'s: the piston does not wait for the flame to

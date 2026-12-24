@@ -125,6 +125,8 @@ fn loaded_snapshot() -> EngineSnapshot {
         intake_valve_area,
         cylinder_volume,
         valve_closing_phase: EngineSnapshot::default().valve_closing_phase,
+        burn_shift: [0.0; MAX_CYLINDERS],
+        burn_scale: [1.0; MAX_CYLINDERS],
         exhaust_manifold_pressure: TEST_MANIFOLD_PA,
         exhaust_cutout: false,
         anti_lag: false,
@@ -870,10 +872,41 @@ fn snapshot_stays_copy_and_free_of_indirection() {
 
     // Five cycle tables — pressure, the two port flows and the two valve
     // areas — the per-cylinder blowdown, intake flow and primary
-    // temperature arrays, twenty-four scalars and two bools sharing one
+    // temperature, burn shift and burn scale arrays, twenty-six scalars and
+    // two bools sharing one
     // padded word. Every byte accounted for is a byte that is not a pointer.
-    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 24 * 4 + 4;
+    let expected = 6 * CYCLE_TABLE * 4 + 5 * MAX_CYLINDERS * 4 + 26 * 4 + 4;
     assert_eq!(std::mem::size_of::<EngineSnapshot>(), expected);
+}
+
+#[test]
+fn a_cylinders_own_burn_reaches_the_block() {
+    // The same solved cycle, played with every burn on time and then with
+    // every burn late and slow. Only the block is listened to.
+    let block = |shift: f32, scale: f32| {
+        let mut config = SynthConfig::cross_plane_v8(FS);
+        config.exhaust_level = 0.0;
+        config.intake_level = 0.0;
+        config.mechanical_level = 0.0;
+        config.mechanical.intake_valve = None;
+        config.mechanical.exhaust_valve = None;
+        let mut synth = EngineSynth::new(config);
+        let mut snapshot = loaded_snapshot();
+        snapshot.burn_shift = [shift; MAX_CYLINDERS];
+        snapshot.burn_scale = [scale; MAX_CYLINDERS];
+        synth.set_snapshot(&snapshot);
+        render(&mut synth, 48_000);
+        render(&mut synth, 48_000)
+    };
+    let on_time = block(0.0, 1.0);
+    let late = block(8.0 / 720.0, 1.1);
+    let difference: Vec<f32> = on_time.iter().zip(&late).map(|(a, b)| a - b).collect();
+    assert!(
+        rms(&difference) > 0.01 * rms(&on_time),
+        "{} against {}",
+        rms(&difference),
+        rms(&on_time)
+    );
 }
 
 #[test]
@@ -915,6 +948,8 @@ fn nan_snapshot_cannot_reach_the_output() {
         intake_valve_area: [f32::NEG_INFINITY; CYCLE_TABLE],
         cylinder_volume: [f32::NAN; CYCLE_TABLE],
         valve_closing_phase: [f32::NAN; 2],
+        burn_shift: [f32::NAN; MAX_CYLINDERS],
+        burn_scale: [f32::INFINITY; MAX_CYLINDERS],
         exhaust_manifold_pressure: f32::NAN,
         exhaust_cutout: false,
         anti_lag: false,

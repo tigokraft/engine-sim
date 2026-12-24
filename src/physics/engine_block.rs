@@ -30,6 +30,7 @@
 use std::f64::consts::PI;
 
 use crate::environment::Environment;
+use crate::physics::burn;
 use crate::physics::control::{
     CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve, IDLE_ACTUATOR_LAG,
 };
@@ -1777,7 +1778,7 @@ impl EngineBlock {
             .get(bank_idx)
             .map_or(self.environment.pressure, |b| b.port_pressure());
         let burn = 1.0 + self.scatter.deviation(cylinder);
-        manifold_p + factor * burn * (fired_p - manifold_p)
+        manifold_p + factor * (burn * (fired_p - manifold_p) + self.scatter.evo_rise(cylinder))
     }
 
     /// Alias for [`cylinder_evo_pressure`].
@@ -2050,7 +2051,30 @@ impl EngineBlock {
                 }
             });
             self.scatter.draw(i, cov);
+            let rise = self.phasing_evo_rise(i);
+            self.scatter.set_evo_rise(i, rise);
         }
+    }
+
+    /// What a cylinder's drawn burn phasing adds to the pressure at exhaust
+    /// valve opening [Pa].
+    fn phasing_evo_rise(&self, cylinder: usize) -> f64 {
+        let valves = &self.model.valves;
+        let evo = valves.exhaust.open_angle;
+        let geometry = self.model.geometry;
+        let pressure = self.ring.downsample_from(evo, |s| s.pressure);
+        let volume = PhaseRing::downsample_angles_from(evo, |theta| geometry.safe_volume(theta));
+        let closing = wrap_cycle(valves.intake.close_angle() - evo) / CYCLE_ANGLE;
+        let mut change = [0.0f32; CYCLE_TABLE];
+        burn::rephase(
+            &pressure,
+            &volume,
+            closing as f32,
+            (self.scatter.burn_shift(cylinder) / CYCLE_ANGLE) as f32,
+            self.scatter.burn_scale(cylinder) as f32,
+            &mut change,
+        );
+        f64::from(change[0])
     }
 
     /// Residual fraction the burn sees: the solved one and the burned gas that

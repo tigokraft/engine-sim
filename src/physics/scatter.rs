@@ -14,6 +14,26 @@
 //! of the torque and the pressure it blows down with.
 
 use crate::physics::control::MAX_CYLINDERS;
+use std::f64::consts::PI;
+
+/// Standard deviation of the half-burned crank angle on a good charge at good
+/// load [rad]. Heywood, section 9.4, has it near 1.5 to 2 crank degrees; the
+/// low end, at which the peak pressure rate spreads by under a tenth.
+pub const PHASING_SD: f64 = 1.5 * PI / 180.0;
+
+/// Standard deviation of the burn's duration there, as a share of it [-]. An
+/// estimate.
+pub const DURATION_SD: f64 = 0.03;
+
+/// Widest spread of the half-burned angle, however ragged the charge [rad]. An
+/// estimate.
+pub const PHASING_SD_CEILING: f64 = 6.0 * PI / 180.0;
+
+/// Widest spread of the duration [-]. An estimate.
+pub const DURATION_SD_CEILING: f64 = 0.15;
+
+/// Correlation of a late or slow burn with less work [-]. An estimate.
+pub const PHASING_WORK_CORRELATION: f64 = 0.7;
 
 /// Coefficient of variation of IMEP on a good charge at good load [-].
 pub const COV_FLOOR: f64 = 0.012;
@@ -54,6 +74,14 @@ pub struct CombustionScatter {
     state: [u64; MAX_CYLINDERS],
     /// This cycle's work over the mean cycle's, less one, per cylinder [-].
     deviation: [f64; MAX_CYLINDERS],
+    /// Stream for the phasing, apart from the work's.
+    burn_state: [u64; MAX_CYLINDERS],
+    /// How much later than the mean this cycle burns [rad of crank].
+    shift: [f64; MAX_CYLINDERS],
+    /// This cycle's burn duration over the mean one's, less one [-].
+    stretch: [f64; MAX_CYLINDERS],
+    /// What that does to the pressure at exhaust valve opening [Pa].
+    evo_rise: [f64; MAX_CYLINDERS],
 }
 
 impl Default for CombustionScatter {
@@ -66,6 +94,10 @@ impl Default for CombustionScatter {
         Self {
             state,
             deviation: [0.0; MAX_CYLINDERS],
+            burn_state: state.map(|s| !s),
+            shift: [0.0; MAX_CYLINDERS],
+            stretch: [0.0; MAX_CYLINDERS],
+            evo_rise: [0.0; MAX_CYLINDERS],
         }
     }
 }
@@ -76,6 +108,29 @@ impl CombustionScatter {
         self.deviation.get(cylinder).copied().unwrap_or(0.0)
     }
 
+    /// How much later than the mean this cycle burns [rad of crank].
+    pub fn burn_shift(&self, cylinder: usize) -> f64 {
+        self.shift.get(cylinder).copied().unwrap_or(0.0)
+    }
+
+    /// This cycle's burn duration over the mean one's [-].
+    pub fn burn_scale(&self, cylinder: usize) -> f64 {
+        1.0 + self.stretch.get(cylinder).copied().unwrap_or(0.0)
+    }
+
+    /// What this cycle's phasing adds to the pressure at exhaust valve
+    /// opening [Pa].
+    pub fn evo_rise(&self, cylinder: usize) -> f64 {
+        self.evo_rise.get(cylinder).copied().unwrap_or(0.0)
+    }
+
+    /// Records what the drawn burn does at exhaust valve opening [Pa].
+    pub fn set_evo_rise(&mut self, cylinder: usize, rise: f64) {
+        if let Some(slot) = self.evo_rise.get_mut(cylinder) {
+            *slot = rise;
+        }
+    }
+
     /// Draws a cylinder's next cycle with coefficient of variation `cov`.
     ///
     /// A cycle can lose all of its work, which is a misfire, or gain as much
@@ -84,19 +139,36 @@ impl CombustionScatter {
         if cylinder >= MAX_CYLINDERS {
             return;
         }
-        // The sum of twelve uniforms is a unit normal to the accuracy wanted
-        // here, and is bounded.
-        let mut sum = -6.0;
-        for _ in 0..12 {
-            let mut x = self.state[cylinder];
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            self.state[cylinder] = x;
-            sum += (x >> 11) as f64 / (1u64 << 53) as f64;
-        }
-        self.deviation[cylinder] = (cov * sum).clamp(-1.0, 1.0);
+        let work = normal(&mut self.state[cylinder]);
+        self.deviation[cylinder] = (cov * work).clamp(-1.0, 1.0);
+
+        // The phasing spreads as the work does: by the same factor over its
+        // good-load value.
+        let growth = cov / COV_FLOOR;
+        let own = (1.0 - PHASING_WORK_CORRELATION.powi(2)).sqrt();
+        let mut linked =
+            || own * normal(&mut self.burn_state[cylinder]) - PHASING_WORK_CORRELATION * work;
+        let late = linked();
+        let slow = linked();
+        self.shift[cylinder] = (PHASING_SD * growth).min(PHASING_SD_CEILING) * late;
+        self.stretch[cylinder] =
+            ((DURATION_SD * growth).min(DURATION_SD_CEILING) * slow).clamp(-0.4, 0.6);
     }
+}
+
+/// A unit normal: the sum of twelve uniforms, which is as normal as is wanted
+/// here and is bounded.
+fn normal(state: &mut u64) -> f64 {
+    let mut sum = -6.0;
+    for _ in 0..12 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        sum += (x >> 11) as f64 / (1u64 << 53) as f64;
+    }
+    sum
 }
 
 #[cfg(test)]

@@ -504,8 +504,17 @@ impl SnapshotSource {
         let cycle_work = block.ring.indicated_work(block.crankcase_pressure) * n_cylinders;
         let mean_indicated_torque = cycle_work / crate::physics::cylinder::CYCLE_ANGLE;
 
+        let mut burn_shift = [0.0f32; MAX_CYLINDERS];
+        let mut burn_scale = [1.0f32; MAX_CYLINDERS];
+        for i in 0..block.firing.len().min(MAX_CYLINDERS) {
+            burn_shift[i] = (block.scatter.burn_shift(i) / CYCLE_ANGLE) as f32;
+            burn_scale[i] = block.scatter.burn_scale(i) as f32;
+        }
+
         EngineSnapshot {
             rpm: rpm as f32,
+            burn_shift,
+            burn_scale,
             blowdown_delta,
             exhaust_temperature: manifold_temperature as f32,
             primary_temperature,
