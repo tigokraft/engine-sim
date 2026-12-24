@@ -2190,13 +2190,6 @@ impl Driveline {
         self.manual_cut || self.on_the_limiter()
     }
 
-    /// Whether drive torque is cut this frame by manual cut or by the ECU rev limiter.
-    pub fn is_cutting(&self, block: &EngineBlock) -> bool {
-        self.manual_cut
-            || block.ecu.active_cut != LimiterCut::None
-            || (self.rpm >= self.redline && block.ecu.limiter_cut_type != LimiterCut::None)
-    }
-
     /// Moves the pedal, clamped to its travel.
     pub fn nudge_throttle(&mut self, delta: f64) {
         self.throttle_target = (self.throttle_target + delta).clamp(0.0, 1.0);
@@ -2304,11 +2297,7 @@ impl Driveline {
                         // manifold vacuum, no reversion and no idle to lope.
                         block.throttle = self.throttle;
                         self.torque = block.mean_brake_torque(self.rpm);
-                        let drive = if self.is_cutting(block) {
-                            0.0
-                        } else {
-                            self.torque
-                        };
+                        let drive = self.torque;
 
                         // Accessories, then bearing drag, then windage, then the throttle
                         // plate. Only the last of these depends on the pedal: it is the whole
@@ -2335,11 +2324,7 @@ impl Driveline {
                 let effective = self.throttle;
                 block.throttle = effective;
                 self.torque = block.mean_brake_torque(self.rpm);
-                let drive = if self.is_cutting(block) {
-                    0.0
-                } else {
-                    self.torque
-                };
+                let drive = self.torque;
 
                 let (a, b, c) = self.load;
                 let omega = self.rpm * PI / 30.0;
@@ -2384,11 +2369,7 @@ impl Driveline {
                     self.throttle += (self.throttle_target - self.throttle) * slew;
                     block.throttle = self.throttle;
                     self.torque = block.mean_brake_torque(self.rpm);
-                    let drive = if self.is_cutting(block) {
-                        0.0
-                    } else {
-                        self.torque
-                    };
+                    let drive = self.torque;
                     let (a, b, c) = self.load;
                     let omega = self.rpm * PI / 30.0;
                     let natural_load =
@@ -2546,11 +2527,7 @@ impl Driveline {
         block.throttle = self.throttle;
 
         self.torque = block.mean_brake_torque(self.rpm);
-        let drive = if self.is_cutting(block) {
-            0.0
-        } else {
-            self.torque
-        };
+        let drive = self.torque;
 
         let (a, b, c) = self.load;
         let engine_omega = self.rpm * PI / 30.0;

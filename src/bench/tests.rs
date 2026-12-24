@@ -343,16 +343,7 @@ fn neutral_reproduces_the_free_revving_flywheel_to_integration_error() {
         reference_throttle += (driveline.throttle_target - reference_throttle) * slew;
         let effective = reference_throttle.max(bypass * IDLE_BYPASS_PEDAL_AUTHORITY);
 
-        let torque = reference_block.mean_brake_torque(reference_rpm);
-        let drive = if driveline.manual_cut
-            || reference_block.ecu.active_cut != LimiterCut::None
-            || (reference_rpm >= driveline.redline
-                && reference_block.ecu.limiter_cut_type != LimiterCut::None)
-        {
-            0.0
-        } else {
-            torque
-        };
+        let drive = reference_block.mean_brake_torque(reference_rpm);
         let (a, b, c) = driveline.load;
         let omega = reference_rpm * PI / 30.0;
         let load = a + b * omega + c * omega * omega + (1.0 - effective) * driveline.pumping;
@@ -2507,6 +2498,38 @@ fn a_manual_cut_at_idle_stalls_the_engine() {
     }
 
     assert!(!block.is_firing(), "a cut engine is still releasing heat");
+    assert!(
+        driveline.rpm < 1.0,
+        "a cut engine was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn a_cut_at_full_throttle_slows_the_engine_to_a_stop() {
+    let preset = EnginePreset::inline_four();
+    let mut block = primed(&preset, 5_000.0);
+    let mut driveline = Driveline::new(&preset);
+    let dt = 1.0 / 240.0;
+    driveline.rpm = 5_000.0;
+    driveline.throttle = 1.0;
+    driveline.throttle_target = 1.0;
+    driveline.manual_cut = true;
+
+    let mut after_one_second = 0.0;
+    for step in 0..(240 * 30) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+        if step == 240 {
+            after_one_second = driveline.rpm;
+        }
+    }
+
+    assert!(!driveline.starter.engaged);
+    assert!(
+        after_one_second < 5_000.0,
+        "a cut engine gained speed: {after_one_second:.0} rpm"
+    );
     assert!(
         driveline.rpm < 1.0,
         "a cut engine was still turning at {:.0} rpm",
