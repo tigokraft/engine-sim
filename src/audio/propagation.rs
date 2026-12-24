@@ -306,6 +306,24 @@ impl Listener {
     }
 }
 
+/// What a path's geometry comes to, and the geometry it was worked out for.
+#[derive(Debug, Clone, Copy)]
+struct PathGeometry {
+    aperture: Aperture,
+    ears: [[f32; 3]; 2],
+    directivity: bool,
+    delay: [f32; 2],
+    gain: [f32; 2],
+    ground_delay: [f32; 2],
+    ground_gain: [f32; 2],
+}
+
+impl PathGeometry {
+    fn holds(&self, aperture: &Aperture, ears: [[f32; 3]; 2], directivity: bool) -> bool {
+        self.aperture == *aperture && self.ears == ears && self.directivity == directivity
+    }
+}
+
 /// Propagation path from one aperture to the listener's ears.
 ///
 /// Owns its delay lines sized for [`MAX_PROPAGATION_DISTANCE`] and air absorption filters.
@@ -331,6 +349,7 @@ pub struct AperturePath {
     pub directivity: bool,
     /// Velocity vector of the aperture [m/s] (X right, Y forward, Z up).
     pub velocity: [f32; 3],
+    geometry: Option<PathGeometry>,
 }
 
 impl AperturePath {
@@ -361,6 +380,7 @@ impl AperturePath {
             ground_reflection: true,
             directivity: true,
             velocity: [0.0, 0.0, 0.0],
+            geometry: None,
         }
     }
 
@@ -405,6 +425,7 @@ impl AperturePath {
     }
 
     pub fn reset(&mut self) {
+        self.geometry = None;
         self.left_delay.reset();
         self.right_delay.reset();
         self.left_air.reset();
@@ -449,33 +470,18 @@ impl AperturePath {
     #[inline]
     pub fn step_propagated(&mut self, sample: f32, listener: &Listener) -> (f32, f32) {
         let (left_ear, right_ear) = listener.ears();
-        let r_left = self.aperture.distance_to(left_ear);
-        let r_right = self.aperture.distance_to(right_ear);
-        let angle_left = self.aperture.angle_to(left_ear);
-        let angle_right = self.aperture.angle_to(right_ear);
-
-        let d_left = (1.0 + path_delay_samples(r_left, SPEED_OF_SOUND_AIR, self.sample_rate))
-            .clamp(1.0, self.left_delay.max_delay());
-        let d_right = (1.0 + path_delay_samples(r_right, SPEED_OF_SOUND_AIR, self.sample_rate))
-            .clamp(1.0, self.right_delay.max_delay());
+        let geometry = match self.geometry {
+            Some(g) if g.holds(&self.aperture, [left_ear, right_ear], self.directivity) => g,
+            _ => self.solve_geometry([left_ear, right_ear]),
+        };
 
         self.left_delay.push(sample);
         self.right_delay.push(sample);
 
-        let del_left = self.left_delay.read(d_left);
-        let del_right = self.right_delay.read(d_right);
+        let del_left = self.left_delay.read(geometry.delay[0]);
+        let del_right = self.right_delay.read(geometry.delay[1]);
 
-        let fc = self.aperture.corner_hz(SPEED_OF_SOUND_AIR);
         let (dir_left, dir_right) = if self.directivity {
-            self.left_directivity.set_cutoff(
-                self.sample_rate,
-                directivity_cutoff(angle_left, fc, self.sample_rate),
-            );
-            self.right_directivity.set_cutoff(
-                self.sample_rate,
-                directivity_cutoff(angle_right, fc, self.sample_rate),
-            );
-
             (
                 self.left_directivity.process(del_left),
                 self.right_directivity.process(del_right),
@@ -484,53 +490,36 @@ impl AperturePath {
             (del_left, del_right)
         };
 
-        self.left_air
-            .set_cutoff(self.sample_rate, air_absorption_cutoff(r_left));
-        self.right_air
-            .set_cutoff(self.sample_rate, air_absorption_cutoff(r_right));
-
-        let mut left = self.left_air.process(dir_left) * distance_attenuation(r_left);
-        let mut right = self.right_air.process(dir_right) * distance_attenuation(r_right);
+        let mut left = self.left_air.process(dir_left) * geometry.gain[0];
+        let mut right = self.right_air.process(dir_right) * geometry.gain[1];
 
         if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
-            // Each ear as the source's image sees it.
-            let below = |ear: [f32; 3]| [ear[0], ear[1], -ear[2]];
-            let (left_image, right_image) = (below(left_ear), below(right_ear));
-            let comp = self.left_ground_filter.phase_delay_samples();
-            let sample_rate = self.sample_rate;
-            let aperture = self.aperture;
             let directivity = self.directivity;
-
-            let bounce = |image: [f32; 3],
+            let bounce = |d: f32,
+                          gain: f32,
                           delay: &mut DelayLine,
                           road: &mut OnePole,
                           beam: &mut OnePole,
                           air: &mut OnePole| {
-                let r = aperture.distance_to(image);
-                let d = (1.0 + path_delay_samples(r, SPEED_OF_SOUND_AIR, sample_rate) - comp)
-                    .clamp(1.0, delay.max_delay());
                 delay.push(sample);
                 let mut x = road.process(delay.read(d));
                 if directivity {
-                    beam.set_cutoff(
-                        sample_rate,
-                        directivity_cutoff(aperture.angle_to(image), fc, sample_rate),
-                    );
                     x = beam.process(x);
                 }
-                air.set_cutoff(sample_rate, air_absorption_cutoff(r));
-                GROUND_REFLECTION_COEFF * air.process(x) * distance_attenuation(r)
+                GROUND_REFLECTION_COEFF * air.process(x) * gain
             };
 
             left += bounce(
-                left_image,
+                geometry.ground_delay[0],
+                geometry.ground_gain[0],
                 &mut self.left_ground,
                 &mut self.left_ground_filter,
                 &mut self.left_ground_directivity,
                 &mut self.left_ground_air,
             );
             right += bounce(
-                right_image,
+                geometry.ground_delay[1],
+                geometry.ground_gain[1],
                 &mut self.right_ground,
                 &mut self.right_ground_filter,
                 &mut self.right_ground_directivity,
@@ -539,6 +528,78 @@ impl AperturePath {
         }
 
         (left, right)
+    }
+
+    /// Works out the delays, spreading and filters for ears at `ears`. None of
+    /// it changes until the aperture or an ear moves, and it costs far more
+    /// than the filtering it sets up.
+    fn solve_geometry(&mut self, ears: [[f32; 3]; 2]) -> PathGeometry {
+        let aperture = self.aperture;
+        let sample_rate = self.sample_rate;
+        let fc = aperture.corner_hz(SPEED_OF_SOUND_AIR);
+        let mut geometry = PathGeometry {
+            aperture,
+            ears,
+            directivity: self.directivity,
+            delay: [0.0; 2],
+            gain: [0.0; 2],
+            ground_delay: [0.0; 2],
+            ground_gain: [0.0; 2],
+        };
+        let direct = [
+            (
+                &self.left_delay,
+                &mut self.left_directivity,
+                &mut self.left_air,
+            ),
+            (
+                &self.right_delay,
+                &mut self.right_directivity,
+                &mut self.right_air,
+            ),
+        ];
+        for (i, (delay, beam, air)) in direct.into_iter().enumerate() {
+            let r = aperture.distance_to(ears[i]);
+            geometry.delay[i] = (1.0 + path_delay_samples(r, SPEED_OF_SOUND_AIR, sample_rate))
+                .clamp(1.0, delay.max_delay());
+            geometry.gain[i] = distance_attenuation(r);
+            if self.directivity {
+                let angle = aperture.angle_to(ears[i]);
+                beam.set_cutoff(sample_rate, directivity_cutoff(angle, fc, sample_rate));
+            }
+            air.set_cutoff(sample_rate, air_absorption_cutoff(r));
+        }
+
+        let comp = self.left_ground_filter.phase_delay_samples();
+        let bounced = [
+            (
+                &self.left_ground,
+                &mut self.left_ground_directivity,
+                &mut self.left_ground_air,
+            ),
+            (
+                &self.right_ground,
+                &mut self.right_ground_directivity,
+                &mut self.right_ground_air,
+            ),
+        ];
+        for (i, (delay, beam, air)) in bounced.into_iter().enumerate() {
+            // Each ear as the source's image sees it.
+            let image = [ears[i][0], ears[i][1], -ears[i][2]];
+            let r = aperture.distance_to(image);
+            geometry.ground_delay[i] =
+                (1.0 + path_delay_samples(r, SPEED_OF_SOUND_AIR, sample_rate) - comp)
+                    .clamp(1.0, delay.max_delay());
+            geometry.ground_gain[i] = distance_attenuation(r);
+            if self.directivity {
+                let angle = aperture.angle_to(image);
+                beam.set_cutoff(sample_rate, directivity_cutoff(angle, fc, sample_rate));
+            }
+            air.set_cutoff(sample_rate, air_absorption_cutoff(r));
+        }
+
+        self.geometry = Some(geometry);
+        geometry
     }
 
     /// Backwards-compatible alias for [`Self::step_propagated`].
@@ -660,8 +721,11 @@ pub struct PropagationModel {
     pub listener: Listener,
     /// Acoustic paths from each exhaust tailpipe.
     pub tailpipe_paths: Vec<AperturePath>,
-    /// Acoustic path from intake mouth.
+    /// Acoustic path from intake mouth, the first of them where each runner
+    /// has its own.
     pub intake_path: AperturePath,
+    /// Acoustic paths from the other intake mouths.
+    pub other_intake_paths: Vec<AperturePath>,
     /// Acoustic path from engine block structure.
     pub block_path: AperturePath,
     surroundings: Option<Surroundings>,
@@ -692,11 +756,24 @@ impl PropagationModel {
             listener,
             tailpipe_paths,
             intake_path,
+            other_intake_paths: Vec::new(),
             block_path,
             surroundings: None,
             path_ground: true,
             direct_path: true,
         }
+    }
+
+    /// Adds intake mouths beyond the first, each heard from where it is. Call
+    /// before [`Self::with_environment`], which solves the walls for the
+    /// sources it finds.
+    pub fn with_intake_mouths(mut self, mouths: Vec<Aperture>) -> Self {
+        let sample_rate = self.intake_path.sample_rate;
+        self.other_intake_paths = mouths
+            .into_iter()
+            .map(|ap| AperturePath::new(ap, sample_rate))
+            .collect();
+        self
     }
 
     /// Puts the car and the listener, where they now stand, in `environment`.
@@ -712,6 +789,7 @@ impl PropagationModel {
             .tailpipe_paths
             .iter()
             .chain([&self.intake_path, &self.block_path])
+            .chain(&self.other_intake_paths)
             .map(|path| path.aperture)
             .collect();
         let room = |room: Room| {
@@ -753,6 +831,9 @@ impl PropagationModel {
             path.reset();
         }
         self.intake_path.reset();
+        for path in &mut self.other_intake_paths {
+            path.reset();
+        }
         self.block_path.reset();
         if let Some(surroundings) = &mut self.surroundings {
             surroundings.reset();
@@ -765,6 +846,9 @@ impl PropagationModel {
             path.velocity = velocity;
         }
         self.intake_path.velocity = velocity;
+        for path in &mut self.other_intake_paths {
+            path.velocity = velocity;
+        }
         self.block_path.velocity = velocity;
     }
 
@@ -774,6 +858,9 @@ impl PropagationModel {
             path.update_motion(dt);
         }
         self.intake_path.update_motion(dt);
+        for path in &mut self.other_intake_paths {
+            path.update_motion(dt);
+        }
         self.block_path.update_motion(dt);
     }
 
@@ -787,6 +874,10 @@ impl PropagationModel {
         }
         self.intake_path.ground_reflection = ground;
         self.intake_path.directivity = !direct;
+        for path in &mut self.other_intake_paths {
+            path.ground_reflection = ground;
+            path.directivity = !direct;
+        }
         self.block_path.ground_reflection = ground;
         self.block_path.directivity = !direct;
     }
@@ -811,11 +902,23 @@ impl PropagationModel {
         intake_pressure: f32,
         block_pressure: f32,
     ) -> (f32, f32) {
+        self.step_mouths(tailpipe_pressures, &[intake_pressure], block_pressure)
+    }
+
+    /// [`Self::step`] with a pressure for each intake mouth, the first being
+    /// [`Self::intake_path`]'s [Pa].
+    #[inline]
+    pub fn step_mouths(
+        &mut self,
+        tailpipe_pressures: &[f32],
+        intake_pressures: &[f32],
+        block_pressure: f32,
+    ) -> (f32, f32) {
         let mut left = 0.0f32;
         let mut right = 0.0f32;
 
-        // Sources are numbered tailpipes first, then intake, then block, as
-        // `with_environment` listed them.
+        // Sources are numbered tailpipes first, then intake, then block, then
+        // the other intake mouths, as `with_environment` listed them.
         let mut emit = |source: usize, sample: f32, path: &mut AperturePath| {
             if let Some(surroundings) = &mut self.surroundings {
                 surroundings.push(source, sample);
@@ -838,8 +941,12 @@ impl PropagationModel {
             }
             emit(i, sample, path);
         }
-        emit(tailpipes, intake_pressure, &mut self.intake_path);
+        let mouth = |i: usize| intake_pressures.get(i).copied().unwrap_or(0.0);
+        emit(tailpipes, mouth(0), &mut self.intake_path);
         emit(tailpipes + 1, block_pressure, &mut self.block_path);
+        for (i, path) in self.other_intake_paths.iter_mut().enumerate() {
+            emit(tailpipes + 2 + i, mouth(i + 1), path);
+        }
 
         if let Some(surroundings) = &mut self.surroundings {
             let (l, r) = surroundings.mix();
@@ -883,6 +990,32 @@ mod tests {
         assert_eq!(r[1], -3.0);
         assert_eq!(l[2], 1.2);
         assert_eq!(r[2], 1.2);
+    }
+
+    /// A path keeps its geometry between samples, so it has to notice when the
+    /// aperture or the listener has moved under it.
+    #[test]
+    fn a_path_follows_a_listener_that_moves() {
+        let aperture = Aperture::new([0.0, 0.0, 0.5], 4.0e-3, [0.0, 1.0, 0.0]);
+        let near = Listener::new([2.0, 0.0, 1.5]);
+        let far = Listener::new([9.0, 0.0, 1.5]);
+        let level = |path: &mut AperturePath, listener: &Listener| {
+            (0..4_000)
+                .map(|n| {
+                    let x = (n as f32 * 0.05).sin();
+                    path.step_propagated(x, listener).0.abs()
+                })
+                .skip(2_000)
+                .sum::<f32>()
+        };
+        let mut moved = AperturePath::new(aperture, 48_000.0);
+        level(&mut moved, &near);
+        let after = level(&mut moved, &far);
+        let fresh = level(&mut AperturePath::new(aperture, 48_000.0), &far);
+        assert!(
+            (after / fresh - 1.0).abs() < 0.01,
+            "{after} against {fresh}"
+        );
     }
 
     #[test]

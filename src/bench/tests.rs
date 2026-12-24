@@ -2444,3 +2444,19 @@ fn the_start_key_does_nothing_to_a_running_engine() {
     assert!(!driveline.starter.engaged, "meshed with a running engine");
     assert_eq!(driveline.rpm, rpm);
 }
+
+/// BMW puts one air collector over the S65's eight throttle bodies, so no stack
+/// of it opens on the outside air and one inlet is all a listener can hear.
+#[test]
+fn the_bmw_s65_breathes_through_one_air_collector() {
+    let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    let collector = preset.intake.airbox.expect("an air collector");
+    let inlet = preset.intake.snorkel.expect("an inlet duct");
+    assert!(
+        collector.area > inlet.area,
+        "the box is wider than its inlet"
+    );
+    let litres = collector.area * collector.length * 1e3;
+    let swept = preset.model.geometry.displacement() * preset.firing.len() as f64 * 1e3;
+    assert!(litres > swept, "{litres} l of box for {swept} l of engine");
+}

@@ -151,8 +151,8 @@ pub const REFERENCE_INTAKE_FLOW: f32 = 0.20;
 
 /// Reference acoustic pressure scale for intake network excitations [Pa].
 ///
-/// Induction rarefactions (-c * mdot / A) and valve-closing water hammer pulses
-/// range from 10 to 40 kPa; 50 kPa normalises radiated mouth pressure to unity.
+/// Induction rarefactions (-c * mdot / A) range from 10 to 40 kPa; 50 kPa
+/// normalises radiated mouth pressure to unity.
 pub const REFERENCE_INTAKE_PRESSURE: f32 = 5.0e4;
 
 /// Friction mean effective pressure that maps to a full mechanical noise floor [Pa].
@@ -1379,20 +1379,6 @@ struct CycleTables {
     /// puts its energy where a stiff lump of iron will answer, while the same
     /// force arriving slowly does not. Combustion noise is this table.
     pressure_slope: [f32; CYCLE_TABLE],
-    /// Rate of change of intake port flow per unit of cycle [kg/s].
-    ///
-    /// `dmdot/dtheta` in the cycle's own units, the exact counterpart of
-    /// [`Self::pressure_slope`] and for the same reason: the water hammer at
-    /// valve closing is driven by how fast the column is stopped, and taking
-    /// that rate by differencing the *interpolated* flow sample to sample
-    /// differentiates a piecewise-linear signal. The result is a staircase —
-    /// constant between table points and stepping at every one of them — and a
-    /// staircase is a train of discontinuities at `CYCLE_TABLE` times the cycle
-    /// rate, which is 3.2 kHz at 3000 rpm and lands most of its energy in the
-    /// band the induction note is supposed to occupy. Differencing the table
-    /// and interpolating *that* keeps the derivative inside the bandwidth the
-    /// table actually carries.
-    intake_slope: [f32; CYCLE_TABLE],
     /// Effective exhaust valve flow area over the cycle [m^2].
     ///
     /// Not an excitation: a boundary condition. This is what the head of a
@@ -1419,7 +1405,6 @@ impl Default for CycleTables {
             launch_flux: 0.0,
             intake: [0.0; CYCLE_TABLE],
             pressure_slope: [0.0; CYCLE_TABLE],
-            intake_slope: [0.0; CYCLE_TABLE],
             exhaust_valve_area: [0.0; CYCLE_TABLE],
             intake_valve_area: [0.0; CYCLE_TABLE],
             exhaust_flow: [0.0; CYCLE_TABLE],
@@ -1467,14 +1452,6 @@ impl CycleTables {
             *slope = 0.5 * (next - previous) * CYCLE_TABLE as f32;
         }
 
-        // Central difference on the induction trace, wrapping like the cycle.
-        let mut intake_slope = [0.0f32; CYCLE_TABLE];
-        for (k, slope) in intake_slope.iter_mut().enumerate() {
-            let next = snapshot.intake_port_flow[(k + 1) % CYCLE_TABLE];
-            let previous = snapshot.intake_port_flow[(k + CYCLE_TABLE - 1) % CYCLE_TABLE];
-            *slope = 0.5 * (next - previous) * CYCLE_TABLE as f32;
-        }
-
         Self {
             exhaust,
             launch_flux: crate::audio::filters::speed_of_sound(
@@ -1484,7 +1461,6 @@ impl CycleTables {
             ) * peak_flow,
             intake: snapshot.intake_port_flow,
             pressure_slope,
-            intake_slope,
             exhaust_valve_area: snapshot.exhaust_valve_area,
             intake_valve_area: snapshot.intake_valve_area,
             exhaust_flow: snapshot.exhaust_port_flow,
@@ -1504,7 +1480,6 @@ impl CycleTables {
             launch_flux,
             intake,
             pressure_slope,
-            intake_slope,
             exhaust_valve_area,
             intake_valve_area,
             exhaust_flow,
@@ -1514,7 +1489,6 @@ impl CycleTables {
             (&mut self.exhaust, exhaust),
             (&mut self.intake, intake),
             (&mut self.pressure_slope, pressure_slope),
-            (&mut self.intake_slope, intake_slope),
             (&mut self.exhaust_valve_area, exhaust_valve_area),
             (&mut self.intake_valve_area, intake_valve_area),
             (&mut self.exhaust_flow, exhaust_flow),
@@ -1560,12 +1534,6 @@ impl CycleTables {
     #[inline(always)]
     fn pressure_slope_at(&self, phase: f32) -> f32 {
         Self::read(&self.pressure_slope, phase)
-    }
-
-    /// Intake port flow slope at a cycle phase measured from EVO [kg/s/cycle].
-    #[inline(always)]
-    fn intake_slope_at(&self, phase: f32) -> f32 {
-        Self::read(&self.intake_slope, phase)
     }
 
     /// Effective exhaust valve area at a cycle phase measured from EVO [m^2].
@@ -1675,14 +1643,6 @@ impl CyclePlayer {
     fn pressure_slope_at(&self, phase: f32, blend: f32) -> f32 {
         let a = self.previous.pressure_slope_at(phase);
         let b = self.current.pressure_slope_at(phase);
-        a + (b - a) * blend
-    }
-
-    /// Intake port flow slope at a cycle phase measured from EVO [kg/s/cycle].
-    #[inline(always)]
-    fn intake_slope_at(&self, phase: f32, blend: f32) -> f32 {
-        let a = self.previous.intake_slope_at(phase);
-        let b = self.current.intake_slope_at(phase);
         a + (b - a) * blend
     }
 
@@ -3427,6 +3387,8 @@ pub struct EngineSynth {
     launch_primed: bool,
     intake_network: IntakeNetwork,
     intake_excitations: Vec<f32>,
+    /// What each intake mouth radiates this sample.
+    intake_mouths: Vec<f32>,
     /// What the block's structural path is multiplied by on the way into the
     /// mix.
     block_gain: f32,
@@ -3543,6 +3505,32 @@ pub struct EngineSynth {
     fade_in: Smoothed,
 }
 
+/// Where each cylinder's open trumpet is [m], about the intake position.
+///
+/// Along the crank they are one bore spacing apart, in the order of the
+/// cylinders on their bank. Across it no engine here says, so neighbouring
+/// banks are taken a bore spacing apart too.
+fn trumpet_positions(config: &SynthConfig) -> Vec<[f64; 3]> {
+    let spacing = config.structure.bore_spacing;
+    let [x, y, z] = config.aperture_positions.intake;
+    let centred = |k: usize, n: usize| (k as f64 - (n as f64 - 1.0) / 2.0) * spacing;
+    let banks = config.bank_count.max(1);
+    config
+        .cylinders
+        .iter()
+        .enumerate()
+        .map(|(i, tap)| {
+            let along = config.cylinders[..i].iter().filter(|c| c.bank == tap.bank);
+            let of = config.cylinders.iter().filter(|c| c.bank == tap.bank);
+            [
+                x + centred(tap.bank.min(banks - 1), banks),
+                y - centred(along.count(), of.count()),
+                z,
+            ]
+        })
+        .collect()
+}
+
 impl EngineSynth {
     /// Builds a synth for the given plumbing.
     ///
@@ -3633,6 +3621,23 @@ impl EngineSynth {
             })
             .max(1e-4) as f32;
 
+        let intake_network = IntakeNetwork::new(&config.intake, config.cylinders.len(), fs);
+        // Open trumpets are as many sources, each where its cylinder is.
+        let mut intake_mouths: Vec<Aperture> = Vec::new();
+        if intake_network.mouths().len() > 1 {
+            for (i, at) in trumpet_positions(&config).into_iter().enumerate() {
+                let runners = &config.intake.runners;
+                let area = runners
+                    .get(i % runners.len().max(1))
+                    .map_or(0.0, |r| r.area);
+                intake_mouths.push(Aperture::new(
+                    [at[0] as f32, at[1] as f32, at[2] as f32],
+                    area.max(1e-4) as f32,
+                    [0.0, 1.0, 0.0],
+                ));
+            }
+        }
+
         // The block is a structural body radiating omnidirectionally as a monopole
         // (ka <= 1 across the audible range), so its effective aperture area has
         // corner frequency well above Nyquist.
@@ -3675,12 +3680,19 @@ impl EngineSynth {
             [0.0, 0.0, 1.0],
         );
 
+        let intake_aperture = match intake_mouths.first() {
+            Some(&first) => first,
+            None => intake_aperture,
+        };
+        let other_mouths = intake_mouths.split_off(intake_mouths.len().min(1));
+
         let listener = config
             .listening
             .listener(&config.aperture_positions)
             .unwrap_or_else(|error| panic!("{error}"));
         let propagation =
             PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
+                .with_intake_mouths(other_mouths)
                 .with_environment(config.listening.environment);
 
         let mut synth = Self {
@@ -3700,7 +3712,8 @@ impl EngineSynth {
             launch_primed: false,
             block_gain: 1.0,
             intake_gain: None,
-            intake_network: IntakeNetwork::new(&config.intake, config.cylinders.len(), fs),
+            intake_mouths: vec![0.0; intake_network.mouths().len()],
+            intake_network,
             intake_excitations: vec![0.0; n_cyl],
             exhaust_valve_areas: vec![0.0; n_cyl],
             intake_valve_areas: vec![0.0; n_cyl],
@@ -4413,27 +4426,19 @@ impl EngineSynth {
             let flow = self.cycle.intake_at(cylinder, blend);
             self.intake_port_flows[index] = flow as f64;
 
-            // Per cycle from the table, times cycles per second: `dmdot/dt`.
-            let d_flow_dt = self.cycle.intake_slope_at(cylinder, blend) * cycle_hz;
-
-            let (runner_len, runner_area) = if !self.config.intake.runners.is_empty() {
-                let r = &self.config.intake.runners[index % self.config.intake.runners.len()];
-                (r.length as f32, r.area as f32)
+            let runners = &self.config.intake.runners;
+            let runner_area = if runners.is_empty() {
+                self.config.intake.runner_area() as f32
             } else {
-                (
-                    self.config.intake.runner_length() as f32,
-                    self.config.intake.runner_area() as f32,
-                )
+                runners[index % runners.len()].area as f32
             };
             let p_rarefaction =
                 crate::audio::intake_voice::induction_rarefaction_pa(flow, runner_area, c_intake);
-            let p_slam =
-                crate::audio::intake_voice::valve_slam_pa(d_flow_dt, runner_len, runner_area);
             let flow_ratio = (flow / REFERENCE_INTAKE_FLOW).clamp(0.0, 1.6);
             let p_orifice = 1_000.0
                 * crate::audio::intake_voice::dipole_orifice_amplitude(flow_ratio)
                 * self.noise.next_bipolar();
-            self.intake_excitations[index] = p_rarefaction + p_slam + p_orifice;
+            self.intake_excitations[index] = p_rarefaction + p_orifice;
         }
         (rise, shake)
     }
@@ -4497,8 +4502,7 @@ impl EngineSynth {
             Some(voicing) => self.wastegate.process(&mut self.noise) * voicing.level,
             None => 0.0,
         };
-        let intake_rad =
-            self.intake_network.step(&self.intake_excitations) / REFERENCE_INTAKE_PRESSURE;
+        self.intake_network.step(&self.intake_excitations);
         // Combustion, reciprocating inertia, the mechanical rig and knock all
         // arrive at the block as one force, because the block cannot tell them
         // apart: a lifter landing on a valve, a flame front arriving at the
@@ -4518,11 +4522,18 @@ impl EngineSynth {
             + blow_off
             + wastegate
             + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
-        let intake_rad = intake_rad * self.intake_gain.unwrap_or(self.config.intake_level as f32);
+        let intake_gain = self.intake_gain.unwrap_or(self.config.intake_level as f32);
+        for (out, &mouth) in self
+            .intake_mouths
+            .iter_mut()
+            .zip(self.intake_network.mouths())
+        {
+            *out = mouth / REFERENCE_INTAKE_PRESSURE * intake_gain;
+        }
 
-        let (left, right) = self
-            .propagation
-            .step(&self.tailpipe_pressures, intake_rad, block_rad);
+        let (left, right) =
+            self.propagation
+                .step_mouths(&self.tailpipe_pressures, &self.intake_mouths, block_rad);
 
         let gain = self.config.master_gain as f32 * self.fade_in.next_value();
         let mut out = [left, right];

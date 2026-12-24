@@ -519,18 +519,18 @@ impl Solver {
                 }
                 (busy, measured) = (Duration::ZERO, 0);
             }
-            // Fast enough on average and still late: something else wants the
-            // cores, so give one back, once; after that a coarser grid buys
-            // room.
+            // Late however fast on average: a coarser grid buys room, and on
+            // the coarsest one of the cores is given back, once, in case it is
+            // what something else was waiting for.
             if self.stats.underruns() >= late + 2 {
-                if !stepped_down && threads > 1 {
+                if grid < coarsest {
+                    grid += 1;
+                } else if !stepped_down && threads > 1 {
                     stepped_down = true;
                     threads -= 1;
                     late = self.stats.underruns();
                     path.set_threads(threads);
                     self.stats.threads.store(threads, Ordering::Relaxed);
-                } else if grid < coarsest {
-                    grid += 1;
                 }
             }
         }
