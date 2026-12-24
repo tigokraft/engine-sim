@@ -1349,7 +1349,11 @@ fn a_boost_controller_holds_its_target_pressure_ratio() {
 #[test]
 fn an_undersized_gate_creeps_past_target_at_high_rpm() {
     let env = Environment::default();
-    let target = 1.6;
+    // Low enough that the turbine has drive to spare at this speed. With the
+    // gate shut this wheel tops out at a ratio of 1.61 at 6500 rpm, so a 1.6
+    // target leaves nothing to creep into; at 1.3 the adequate gate holds 1.32
+    // and the undersized one is carried to 1.61.
+    let target = 1.3;
     let mut adequate = EngineBlock::cross_plane_v8(env);
     adequate.throttle = 1.0;
     adequate.fit_forced_induction(
@@ -1374,7 +1378,7 @@ fn an_undersized_gate_creeps_past_target_at_high_rpm() {
     let pr_adequate = charge_pipe_pressure_ratio(&adequate, &env);
     let pr_undersized = charge_pipe_pressure_ratio(&undersized, &env);
     assert!(
-        pr_undersized > pr_adequate * 1.01,
+        pr_undersized > pr_adequate * 1.1,
         "an undersized gate must creep past target more than an adequate \
          one at the same rpm: adequate={pr_adequate:.2}, undersized={pr_undersized:.2}"
     );
