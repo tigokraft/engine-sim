@@ -79,6 +79,9 @@ pub struct RenderPlan<'a> {
     /// Multipliers on the exhaust and on the block's radiation, for hearing
     /// one of them or the intake alone.
     pub mix: (f64, f64),
+    /// Whether the car's body stands around the engine, as a listener beside
+    /// the car has it. A comparison of sources renders without.
+    pub car_around_engine: bool,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -93,6 +96,7 @@ impl<'a> RenderPlan<'a> {
             environment: Environment::default(),
             gas_exhaust: None,
             mix: (1.0, 1.0),
+            car_around_engine: true,
         }
     }
 
@@ -119,6 +123,12 @@ impl<'a> RenderPlan<'a> {
     /// intake, and any compressor, alone.
     pub fn with_mix(mut self, exhaust: f64, block: f64) -> Self {
         self.mix = (exhaust, block);
+        self
+    }
+
+    /// Renders the engine on the bench, with no car around it.
+    pub fn without_car_body(mut self) -> Self {
+        self.car_around_engine = false;
         self
     }
 
@@ -153,6 +163,7 @@ impl<'a> RenderPlan<'a> {
         config.master_gain *= self.gain;
         config.exhaust_level *= self.mix.0;
         config.structure_level *= self.mix.1;
+        config.car_around_engine = self.car_around_engine;
         let mut synth = EngineSynth::new(config);
         if let Some(grid) = self.gas_exhaust {
             synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
