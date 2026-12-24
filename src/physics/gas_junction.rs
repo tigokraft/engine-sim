@@ -970,8 +970,10 @@ fn solve_junction(gas: &Gas, junction: &mut Junction, h: f64) -> bool {
     }
     junction.candidate = charge;
     // Gas still, if its energy is that of some positive temperature.
+    // Fresh air carries a burnt mass of rounding, of either sign.
+    let slack = 1e-12 * charge.mass;
     charge.mass > 0.0
-        && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned)
+        && (-slack..=charge.mass + slack).contains(&charge.burned)
         && charge.energy > charge.mass * gas.internal_energy(1.0, charge.burned / charge.mass)
 }
 
