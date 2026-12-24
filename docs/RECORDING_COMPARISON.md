@@ -187,3 +187,68 @@ probably too loud now. The intake has no air box on individual throttle bodies.
 At idle the two pipes give 93.5 dBA at 1 m between them, which is likely far
 too loud for a silenced road car: the gas solver has no catalyst and no
 packing loss.
+
+## Results with catalysts, packed silencers and a shared rear muffler
+
+The same window, `--preset engines/bmw_s65.toml --na --gas`, on asphalt, from
+beside and from the tailpipe separately. "Before" is commit `4cb2661`: no
+catalysts, packing that took nothing, a chamber for each bank and two mouths.
+"After" has two catalysts a bank, packing that absorbs, one muffler of 35 litres
+for both banks with four tips, flow noise where gas enters a tube, and the valve
+jet's peak corrected. Which dimensions of the file are sourced and which are
+estimated is written in it.
+
+Octaves are shares of 31.5 Hz to 8 kHz [dB].
+
+| Hz | recording | beside, before | beside, after | tailpipe, before | tailpipe, after |
+|---|---|---|---|---|---|
+| 63 | -9.1 | -0.5 | -1.6 | -1.1 | -2.4 |
+| 125 | -4.2 | -10.5 | -5.9 | -9.6 | -5.5 |
+| 250 | -8.2 | -17.1 | -13.8 | -10.1 | -8.7 |
+| 500 | -7.8 | -26.0 | -26.1 | -20.4 | -22.5 |
+| 1000 | -8.5 | -26.0 | -33.6 | -31.1 | -39.4 |
+| 2000 | -15.5 | -44.2 | -49.5 | -37.8 | -45.1 |
+| 4000 | -20.8 | -46.1 | -47.2 | -39.1 | -46.5 |
+| 8000 | -37.5 | -52.5 | -52.5 | -48.8 | -57.2 |
+
+**From 500 Hz to 4 kHz the render is further from the recording than before**,
+by up to 8 dB in an octave: 14 to 34 dB short where it was 13 to 29. The
+silencers take out mid and high frequencies, and nothing in the model puts them
+back. 125 and 250 Hz are closer, and at the tailpipe now agree.
+
+The same renders in dB SPL at the listener, from their samples (full scale is
+100 Pa), so that a change of share is not taken for a change of level:
+
+| Hz | beside, before | beside, after | tailpipe, before | tailpipe, after |
+|---|---|---|---|---|
+| 500 | 77.1 | 75.4 | 89.5 | 85.9 |
+| 1000 | 77.1 | 68.0 | 78.6 | 69.1 |
+| 2000 | 58.9 | 52.1 | 72.0 | 63.4 |
+| 4000 | 58.2 | 56.3 | 70.8 | 62.2 |
+| all, A-weighted | 83.2 | 82.9 | 94.2 | 93.2 |
+
+Peak over RMS of 700 to 5600 Hz over the whole window: recording 19.2 dB; beside
+14.4 before and 16.4 after; tailpipe 18.8 before and 20.1 after. It is not a
+score of quality and nothing was tuned to it.
+
+### Flow noise
+
+The dipole of Nelson and Morfey where gas enters a muffler's tube or a mouth,
+with its constants as in `physics::gas_elements::separation`. Rendering with and
+without it (and the valve jet's correction) moved no octave by more than 0.7 dB,
+and none below 8 kHz by more than 0.2 dB. At idle the flow is a few metres to a
+few tens of metres a second and the source is far too weak to matter. The free
+jet leaving each mouth (Lighthill) was already there and is negligible at idle
+for the same reason. The jet discharging from an inlet tube into the chamber is
+not added: a free jet's noise at these speeds is weaker still.
+
+So flow noise, as published laws size it, does not explain the recording's
+noise bursts.
+
+Not checked: a grid finer than 20 mm, which damps the gas solver's waves less at
+the top of the band. The valve jet's `A_eta`, `F_L`, `r_W` and `St_p` have not
+been checked against a copy of IEC 60534-8-3.
+
+Cost: 22 s of the S65 took about 110 s to render before and 300 s after on one
+core of the machine used, so the gas exhaust of this file runs about 14 times
+slower than real time. The flow noise is at most 7 % of that.

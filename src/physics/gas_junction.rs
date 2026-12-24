@@ -43,6 +43,7 @@ use super::gas_duct::{
     departing, hllc, mirrored_state, physical_flux, DuctError, End, Flux, Gas, GasDuct, Primitive,
     Settle, State, Still, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
+use super::gas_elements::Elements;
 use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
 
 mod restriction;
@@ -178,6 +179,7 @@ pub struct GasNetwork {
     junctions: Vec<Junction>,
     valves: Vec<Valve>,
     restrictions: Vec<Restriction>,
+    elements: Elements,
     /// Flux integrated through each duct's ends over the running step.
     crossed: Vec<[Flux; 2]>,
     rejections: u64,
@@ -271,6 +273,7 @@ impl GasNetwork {
             junctions: Vec::new(),
             valves: Vec::new(),
             restrictions: Vec::new(),
+            elements: Elements::default(),
             crossed: Vec::new(),
             rejections: 0,
             team: Team {
@@ -363,6 +366,33 @@ impl GasNetwork {
         );
         self.junctions.push(junction);
         self.junctions.len() - 1
+    }
+
+    /// Makes a duct a monolith of channels `channel_diameter` metres wide;
+    /// see [`gas_elements`](super::gas_elements).
+    pub fn add_monolith(&mut self, duct: usize, channel_diameter: f64) {
+        self.elements
+            .add_monolith(duct, &self.ducts[duct], channel_diameter);
+    }
+
+    /// Wraps a duct's perforated wall in `depth` metres of packing; see
+    /// [`gas_elements`](super::gas_elements). Fill the duct first.
+    pub fn add_lining(&mut self, duct: usize, depth: f64) {
+        self.elements.add_lining(duct, &self.ducts[duct], depth);
+    }
+
+    /// Makes the flow entering a duct at an end separate there and sound, its
+    /// noise made at `sample_rate`; see
+    /// [`separation`](super::gas_elements::separation).
+    pub fn add_entry_noise(&mut self, port: Port, sample_rate: f64, seed: u32) {
+        let (duct, end) = port;
+        self.elements
+            .add_entry_noise(duct, &self.ducts[duct], end, sample_rate, seed);
+    }
+
+    /// Turns the entries' noise off or on; it is on from the start.
+    pub fn set_flow_noise(&mut self, on: bool) {
+        self.elements.set_flow_noise(on);
     }
 
     pub fn set_junction_state(&mut self, id: usize, state: JunctionState) {
@@ -527,14 +557,14 @@ impl GasNetwork {
     /// Gas mass in the network [kg].
     pub fn total_mass(&self) -> f64 {
         let held: f64 = self.junctions.iter().map(|j| j.charge.mass).sum();
-        self.ducts.iter().map(GasDuct::total_mass).sum::<f64>() + held
+        self.ducts.iter().map(GasDuct::total_mass).sum::<f64>() + held + self.elements.held()[0]
     }
 
     /// Sensible internal plus kinetic energy in the network [J]; see
     /// [`GasDuct::total_energy`].
     pub fn total_energy(&self) -> f64 {
         let held: f64 = self.junctions.iter().map(|j| j.charge.energy).sum();
-        self.ducts.iter().map(GasDuct::total_energy).sum::<f64>() + held
+        self.ducts.iter().map(GasDuct::total_energy).sum::<f64>() + held + self.elements.held()[1]
     }
 
     /// Burnt-gas mass in the network [kg].
@@ -545,6 +575,7 @@ impl GasNetwork {
             .map(GasDuct::total_burned_mass)
             .sum::<f64>()
             + held
+            + self.elements.held()[2]
     }
 
     /// Substeps thrown away and retried at half length, since construction.
@@ -554,7 +585,7 @@ impl GasNetwork {
 
     /// Longest substep every member allows in the present state [s].
     pub fn stable_dt(&self) -> f64 {
-        let mut dt = f64::INFINITY;
+        let mut dt = self.elements.stable_dt();
         for duct in &self.ducts {
             dt = dt.min(duct.stable_dt());
         }
@@ -592,6 +623,7 @@ impl GasNetwork {
         let mut h = limit.min(self.stable_dt());
         for _ in 0..=MAX_REJECTIONS {
             if self.try_substep(h) {
+                self.elements.apply(&mut self.ducts, h);
                 for valve in &mut self.valves {
                     valve.mean = valve.substep_flow();
                 }

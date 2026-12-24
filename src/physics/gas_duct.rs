@@ -19,6 +19,8 @@
 mod gas;
 mod isa;
 mod kernel;
+pub(crate) mod porous;
+mod source;
 
 use std::cell::OnceCell;
 use std::fmt;
