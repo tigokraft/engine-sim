@@ -48,6 +48,14 @@ pub const LIVE_GRIDS: [Grid; 2] = [
     },
 ];
 
+/// Seconds in which a difference between the gas's crank angle and the
+/// synth's is closed, while [`LOCK_LIMIT`] allows.
+const LOCK_SECONDS: f64 = 0.5;
+/// Most the gas's speed is bent to close it, as a fraction of the speed: half a
+/// semitone, so it cannot be heard as anything but the engine.
+const LOCK_LIMIT: f64 = 0.03;
+/// Seconds over which the difference is smoothed before it is acted on.
+const LOCK_SMOOTHING: f32 = 0.1;
 /// How far ahead of one callback the solver runs [samples].
 const MARGIN: usize = 720;
 /// Samples solved between looks at the engine's state.
@@ -148,6 +156,9 @@ pub struct GasStats {
     /// Index into the grids of the one being solved.
     grid: AtomicUsize,
     threads: AtomicUsize,
+    /// How far the synth's crank is ahead of the gas being heard, in cycles,
+    /// as `f32` bits; zero while none is.
+    lock_bits: AtomicU32,
     /// Largest callback seen [frames].
     callback: AtomicUsize,
     /// Samples solved and samples the callback has taken.
@@ -186,6 +197,12 @@ impl GasStats {
     }
 
     /// Which of the grids is being solved.
+    /// How far the synth's crank angle is ahead of that of the gas being
+    /// heard, in cycles of 720 degrees, `-0.5..0.5`.
+    pub fn crank_error(&self) -> f32 {
+        f32::from_bits(self.lock_bits.load(Ordering::Relaxed))
+    }
+
     pub fn grid(&self) -> usize {
         self.grid.load(Ordering::Relaxed)
     }
@@ -227,6 +244,19 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     stop: AtomicBool,
+}
+
+/// One sample from the solver.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sample {
+    mouths: [f32; MAX_BANKS],
+    /// Where the gas's master crank was as it was made, `0..1` of a cycle.
+    crank: f32,
+}
+
+/// `x` cycles as the nearest way round, `-0.5..0.5`.
+fn nearest(x: f32) -> f32 {
+    x - (x + 0.5).floor()
 }
 
 /// The physics thread's end. Dropping it stops the solver.
@@ -327,6 +357,7 @@ pub fn start(
         idle: AtomicBool::new(true),
         failed: AtomicBool::new(false),
         speed_bits: AtomicU32::new(0),
+        lock_bits: AtomicU32::new(0),
         grid: AtomicUsize::new(0),
         threads: AtomicUsize::new(options.threads.max(1)),
         callback: AtomicUsize::new(512),
@@ -358,7 +389,7 @@ pub fn start(
 struct Solver {
     shared: Arc<Shared>,
     stats: Arc<GasStats>,
-    ring: Producer<[f32; MAX_BANKS]>,
+    ring: Producer<Sample>,
     /// By grid, then by whether the cutout is open.
     paths: Vec<Vec<GasPath>>,
     threads: usize,
@@ -429,6 +460,12 @@ impl Solver {
             path.set_variation(variation as f32);
             path.tune();
 
+            // The exhaust has to fire in time with the block and the intake,
+            // which the synth turns: run a shade fast or slow until it does.
+            let limit = LOCK_LIMIT * cycle_hz;
+            let correction =
+                (f64::from(self.stats.crank_error()) / LOCK_SECONDS).clamp(-limit, limit);
+
             let started = Instant::now();
             for _ in 0..CHUNK {
                 // Speed glides over some 10 ms, as it does in the synth.
@@ -436,10 +473,17 @@ impl Solver {
                 if target_hz <= 0.0 && cycle_hz < 0.05 {
                     cycle_hz = 0.0;
                 }
-                path.step(cycle_hz as f32, &mut out);
+                path.step((cycle_hz + correction) as f32, &mut out);
                 if warming > 0 {
                     warming -= 1;
-                } else if self.ring.push(out).is_ok() {
+                } else if self
+                    .ring
+                    .push(Sample {
+                        mouths: out,
+                        crank: path.crank_phase(),
+                    })
+                    .is_ok()
+                {
                     self.stats.solved.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -495,13 +539,17 @@ impl Solver {
 /// panic.
 #[derive(Debug)]
 pub struct GasTap {
-    ring: Consumer<[f32; MAX_BANKS]>,
+    ring: Consumer<Sample>,
     stats: Arc<GasStats>,
     /// Radiates what is put in at the mouths from outside the solver.
     mouths: Vec<Mouth>,
     sample_rate: f32,
     /// The sample last taken.
     held: [f32; MAX_BANKS],
+    /// The synth's crank angle, `0..1` of a cycle.
+    crank: f32,
+    /// Smoothed difference from the gas's, once there is one.
+    error: Option<f32>,
     /// Share of the gas in the mix, `0..=1`.
     share: f32,
     /// Taking samples, as against waiting for the ring to fill.
@@ -515,7 +563,7 @@ pub struct GasTap {
 
 impl GasTap {
     fn new(
-        ring: Consumer<[f32; MAX_BANKS]>,
+        ring: Consumer<Sample>,
         stats: Arc<GasStats>,
         mouths: Vec<Mouth>,
         sample_rate: f32,
@@ -526,6 +574,8 @@ impl GasTap {
             mouths,
             sample_rate,
             held: [0.0; MAX_BANKS],
+            crank: 0.0,
+            error: None,
             share: 0.0,
             flowing: false,
             strikes: 0,
@@ -548,6 +598,16 @@ impl GasTap {
         self.stats
             .playing
             .store(self.share > 0.5, Ordering::Relaxed);
+        self.stats
+            .lock_bits
+            .store(self.error.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Where the synth's crank is in its cycle, `0..1`, for the sample about to
+    /// be mixed.
+    #[inline]
+    pub fn set_crank(&mut self, phase: f32) {
+        self.crank = phase;
     }
 
     /// One sample. `mouths` holds the waveguide's on entry and the mix of the
@@ -580,7 +640,13 @@ impl GasTap {
         if self.flowing {
             match self.ring.pop() {
                 Ok(sample) => {
-                    self.held = sample;
+                    self.held = sample.mouths;
+                    let now = nearest(self.crank - sample.crank);
+                    let a = 1.0 / (LOCK_SMOOTHING * self.sample_rate);
+                    self.error = Some(
+                        self.error
+                            .map_or(now, |e| nearest(e + a * nearest(now - e))),
+                    );
                     self.stats.played.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(_) => {
@@ -594,6 +660,7 @@ impl GasTap {
         }
         if !self.flowing {
             fade = DRY_SECONDS;
+            self.error = None;
         }
         let toward = if self.flowing && wanted { 1.0 } else { 0.0 };
         let step = 1.0 / (fade * self.sample_rate);
@@ -641,7 +708,7 @@ impl Clone for Slot {
 mod tests {
     use super::*;
 
-    fn tap() -> (Producer<[f32; MAX_BANKS]>, GasTap) {
+    fn tap() -> (Producer<Sample>, GasTap) {
         let (producer, consumer) = RingBuffer::new(CAPACITY);
         let stats = Arc::new(GasStats {
             enabled: AtomicBool::new(true),
@@ -650,6 +717,7 @@ mod tests {
             idle: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             speed_bits: AtomicU32::new(0),
+            lock_bits: AtomicU32::new(0),
             grid: AtomicUsize::new(0),
             threads: AtomicUsize::new(1),
             callback: AtomicUsize::new(512),
@@ -663,6 +731,13 @@ mod tests {
         )
     }
 
+    fn sample(value: f32) -> Sample {
+        Sample {
+            mouths: [value; MAX_BANKS],
+            crank: 0.0,
+        }
+    }
+
     /// A dry ring is counted once, and the held sample and the change back to
     /// the waveguide are both faded, not stepped.
     #[test]
@@ -670,7 +745,7 @@ mod tests {
         let (mut ring, mut tap) = tap();
         let gas = 0.8;
         for _ in 0..4_000 {
-            ring.push([gas; MAX_BANKS]).unwrap();
+            ring.push(sample(gas)).unwrap();
         }
         let waveguide = -0.3;
         let mut previous = waveguide;
@@ -695,7 +770,7 @@ mod tests {
         let (mut ring, mut tap) = tap();
         for _ in 0..STRIKES {
             for _ in 0..2_000 {
-                ring.push([0.5; MAX_BANKS]).unwrap();
+                ring.push(sample(0.5)).unwrap();
             }
             for _ in 0..3_000 {
                 tap.mix(&mut [0.0], 1.0, &[0.0]);
@@ -703,7 +778,7 @@ mod tests {
         }
         assert_eq!(tap.stats.underruns(), u64::from(STRIKES));
         for _ in 0..1_000 {
-            ring.push([0.5; MAX_BANKS]).unwrap();
+            ring.push(sample(0.5)).unwrap();
         }
         let mut out = [0.0];
         for _ in 0..1_000 {
@@ -714,10 +789,26 @@ mod tests {
     }
 
     #[test]
+    fn the_crank_error_is_the_shorter_way_round() {
+        let (mut ring, mut tap) = tap();
+        for _ in 0..4_000 {
+            ring.push(sample(0.0)).unwrap();
+        }
+        // The gas at 0.0 and the synth at 0.9: the gas is a tenth ahead.
+        for _ in 0..2_000 {
+            tap.set_crank(0.9);
+            tap.mix(&mut [0.0], 1.0, &[0.0]);
+        }
+        tap.begin(512);
+        let error = tap.stats.crank_error();
+        assert!((error + 0.1).abs() < 1e-4, "{error}");
+    }
+
+    #[test]
     fn a_pop_is_heard_from_the_mouth() {
         let (mut ring, mut tap) = tap();
         for _ in 0..4_000 {
-            ring.push([0.0; MAX_BANKS]).unwrap();
+            ring.push(sample(0.0)).unwrap();
         }
         for _ in 0..2_000 {
             tap.mix(&mut [0.0], 1.0, &[0.0]);

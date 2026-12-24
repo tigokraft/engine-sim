@@ -141,6 +141,24 @@ fn a_solver_that_keeps_up_never_runs_dry_and_the_callback_never_allocates() {
 }
 
 #[test]
+fn the_gas_turns_in_step_with_the_synth() {
+    let mut rig = Rig::new(&EnginePreset::cross_plane_v8());
+    // Three seconds, the gas having started wherever it did.
+    for _ in 0..280 {
+        rig.callback();
+    }
+    let error = rig.feed.stats().crank_error();
+    assert!(error.abs() < 0.02, "{error} of a cycle");
+    // And it stays there.
+    let mut worst = 0.0f32;
+    for _ in 0..200 {
+        rig.callback();
+        worst = worst.max(rig.feed.stats().crank_error().abs());
+    }
+    assert!(worst < 0.02, "{worst} of a cycle");
+}
+
+#[test]
 fn every_catalogue_engine_starts_solves_and_stops() {
     for preset in EnginePreset::catalogue() {
         let mut rig = Rig::new(&preset);

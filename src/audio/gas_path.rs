@@ -120,6 +120,11 @@ impl GasPath {
         self.exhaust.set_frame(frame);
     }
 
+    /// Where the gas's master crank is in its cycle, `0..1`.
+    pub fn crank_phase(&self) -> f32 {
+        self.exhaust.crank_phase() as f32
+    }
+
     /// Number of tailpipes.
     pub fn mouths(&self) -> usize {
         self.mouths.len()

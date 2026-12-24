@@ -4477,6 +4477,7 @@ impl EngineSynth {
         } else {
             self.step_waveguide(exhaust_level);
             if let Some(live) = &mut self.live.0 {
+                live.set_crank(self.phase_fixed as f32 / PHASE_ONE);
                 live.mix(&mut self.tailpipe_pressures, exhaust_level, &self.pops);
             }
         }

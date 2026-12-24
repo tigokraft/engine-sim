@@ -205,6 +205,11 @@ impl GasExhaust {
         self.ducts.network.set_threads(threads);
     }
 
+    /// Where the master crank is in its cycle, `0..1`.
+    pub fn crank_phase(&self) -> f64 {
+        self.crank / CYCLE_ANGLE
+    }
+
     /// Number of tailpipes.
     pub fn mouths(&self) -> usize {
         self.ducts.tailpipes.len()
