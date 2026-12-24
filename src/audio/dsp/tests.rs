@@ -1359,7 +1359,10 @@ fn every_backfire_node_is_bandlimited_to_the_t6_standard() {
 #[test]
 fn backfire_contrast_against_the_fired_engine_lands_a_few_db_up() {
     let mono_db_and_crest = |snapshot: &EngineSnapshot| -> (f32, f64) {
-        let mut synth = EngineSynth::new(SynthConfig::cross_plane_v8(FS));
+        // No car around the engine: the limiter's bounce, not the body's shadow.
+        let mut config = SynthConfig::cross_plane_v8(FS);
+        config.car_around_engine = false;
+        let mut synth = EngineSynth::new(config);
         synth.set_snapshot(snapshot);
         let stereo = render(&mut synth, 2 * 48_000);
         // Skip the first 100 ms so a filter's own settle-in is not read as
@@ -1470,6 +1473,7 @@ fn only_a_fitted_turbo_makes_turbo_sound() {
     // that a fitted one would be at full song.
     let level_with = |turbo: Option<TurboVoicing>| {
         let mut config = SynthConfig::cross_plane_v8(FS);
+        config.car_around_engine = false;
         config.turbo = turbo;
         config.exhaust_level = 0.0;
         config.intake_level = 0.0;
@@ -2087,6 +2091,7 @@ fn block_rumble_puts_weight_in_the_bottom_octave() {
     // mix than without, and no more peak level than the clipper allows.
     let low_energy = |level: f64| {
         let mut config = SynthConfig::cross_plane_v8(FS);
+        config.car_around_engine = false;
         config.structure_level = level;
         let mut synth = EngineSynth::new(config);
         synth.set_snapshot(&idle_snapshot());
@@ -2906,6 +2911,7 @@ fn mechanical_floor_fills_the_gaps_between_firings() {
     // same speed fires three times as often and partly fills its own.
     let gap_floor = |mechanical: f64| {
         let mut config = SynthConfig::uniform(FS, 4, 1);
+        config.car_around_engine = false;
         config.mechanical_level = mechanical;
         config.intake_level = 0.0;
         let mut synth = EngineSynth::new(config);

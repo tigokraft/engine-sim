@@ -1029,6 +1029,11 @@ pub struct SynthConfig {
     pub aperture_positions: AperturePositions,
     /// Where the listener stands and what surrounds them.
     pub listening: Listening,
+    /// Whether the car's body stands around the engine, between its sources and
+    /// the listener. On for every real car. Off for a test of what the engine
+    /// itself makes: the level the listener hears is then the source's own,
+    /// not what the body lets through.
+    pub car_around_engine: bool,
 }
 
 impl Default for SynthConfig {
@@ -1126,6 +1131,7 @@ impl SynthConfig {
                 AperturePositions::front_engine_single()
             },
             listening: Listening::default(),
+            car_around_engine: true,
         }
     }
 
@@ -3664,7 +3670,7 @@ impl EngineSynth {
         let body = config
             .aperture_positions
             .car_body()
-            .filter(|_| config.listening.behind_body());
+            .filter(|_| config.car_around_engine && config.listening.behind_body());
         let propagation =
             PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
                 .with_intake_mouths(other_mouths)
