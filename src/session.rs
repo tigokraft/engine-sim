@@ -365,6 +365,9 @@ fn simulation_thread(
             measured_hz += (1.0 / elapsed - measured_hz) * 0.02;
         }
 
+        // Read before the update: the starter can let go inside it, and that
+        // frame's torque is still the instantaneous one (see `records_torque`).
+        let cranking = rig.driveline.starter.engaged;
         rig.driveline.update(&mut rig.block, dt);
         let output = rig.block.update(dt, rig.driveline.rpm);
         frames += 1;
@@ -396,12 +399,9 @@ fn simulation_thread(
         }
 
         // The torque curve is only meaningful once the phase ring holds a whole
-        // cycle; before that the block is still integrating its way into the
-        // first one and the work integral is over a partly empty ring. While the
-        // starter is engaged, `Driveline::crank` writes the instantaneous gas
-        // torque into `driveline.torque` rather than the cycle mean, so those
-        // frames would plot hundreds of N m at cranking speed. Skip them.
-        if records_torque(rig.block.ring.is_primed(), rig.driveline.starter.engaged) {
+        // cycle. Cranking frames, including the one the starter lets go in, carry
+        // the instantaneous gas torque rather than the cycle mean: skip them.
+        if records_torque(rig.block.ring.is_primed(), cranking) {
             rig.curve
                 .record(rig.driveline.rpm, rig.driveline.torque.max(0.0));
         }
@@ -704,6 +704,47 @@ mod tests {
         assert!(!records_torque(false, false));
         assert!(!records_torque(true, true));
         assert!(!records_torque(false, true));
+    }
+
+    /// The frame the starter lets go in is not recorded. Its torque is still
+    /// the instantaneous gas torque, about half the cycle mean on this preset
+    /// (166 N m against 331 N m at 2307 rpm), so it would put a false low point
+    /// on the curve.
+    #[test]
+    fn the_frame_the_starter_releases_in_is_not_recorded() {
+        let preset = EnginePreset::turbo_inline_six();
+        let mut block = preset.block(Environment::default());
+        block.cold_start();
+        let mut driveline = Driveline::cranking(&preset, &mut block);
+
+        let dt = 1.0 / 480.0;
+        let mut recorded = 0;
+        let mut releases = 0;
+        for _ in 0..(480 * 5) {
+            // Mirrors the order in `simulation_thread`.
+            let cranking = driveline.starter.engaged;
+            driveline.update(&mut block, dt);
+            block.update(dt, driveline.rpm);
+            let release = cranking && !driveline.starter.engaged;
+            let primed = block.ring.is_primed();
+            if release {
+                releases += 1;
+                assert!(
+                    primed,
+                    "the release frame should be one the old rule would record"
+                );
+                assert!(
+                    !records_torque(primed, cranking),
+                    "the frame the starter lets go in was recorded at {:.0} rpm",
+                    driveline.rpm
+                );
+            }
+            if records_torque(primed, cranking) {
+                recorded += 1;
+            }
+        }
+        assert_eq!(releases, 1, "the starter should release once");
+        assert!(recorded > 0, "nothing was ever recorded");
     }
 
     /// An exact pedal position is clamped into travel, not passed through.
