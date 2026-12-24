@@ -125,12 +125,16 @@ inlets = 4
 outlet_diameter = 0.063
 taper_length = 0.15
 
-# The factory X [pub]. The model can only put it ahead of both catalysts, and
-# this short, so that the first one's face is about [BMW] 20 cm behind the
-# manifold.
+# The factory X [pub], behind both catalysts: aftermarket part listings describe
+# section 1 as holding both, with the X merger behind them. No dimensions were
+# found: the run from the second one and the window, one bore of the pipe, are
+# [est]. The first catalyst's face is the taper and its cone, 23 cm, behind the
+# manifold's collector; BMW says about 20 cm [BMW].
 [exhaust.crossover]
 type = "XPipe"
 position = 0.06
+window_area = 0.0031172453
+after_silencers = 2
 
 # The two catalysts of each bank: substrate size, cell density and open area
 # [est], 400 and 600 cells per square inch being usual.
