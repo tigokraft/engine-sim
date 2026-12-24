@@ -30,6 +30,9 @@ pub const COV_RESIDUAL_THRESHOLD: f64 = 0.10;
 /// Growth of the variation with the square of residual past the threshold [-].
 pub const COV_RESIDUAL_GAIN: f64 = 5.0;
 
+/// Most scatter a firing engine shows, partial burns included [-].
+pub const COV_CEILING: f64 = 0.30;
+
 /// Share of the gas pushed back up the intake during overlap that is burned [-].
 ///
 /// The manifold carries no burned fraction, so what a cylinder pushes into the
@@ -41,7 +44,8 @@ pub const BACKFLOW_BURNED_SHARE: f64 = 0.25;
 pub fn imep_cov(imep: f64, residual: f64) -> f64 {
     let unloaded = (1.0 - imep.max(0.0) / COV_LOAD_IMEP).max(0.0);
     let excess = (residual - COV_RESIDUAL_THRESHOLD).max(0.0);
-    COV_FLOOR + COV_LOW_LOAD * unloaded * unloaded + COV_RESIDUAL_GAIN * excess * excess
+    let cov = COV_FLOOR + COV_LOW_LOAD * unloaded * unloaded + COV_RESIDUAL_GAIN * excess * excess;
+    cov.min(COV_CEILING)
 }
 
 /// The draws in force, one per cylinder.
@@ -74,7 +78,8 @@ impl CombustionScatter {
 
     /// Draws a cylinder's next cycle with coefficient of variation `cov`.
     ///
-    /// A cycle can lose all of its work, which is a misfire, and no more.
+    /// A cycle can lose all of its work, which is a misfire, or gain as much
+    /// again, and no more.
     pub fn draw(&mut self, cylinder: usize, cov: f64) {
         if cylinder >= MAX_CYLINDERS {
             return;
@@ -90,7 +95,7 @@ impl CombustionScatter {
             self.state[cylinder] = x;
             sum += (x >> 11) as f64 / (1u64 << 53) as f64;
         }
-        self.deviation[cylinder] = (cov * sum).max(-1.0);
+        self.deviation[cylinder] = (cov * sum).clamp(-1.0, 1.0);
     }
 }
 
