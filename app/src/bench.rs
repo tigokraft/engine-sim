@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, ColorImage, Key, Layout, RichText};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::vehicle::Gear;
 use rust_engine_sim::session::Session;
-use rust_engine_sim::ui::telemetry::{Command, SimEvent, Telemetry};
+use rust_engine_sim::ui::telemetry::{AudioHealth, Command, SimEvent, Telemetry};
 
 use crate::{tach, throttle, Options};
 
@@ -164,6 +164,7 @@ impl eframe::App for Bench {
             ui.horizontal(|ui| {
                 let mut chosen = telemetry.preset;
                 egui::ComboBox::from_id_salt("engine")
+                    .width(200.0)
                     .selected_text(telemetry.preset_name.as_str())
                     .show_ui(ui, |ui| {
                         for (index, name) in presets.iter().enumerate() {
@@ -173,7 +174,6 @@ impl eframe::App for Bench {
                 if chosen != telemetry.preset {
                     commands.push(Command::SelectPreset(chosen));
                 }
-                ui.small(telemetry.preset_note.as_str());
                 if ui.button("Start").clicked() {
                     commands.push(Command::StartEngine);
                 }
@@ -186,9 +186,14 @@ impl eframe::App for Bench {
                     commands.push(Command::ToggleMute);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(audio_status.as_str());
+                    ui.label(sound_label(&telemetry.audio))
+                        .on_hover_text(audio_status.as_str());
                 });
             });
+            ui.add(
+                egui::Label::new(RichText::new(telemetry.preset_note.as_str()).small()).truncate(),
+            )
+            .on_hover_text(telemetry.preset_note.as_str());
         });
 
         let mut set = None;
@@ -278,6 +283,19 @@ fn row(ui: &mut egui::Ui, label: &str, value: String, unit: &str) {
             ui.monospace(value);
         });
     });
+}
+
+/// The short sound status for the top bar. The full audio message is its hover text.
+fn sound_label(audio: &AudioHealth) -> &'static str {
+    if !audio.open || audio.disconnected {
+        "no sound"
+    } else if audio.gas.is_some_and(|gas| gas.playing) {
+        "gas exhaust"
+    } else if audio.gas.is_some_and(|gas| gas.wanted) {
+        "waveguide"
+    } else {
+        "sound on"
+    }
 }
 
 fn gear_text(gear: Gear) -> String {
