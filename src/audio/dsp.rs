@@ -3471,7 +3471,7 @@ pub struct EngineSynth {
     force_gate: Vec<f32>,
     /// Keeps each gas pressure above the crossover for the casting.
     head_pass: Vec<Crossover>,
-    /// The block under the summed pressures, below it.
+    /// The block's bending under the gas pressures, below it.
     low_band: LowBand,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
@@ -3667,6 +3667,9 @@ impl EngineSynth {
                 .with_intake_mouths(other_mouths)
                 .with_environment(config.listening.environment);
 
+        let banks: Vec<usize> = config.cylinders.iter().map(|t| t.bank).collect();
+        let casting = Casting::of(&config.structure, config.bank_count);
+
         let mut synth = Self {
             network,
             cycle: CyclePlayer::new(fs),
@@ -3719,11 +3722,7 @@ impl EngineSynth {
                             .with_ramp_rates(ramps)
                     })
             },
-            casting: CastingRadiator::new(
-                fs,
-                &Casting::of(&config.structure, config.bank_count),
-                &drive_points(&config.cylinders.iter().map(|t| t.bank).collect::<Vec<_>>()),
-            ),
+            casting: CastingRadiator::new(fs, &casting, &drive_points(&banks)),
             head_forces: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
             head_pressures: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
             starter: StarterVoice::new(fs),
@@ -3766,7 +3765,7 @@ impl EngineSynth {
             gas_pressure: vec![0.0; config.cylinders.len()],
             force_gate: vec![0.0; config.cylinders.len()],
             head_pass: vec![Crossover::above(fs); config.cylinders.len()],
-            low_band: LowBand::new(fs),
+            low_band: LowBand::new(fs, &banks),
             fade_in: Smoothed::new(0.0, fs, 0.015),
             config,
         };
@@ -4580,7 +4579,12 @@ impl EngineSynth {
         let struck = (self
             .casting
             .process(&self.head_forces, &self.head_pressures)
-            + self.low_band.process(self.gas_pressure.iter().sum::<f32>() + knock))
+            + self.low_band.process(
+                self.gas_pressure
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &gas)| if i == self.knocking { gas + knock } else { gas }),
+            ))
             * casing
             / PASCALS_PER_UNIT;
         let block_rad = struck

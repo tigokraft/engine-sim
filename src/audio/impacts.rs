@@ -920,6 +920,34 @@ mod tests {
     }
 
     #[test]
+    fn gas_pressure_leaves_what_a_force_does_alone() {
+        let points = drive_points(&[0, 0, 0, 0, 1, 1, 1, 1]);
+        let casting = Casting::of(
+            &StructuralSpec::new(202.0, 0.092, 4).with_bore_spacing(0.098),
+            2,
+        );
+        let play = |force: f32, pressure: f32| {
+            let mut radiator = CastingRadiator::new(FS, &casting, &points);
+            let mut forces = vec![0.0f32; points.len()];
+            let mut pressures = vec![0.0f32; points.len()];
+            (0..4_800)
+                .map(|n| {
+                    let hit = if n == 0 { 1.0 } else { 0.0 };
+                    forces[0] = force * hit;
+                    pressures[BORE_CENTRE] = pressure * hit;
+                    radiator.process(&forces, &pressures)
+                })
+                .collect::<Vec<f32>>()
+        };
+        let both = play(1.0e3, 1.0e5);
+        let (force, gas) = (play(1.0e3, 0.0), play(0.0, 1.0e5));
+        let peak = both.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        for ((both, force), gas) in both.iter().zip(&force).zip(&gas) {
+            assert!((both - force - gas).abs() < 1e-4 * peak);
+        }
+    }
+
+    #[test]
     fn a_force_drives_a_mode_by_its_shape_where_it_lands() {
         // Mean square one over the plate, whatever the orders.
         for order in [(1, 0), (0, 1), (3, 2)] {
