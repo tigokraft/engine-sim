@@ -240,7 +240,7 @@ impl StructuralSpec {
     }
 
     /// Bore centre spacing, clamped to something a block could be cast as [m].
-    fn spacing(&self) -> f32 {
+    pub(crate) fn spacing(&self) -> f32 {
         let bore = self.bore.max(0.010) as f32;
         (self.bore_spacing as f32).clamp(bore + 2.0 * MIN_BORE_WALL, 3.0 * bore)
     }
