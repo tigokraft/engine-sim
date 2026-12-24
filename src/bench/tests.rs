@@ -1639,6 +1639,8 @@ enum Path {
 /// a block and the diesel has one where the atmospheric four does not.
 fn radiated_through(preset: &EnginePreset, rpm: f64, path: Path) -> f64 {
     use crate::audio::dsp::EngineSynth;
+    use crate::audio::gas_path::GasPath;
+    use crate::physics::gas_exhaust::build::Grid;
 
     let fs = 48_000.0;
     let block = primed(preset, rpm);
@@ -1658,10 +1660,15 @@ fn radiated_through(preset: &EnginePreset, rpm: f64, path: Path) -> f64 {
     }
 
     let mut synth = EngineSynth::new(config);
+    // The pipe is the gas solver's, as renders play it: the turbine is in it,
+    // and it and the block are both in pascals.
+    synth.set_gas_exhaust(GasPath::new(&block, fs, Grid::default()));
+    synth.update_gas_exhaust(&block);
     synth.set_snapshot(&snapshot);
     let mut buffer = vec![0.0f32; 2 * 48_000];
     synth.render(&mut buffer, 2); // settle the pipes and the smoothers
     synth.render(&mut buffer, 2);
+    assert_eq!(synth.gas_exhaust_failure(), None);
     let power: f64 = buffer
         .chunks(2)
         .map(|frame| {
@@ -1713,14 +1720,8 @@ fn the_diesel_radiates_through_its_block_and_the_petrol_four_through_its_pipe() 
             "at {rpm:.0} rpm the petrol four is not pipe-dominated: block \
              {petrol_structure:.5} against pipe {petrol_pipe:.5}"
         );
-        // And the gap is not a rounding accident. It used to measure four
-        // and a half, consistently, across the range; Stage T5 gave the
-        // inline-four's own expansion chamber a real loss term, which
-        // quietens exactly its pipe path and so narrows the gap — to as
-        // little as 2.8x at 3000 rpm — without touching the diesel side,
-        // which has no reactive chamber to lose energy from. 2.5x is
-        // comfortably under the new range and still an order away from
-        // "too much alike".
+        // And the gap is not a rounding accident: 2.9x at the narrowest,
+        // 3000 rpm.
         assert!(
             diesel_ratio > 2.5 * petrol_ratio,
             "at {rpm:.0} rpm the two engines radiate too much alike: diesel \
@@ -1728,17 +1729,8 @@ fn the_diesel_radiates_through_its_block_and_the_petrol_four_through_its_pipe() 
         );
     }
 
-    // Structure-dominated across the range it works in. Taken over the
-    // range and not speed by speed, because at the bottom of it the pipe
-    // still just edges the block — 0.96 against 1.0 — and the reason is
-    // named in the preset: the network has no turbine in it. A VGT takes
-    // most of what a blowdown pulse carries and turns it into shaft work,
-    // and what stands in for one here is the housing volume alone, which
-    // can only reflect. The absolute claim used to hold at 1500 rpm
-    // because the exhaust was damped everywhere else instead — a wall loss
-    // several times what a pipe measures, and a valve that bled the bottom
-    // of the band into the cylinder. Those were wrong, they are fixed, and
-    // what they were covering for is this.
+    // Structure-dominated across the range it works in, taken over the range
+    // and not speed by speed: the margin over the pipe is thinnest at 3000.
     let mean = diesel_ratios.iter().sum::<f64>() / diesel_ratios.len() as f64;
     assert!(
         mean > 1.0,
