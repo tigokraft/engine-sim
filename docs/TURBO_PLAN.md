@@ -1,3 +1,5 @@
+> [PHYSICS_PLAN.md](PHYSICS_PLAN.md) comes first where the two disagree.
+
 # Turbo plan
 
 A dedicated plan for forced induction, replacing

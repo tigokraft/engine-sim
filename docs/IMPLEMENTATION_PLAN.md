@@ -1,3 +1,5 @@
+> [PHYSICS_PLAN.md](PHYSICS_PLAN.md) comes first where the two disagree.
+
 # Engine audio realism — implementation plan
 
 Roadmap for taking the synth from *physically motivated* to *physically

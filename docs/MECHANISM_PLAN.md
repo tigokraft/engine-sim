@@ -1,3 +1,5 @@
+> [PHYSICS_PLAN.md](PHYSICS_PLAN.md) comes first where the two disagree.
+
 # Mechanism plan
 
 A third plan. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) built the
