@@ -346,6 +346,8 @@ fn readouts(ui: &mut egui::Ui, telemetry: &Telemetry, commands: &mut Vec<Command
             controls::dyno(ui, telemetry, commands);
             ui.separator();
             controls::tuning(ui, telemetry, commands);
+            ui.separator();
+            controls::cylinders(ui, telemetry, commands);
         });
 }
 

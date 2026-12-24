@@ -3,12 +3,17 @@
 //! Every button sends the command its key sends, so the window and the terminal
 //! dashboard stay in step. Each button's hover text names its key.
 
-use eframe::egui::{Button, RichText, Ui};
+use eframe::egui::{Button, Color32, RichText, Ui, Vec2};
 use rust_engine_sim::bench::DynoMode;
-use rust_engine_sim::physics::control::{LimiterCut, LimiterMode};
+use rust_engine_sim::physics::control::{CylinderHealth, LimiterCut, LimiterMode};
 use rust_engine_sim::ui::telemetry::{Command, Telemetry};
 
 use crate::bench::row;
+
+/// Cylinder button fill when the cylinder is healthy.
+const LIT: Color32 = Color32::from_rgb(60, 140, 90);
+/// Cylinder button fill when the cylinder is failed.
+const DIM_RED: Color32 = Color32::from_rgb(120, 45, 45);
 
 /// The dyno section: the two modes, the held speed and the absorber torque.
 pub fn dyno(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
@@ -116,6 +121,33 @@ pub fn limiter_cut_label(cut: LimiterCut) -> &'static str {
     }
 }
 
+/// The cylinder section: one numbered switch per cylinder, lit when healthy.
+pub fn cylinders(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
+    ui.label(RichText::new("Cylinders").strong());
+    ui.horizontal_wrapped(|ui| {
+        for (index, health) in telemetry.cylinder_health.iter().enumerate() {
+            let healthy = is_healthy(*health);
+            let fill = if healthy { LIT } else { DIM_RED };
+            let button = Button::new(RichText::new((index + 1).to_string()).small())
+                .fill(fill)
+                .min_size(Vec2::splat(22.0));
+            let state = if healthy { "healthy" } else { "failed" };
+            if ui
+                .add(button)
+                .on_hover_text(format!("cylinder {}: {state}", index + 1))
+                .clicked()
+            {
+                commands.push(Command::ToggleCylinder(index));
+            }
+        }
+    });
+}
+
+/// Whether a cylinder has both its spark and its fuel.
+pub fn is_healthy(health: CylinderHealth) -> bool {
+    health.spark_ok && health.fuel_ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +160,13 @@ mod tests {
         assert_eq!(limiter_cut_label(LimiterCut::Spark), "spark");
         assert_eq!(limiter_cut_label(LimiterCut::Fuel), "fuel");
         assert_eq!(limiter_cut_label(LimiterCut::None), "none");
+    }
+
+    #[test]
+    fn a_cylinder_is_healthy_only_with_spark_and_fuel() {
+        assert!(is_healthy(CylinderHealth::healthy()));
+        assert!(!is_healthy(CylinderHealth::dead_plug()));
+        assert!(!is_healthy(CylinderHealth::dead_injector()));
+        assert!(!is_healthy(CylinderHealth::dead()));
     }
 }
