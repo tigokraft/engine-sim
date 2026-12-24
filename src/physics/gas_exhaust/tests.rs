@@ -234,6 +234,27 @@ mod engine {
     }
 
     #[test]
+    fn output_does_not_depend_on_the_thread_count() {
+        let block = warmed(3_000.0);
+        let run = |threads| {
+            let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+            exhaust.set_threads(threads);
+            exhaust.set_cycle_hz(3_000.0 / 120.0);
+            exhaust.set_variation(0.05);
+            let mut flow = vec![0.0; exhaust.mouths()];
+            let mut out = Vec::new();
+            for _ in 0..3_000 {
+                exhaust.next_sample(&mut flow).unwrap();
+                out.extend(flow.iter().map(|v| v.to_bits()));
+            }
+            out
+        };
+        let one = run(1);
+        assert!(one == run(2), "two threads differ from one");
+        assert!(one == run(4), "four threads differ from one");
+    }
+
+    #[test]
     fn output_does_not_depend_on_the_block_size() {
         let block = warmed(3_000.0);
         let one = render(&block, 3_000.0, 3_000, 1);

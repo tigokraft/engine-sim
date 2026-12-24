@@ -103,6 +103,11 @@ impl GasPath {
         self.exhaust.set_variation(f64::from(sigma));
     }
 
+    /// Solves on `threads` threads; see [`GasExhaust::set_threads`].
+    pub fn set_threads(&mut self, threads: usize) {
+        self.exhaust.set_threads(threads);
+    }
+
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for (bank, mouth) in self.mouths.iter_mut().enumerate() {

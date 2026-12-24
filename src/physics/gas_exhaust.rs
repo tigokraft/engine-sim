@@ -199,6 +199,12 @@ impl GasExhaust {
         self.jet_noise = on;
     }
 
+    /// Solves on `threads` threads; see
+    /// [`GasNetwork::set_threads`](super::gas_junction::GasNetwork::set_threads).
+    pub fn set_threads(&mut self, threads: usize) {
+        self.ducts.network.set_threads(threads);
+    }
+
     /// Number of tailpipes.
     pub fn mouths(&self) -> usize {
         self.ducts.tailpipes.len()
