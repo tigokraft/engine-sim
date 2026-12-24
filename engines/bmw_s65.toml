@@ -233,13 +233,33 @@ type = "IndividualBodies" # [BMW]
 bore = 0.047             # [est]
 
 # [BMW] one air collector for both banks, with a cylindrical filter element,
-# ahead of the eight throttle bodies; three air guides feed it. No size was
-# found, so every dimension below is [est]. The collector is taken as a duct of
-# 8 litres, twice the displacement, running the length of a bank.
+# ahead of the eight throttle bodies; three air guides feed it. The order of the
+# parts is from aftermarket descriptions of the car (the Eventuri kit): stock
+# airbox, inlet tube, plenum with eight internal trumpets. No volume, diameter
+# or length was found published, so every dimension below is [est] from the
+# geometry, set before rendering. From the mouth: air guides, filter box, inlet
+# tube, plenum, which the tube enters at the cylinder 1 end [inferred from the
+# filter box being at the front].
+
+# The plenum over the throttle bodies: 4 bore spacings of 98 mm and its ends
+# long, 0.032 m^2 (about 0.30 x 0.12 m, less the trumpets) to span the two rows
+# of trumpets, 14.7 litres.
 [intake.airbox]
-length = 0.50            # [est]
-diameter = 0.143         # [est]
+length = 0.46            # [est]
+diameter = 0.2019        # [est]
 temperature = 310.0      # [est] as the runners
+
+# The filter box, 10 litres, the filter in its middle.
+[intake.filter_box]
+length = 0.30            # [est]
+diameter = 0.206         # [est]
+temperature = 300.0      # [est] as the air guides
+
+# The inlet tube, about 40 m/s at 0.30 kg/s.
+[intake.tube]
+length = 0.35            # [est]
+diameter = 0.090         # [est]
+temperature = 300.0      # [est] as the air guides
 
 # The three air guides as one duct of their combined area.
 [intake.snorkel]
