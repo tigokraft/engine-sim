@@ -37,6 +37,7 @@ use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
     FASTEST_RAMP,
 };
+use crate::audio::car_body::CarBody;
 use crate::audio::listening::Listening;
 use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, Gearbox, RoadLoad};
@@ -55,6 +56,10 @@ pub struct EngineConfig {
     #[serde(default)]
     pub mechanical: MechanicalConfig,
     pub acoustics: AperturesConfig,
+    /// The car's outline, `[body]`: what stands between the sources and the
+    /// listener. Left out, it is a typical car's for where the engine sits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<CarBody>,
     #[serde(default)]
     pub driveline: DrivelineConfig,
     /// Where the engine is heard from, `[listening]`. Left out, it is the
@@ -1226,6 +1231,7 @@ impl EngineConfig {
             induction,
             mechanical,
             acoustics,
+            body: preset.aperture_positions.body,
             driveline,
             listening: preset.listening,
         }
@@ -1669,6 +1675,7 @@ impl EngineConfig {
             tailpipes: self.acoustics.tailpipes.clone(),
             intake: self.acoustics.intake,
             block: self.acoustics.block,
+            body: self.body,
         };
 
         EnginePreset {

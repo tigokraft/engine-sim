@@ -47,7 +47,7 @@ const MIN_APERTURE_CLEARANCE: f32 = 0.1;
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(try_from = "PositionSpec", into = "PositionSpec")]
 pub enum ListeningPosition {
-    /// [`Listener::default`]: 1 m right of and 0.5 m behind the vehicle centre.
+    /// [`Listener::default`]: 1 m off the right side of the car, 0.5 m behind the vehicle centre.
     #[default]
     Beside,
     /// [`TAILPIPE_DISTANCE`] behind the middle of the tailpipes, at their height.
@@ -254,6 +254,16 @@ pub struct Listening {
 }
 
 impl Listening {
+    /// Whether the car's outline stands between its sources and this listener.
+    /// With the bonnet open there is nothing over the engine to hear it
+    /// through, and inside the car the cabin's own panels are the body.
+    pub fn behind_body(&self) -> bool {
+        !matches!(
+            self.position,
+            ListeningPosition::EngineBay | ListeningPosition::Driver
+        ) && self.environment != AcousticEnvironment::Cabin
+    }
+
     /// The listener this pair puts in the world, or why it cannot exist.
     pub fn listener(&self, apertures: &AperturePositions) -> Result<Listener, ListeningError> {
         let listener = Listener::new(self.position.point(apertures));

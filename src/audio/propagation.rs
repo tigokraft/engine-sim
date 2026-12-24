@@ -27,6 +27,7 @@
 
 use std::f32::consts::PI;
 
+use crate::audio::car_body::{CarBody, DiffractionFilter, Radiators, MAX_ARRIVALS};
 use crate::audio::filters::{DelayLine, OnePole};
 use crate::audio::ground::{SoftGround, GRASS_FLOW_RESISTIVITY};
 use crate::audio::listening::AcousticEnvironment;
@@ -269,11 +270,13 @@ pub struct Listener {
 }
 
 impl Default for Listener {
-    /// Beside the car: 1 m right of and 0.5 m behind the vehicle centre, 1.2 m
-    /// above the ground, with no cabin around it.
+    /// Beside the car: 1 m off its right side, which is 1.9 m from the
+    /// centreline (half the 1.804 m width of the default [`CarBody`] plus 1 m),
+    /// 0.5 m behind the vehicle centre and 1.2 m above the ground, with no
+    /// cabin around it.
     fn default() -> Self {
         Self {
-            position: [1.0, -0.5, 1.2],
+            position: [1.9, -0.5, 1.2],
             ear_spacing: LISTENER_EAR_SPACING,
         }
     }
@@ -312,6 +315,7 @@ struct PathGeometry {
     aperture: Aperture,
     ears: [[f32; 3]; 2],
     directivity: bool,
+    diffraction: bool,
     delay: [f32; 2],
     gain: [f32; 2],
     ground_delay: [f32; 2],
@@ -319,8 +323,175 @@ struct PathGeometry {
 }
 
 impl PathGeometry {
-    fn holds(&self, aperture: &Aperture, ears: [[f32; 3]; 2], directivity: bool) -> bool {
-        self.aperture == *aperture && self.ears == ears && self.directivity == directivity
+    fn holds(&self, path: &AperturePath, ears: [[f32; 3]; 2]) -> bool {
+        self.aperture == path.aperture
+            && self.ears == ears
+            && self.directivity == path.directivity
+            && self.diffraction == path.diffraction
+    }
+}
+
+/// Paths to one ear round the body: each way, from each opening.
+const RAYS: usize = 2 * MAX_ARRIVALS;
+
+/// One path round the body to one ear.
+#[derive(Debug, Clone, Copy)]
+struct Ray {
+    delay: f32,
+    gain: f32,
+    road: OnePole,
+    beam: OnePole,
+    air: OnePole,
+    body: DiffractionFilter,
+}
+
+impl Ray {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            delay: 1.0,
+            gain: 0.0,
+            road: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
+            beam: OnePole::new(sample_rate, 0.45 * sample_rate),
+            air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
+            body: DiffractionFilter::default(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.road.reset();
+        self.beam.reset();
+        self.air.reset();
+        self.body.reset();
+    }
+}
+
+/// The paths to one ear, directly or by way of the road.
+#[derive(Debug, Clone, Copy)]
+struct Fan {
+    /// Whether the straight line stands as it is, and the path's own delay and
+    /// filters serve.
+    free: bool,
+    rays: [Ray; RAYS],
+    count: usize,
+}
+
+impl Fan {
+    #[inline]
+    fn read(&mut self, delay: &mut DelayLine, road: bool, directivity: bool) -> f32 {
+        let mut sum = 0.0;
+        for ray in &mut self.rays[..self.count] {
+            let mut x = delay.read(ray.delay);
+            if road {
+                x = ray.road.process(x);
+            }
+            if directivity {
+                x = ray.beam.process(x);
+            }
+            sum += ray.body.process(ray.air.process(x)) * ray.gain;
+        }
+        sum
+    }
+}
+
+/// A car's body around one source.
+#[derive(Debug, Clone)]
+struct Shadow {
+    body: CarBody,
+    /// Where the source was when the body was put round it; the two move
+    /// together.
+    home: [f32; 3],
+    radiators: Radiators,
+    /// `[direct, off the road][ear]`.
+    fans: [[Fan; 2]; 2],
+}
+
+impl Shadow {
+    fn new(body: CarBody, aperture: Aperture, tailpipe: bool, sample_rate: f32) -> Self {
+        let fan = Fan {
+            free: true,
+            rays: [Ray::new(sample_rate); RAYS],
+            count: 0,
+        };
+        Self {
+            body,
+            home: aperture.position,
+            radiators: body.radiators(aperture, tailpipe),
+            fans: [[fan; 2]; 2],
+        }
+    }
+
+    /// Works out the paths for the source now at `at`. Allocates nothing.
+    fn solve(
+        &mut self,
+        at: [f32; 3],
+        ears: [[f32; 3]; 2],
+        directivity: bool,
+        sample_rate: f32,
+        road_lag: f32,
+        max_delay: [f32; 2],
+    ) {
+        let moved: [f32; 3] = std::array::from_fn(|i| at[i] - self.home[i]);
+        let ears = ears.map(|ear| -> [f32; 3] { std::array::from_fn(|i| ear[i] - moved[i]) });
+        // A listener inside the outline is in the car, which is not modelled
+        // here.
+        let inside = ears.iter().any(|&ear| self.body.contains(ear));
+        for (bounced, fans) in self.fans.iter_mut().enumerate() {
+            for (fan, ear) in fans.iter_mut().zip(ears) {
+                let bounced = bounced == 1;
+                let to = if bounced {
+                    [ear[0], ear[1], -ear[2]]
+                } else {
+                    ear
+                };
+                fan.free = inside;
+                fan.count = 0;
+                if inside {
+                    continue;
+                }
+                let points = self.radiators.points();
+                for point in points {
+                    let arrivals = self.body.arrivals(point.seen_from, to, bounced);
+                    if points.len() == 1 && arrivals.is_free() {
+                        fan.free = true;
+                        break;
+                    }
+                    let corner = point.aperture.corner_hz(SPEED_OF_SOUND_AIR);
+                    for path in arrivals.paths() {
+                        // 60 dB down is not worth filtering.
+                        if path.gain.iter().all(|&g| g < 1.0e-3) {
+                            continue;
+                        }
+                        let ray = &mut fan.rays[fan.count];
+                        let lag = if bounced { road_lag } else { 0.0 };
+                        ray.delay = (1.0
+                            + path_delay_samples(path.length, SPEED_OF_SOUND_AIR, sample_rate)
+                            - lag)
+                            .clamp(1.0, max_delay[usize::from(bounced)]);
+                        ray.gain = distance_attenuation(path.length) * point.amplitude;
+                        if directivity {
+                            let to_edge = normalize(std::array::from_fn(|i| {
+                                path.toward[i] - point.seen_from[i]
+                            }));
+                            let angle = dot(point.aperture.facing, to_edge).clamp(-1.0, 1.0).acos();
+                            ray.beam.set_cutoff(
+                                sample_rate,
+                                directivity_cutoff(angle, corner, sample_rate),
+                            );
+                        }
+                        ray.air
+                            .set_cutoff(sample_rate, air_absorption_cutoff(path.length));
+                        ray.body.set(sample_rate, &path.gain);
+                        fan.count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        for fan in self.fans.iter_mut().flatten() {
+            fan.rays.iter_mut().for_each(Ray::reset);
+        }
     }
 }
 
@@ -347,9 +518,12 @@ pub struct AperturePath {
     right_ground_air: OnePole,
     pub ground_reflection: bool,
     pub directivity: bool,
+    /// Whether the body, if there is one, stands in the way.
+    pub diffraction: bool,
     /// Velocity vector of the aperture [m/s] (X right, Y forward, Z up).
     pub velocity: [f32; 3],
     geometry: Option<PathGeometry>,
+    shadow: Option<Box<Shadow>>,
 }
 
 impl AperturePath {
@@ -379,9 +553,21 @@ impl AperturePath {
             right_ground_air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
             ground_reflection: true,
             directivity: true,
+            diffraction: true,
             velocity: [0.0, 0.0, 0.0],
             geometry: None,
+            shadow: None,
         }
+    }
+
+    /// Puts a car's `body` around the source. A `tailpipe` ends outside it;
+    /// anything else inside it is heard from its openings. See
+    /// [`CarBody::radiators`].
+    pub fn with_body(mut self, body: Option<CarBody>, tailpipe: bool) -> Self {
+        self.shadow =
+            body.map(|body| Box::new(Shadow::new(body, self.aperture, tailpipe, self.sample_rate)));
+        self.geometry = None;
+        self
     }
 
     /// Sets whether ground reflection interference is modelled.
@@ -400,6 +586,7 @@ impl AperturePath {
     pub fn with_direct_monitoring(mut self, direct: bool) -> Self {
         self.ground_reflection = !direct;
         self.directivity = !direct;
+        self.diffraction = !direct;
         self
     }
 
@@ -426,6 +613,9 @@ impl AperturePath {
 
     pub fn reset(&mut self) {
         self.geometry = None;
+        if let Some(shadow) = &mut self.shadow {
+            shadow.reset();
+        }
         self.left_delay.reset();
         self.right_delay.reset();
         self.left_air.reset();
@@ -471,30 +661,55 @@ impl AperturePath {
     pub fn step_propagated(&mut self, sample: f32, listener: &Listener) -> (f32, f32) {
         let (left_ear, right_ear) = listener.ears();
         let geometry = match self.geometry {
-            Some(g) if g.holds(&self.aperture, [left_ear, right_ear], self.directivity) => g,
+            Some(g) if g.holds(self, [left_ear, right_ear]) => g,
             _ => self.solve_geometry([left_ear, right_ear]),
         };
 
         self.left_delay.push(sample);
         self.right_delay.push(sample);
 
-        let del_left = self.left_delay.read(geometry.delay[0]);
-        let del_right = self.right_delay.read(geometry.delay[1]);
-
-        let (dir_left, dir_right) = if self.directivity {
-            (
-                self.left_directivity.process(del_left),
-                self.right_directivity.process(del_right),
-            )
+        let directivity = self.directivity;
+        let shadow = if self.diffraction {
+            self.shadow.as_deref_mut()
         } else {
-            (del_left, del_right)
+            None
+        };
+        let [mut around, mut around_road] = match shadow {
+            Some(shadow) => shadow.fans.each_mut().map(|fans| {
+                fans.each_mut()
+                    .map(|fan| if fan.free { None } else { Some(fan) })
+            }),
+            None => [[None, None], [None, None]],
         };
 
-        let mut left = self.left_air.process(dir_left) * geometry.gain[0];
-        let mut right = self.right_air.process(dir_right) * geometry.gain[1];
+        let direct = |gain: f32, delayed: f32, beam: &mut OnePole, air: &mut OnePole| {
+            let x = if directivity {
+                beam.process(delayed)
+            } else {
+                delayed
+            };
+            air.process(x) * gain
+        };
+        let mut left = match &mut around[0] {
+            Some(fan) => fan.read(&mut self.left_delay, false, directivity),
+            None => direct(
+                geometry.gain[0],
+                self.left_delay.read(geometry.delay[0]),
+                &mut self.left_directivity,
+                &mut self.left_air,
+            ),
+        };
+        let mut right = match &mut around[1] {
+            Some(fan) => fan.read(&mut self.right_delay, false, directivity),
+            None => direct(
+                geometry.gain[1],
+                self.right_delay.read(geometry.delay[1]),
+                &mut self.right_directivity,
+                &mut self.right_air,
+            ),
+        };
 
         if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
-            let directivity = self.directivity;
             let bounce = |d: f32,
                           gain: f32,
                           delay: &mut DelayLine,
@@ -509,22 +724,34 @@ impl AperturePath {
                 GROUND_REFLECTION_COEFF * air.process(x) * gain
             };
 
-            left += bounce(
-                geometry.ground_delay[0],
-                geometry.ground_gain[0],
-                &mut self.left_ground,
-                &mut self.left_ground_filter,
-                &mut self.left_ground_directivity,
-                &mut self.left_ground_air,
-            );
-            right += bounce(
-                geometry.ground_delay[1],
-                geometry.ground_gain[1],
-                &mut self.right_ground,
-                &mut self.right_ground_filter,
-                &mut self.right_ground_directivity,
-                &mut self.right_ground_air,
-            );
+            left += match &mut around_road[0] {
+                Some(fan) => {
+                    self.left_ground.push(sample);
+                    GROUND_REFLECTION_COEFF * fan.read(&mut self.left_ground, true, directivity)
+                }
+                None => bounce(
+                    geometry.ground_delay[0],
+                    geometry.ground_gain[0],
+                    &mut self.left_ground,
+                    &mut self.left_ground_filter,
+                    &mut self.left_ground_directivity,
+                    &mut self.left_ground_air,
+                ),
+            };
+            right += match &mut around_road[1] {
+                Some(fan) => {
+                    self.right_ground.push(sample);
+                    GROUND_REFLECTION_COEFF * fan.read(&mut self.right_ground, true, directivity)
+                }
+                None => bounce(
+                    geometry.ground_delay[1],
+                    geometry.ground_gain[1],
+                    &mut self.right_ground,
+                    &mut self.right_ground_filter,
+                    &mut self.right_ground_directivity,
+                    &mut self.right_ground_air,
+                ),
+            };
         }
 
         (left, right)
@@ -541,6 +768,7 @@ impl AperturePath {
             aperture,
             ears,
             directivity: self.directivity,
+            diffraction: self.diffraction,
             delay: [0.0; 2],
             gain: [0.0; 2],
             ground_delay: [0.0; 2],
@@ -598,6 +826,17 @@ impl AperturePath {
             air.set_cutoff(sample_rate, air_absorption_cutoff(r));
         }
 
+        if let Some(shadow) = &mut self.shadow {
+            shadow.solve(
+                aperture.position,
+                ears,
+                self.directivity,
+                sample_rate,
+                comp,
+                [self.left_delay.max_delay(), self.left_ground.max_delay()],
+            );
+        }
+
         self.geometry = Some(geometry);
         geometry
     }
@@ -618,15 +857,25 @@ pub struct AperturePositions {
     pub intake: [f64; 3],
     /// 3D position of engine block center of mass [m].
     pub block: [f64; 3],
+    /// The car's outline, where the engine file states one.
+    pub body: Option<CarBody>,
 }
 
 impl AperturePositions {
+    /// The body around these apertures: the stated one, else a typical car's
+    /// for where the engine sits. Open headers on a bench have none.
+    pub fn car_body(&self) -> Option<CarBody> {
+        self.body
+            .or_else(|| (*self != Self::dyno_headers()).then(|| CarBody::for_engine_at(self.block)))
+    }
+
     /// Standard front-engine single-exhaust layout (e.g. inline-4, inline-6).
     pub fn front_engine_single() -> Self {
         Self {
             tailpipes: vec![[0.35, -2.2, 0.35]],
             intake: [0.2, 1.3, 0.65],
             block: [0.0, 0.8, 0.5],
+            body: None,
         }
     }
 
@@ -636,6 +885,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.45, -2.4, 0.35], [0.45, -2.4, 0.35]],
             intake: [0.0, 1.4, 0.65],
             block: [0.0, 0.8, 0.5],
+            body: None,
         }
     }
 
@@ -645,6 +895,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.35, -2.1, 0.45], [0.35, -2.1, 0.45]],
             intake: [0.0, 0.25, 0.75],
             block: [0.0, -0.4, 0.45],
+            body: None,
         }
     }
 
@@ -654,6 +905,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.10, -2.10, 0.35], [0.10, -2.10, 0.35]],
             intake: [0.0, -1.20, 0.85],
             block: [0.0, -1.45, 0.45],
+            body: None,
         }
     }
 
@@ -663,6 +915,7 @@ impl AperturePositions {
             tailpipes: vec![[0.40, -2.0, 0.32]],
             intake: [-0.2, 1.1, 0.60],
             block: [0.0, 0.5, 0.40],
+            body: None,
         }
     }
 
@@ -672,6 +925,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.50, 0.0, 0.40], [0.50, 0.0, 0.40]],
             intake: [0.0, 0.5, 0.60],
             block: [0.0, 0.0, 0.40],
+            body: None,
         }
     }
 }
@@ -735,6 +989,8 @@ pub struct PropagationModel {
     /// Whether the paths above reach the listener at all. A closed cabin stands
     /// in their way.
     direct_path: bool,
+    /// The car's outline around the sources, for the walls of a room.
+    body: Option<CarBody>,
 }
 
 impl PropagationModel {
@@ -761,6 +1017,7 @@ impl PropagationModel {
             surroundings: None,
             path_ground: true,
             direct_path: true,
+            body: None,
         }
     }
 
@@ -773,6 +1030,26 @@ impl PropagationModel {
             .into_iter()
             .map(|ap| AperturePath::new(ap, sample_rate))
             .collect();
+        self
+    }
+
+    /// Puts `body` around the sources, or nothing. Call after
+    /// [`Self::with_intake_mouths`] and before [`Self::with_environment`],
+    /// which solves the walls for what it finds.
+    pub fn with_body(mut self, body: Option<CarBody>) -> Self {
+        self.tailpipe_paths = self
+            .tailpipe_paths
+            .into_iter()
+            .map(|path| path.with_body(body, true))
+            .collect();
+        self.intake_path = self.intake_path.with_body(body, false);
+        self.other_intake_paths = self
+            .other_intake_paths
+            .into_iter()
+            .map(|path| path.with_body(body, false))
+            .collect();
+        self.block_path = self.block_path.with_body(body, false);
+        self.body = body;
         self
     }
 
@@ -792,10 +1069,12 @@ impl PropagationModel {
             .chain(&self.other_intake_paths)
             .map(|path| path.aperture)
             .collect();
+        let body = self.body.map(|body| (body, self.tailpipe_paths.len()));
         let room = |room: Room| {
-            Surroundings::Room(Box::new(RoomAcoustics::new(
+            Surroundings::Room(Box::new(RoomAcoustics::around_body(
                 &room,
                 &sources,
+                body,
                 &self.listener,
                 sample_rate,
             )))
@@ -871,15 +1150,19 @@ impl PropagationModel {
         for path in &mut self.tailpipe_paths {
             path.ground_reflection = ground;
             path.directivity = !direct;
+            path.diffraction = !direct;
         }
         self.intake_path.ground_reflection = ground;
         self.intake_path.directivity = !direct;
+        self.intake_path.diffraction = !direct;
         for path in &mut self.other_intake_paths {
             path.ground_reflection = ground;
             path.directivity = !direct;
+            path.diffraction = !direct;
         }
         self.block_path.ground_reflection = ground;
         self.block_path.directivity = !direct;
+        self.block_path.diffraction = !direct;
     }
 
     /// Builder for direct monitoring mode.

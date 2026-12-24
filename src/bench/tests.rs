@@ -1629,6 +1629,7 @@ fn radiated_through(preset: &EnginePreset, rpm: f64, path: Path) -> f64 {
     let snapshot = source.sample(&block, rpm, 1.0 / 240.0, EngineControls::wide_open());
 
     let mut config = preset.synth_config(&block, fs);
+    config.car_around_engine = false;
     config.intake_level = 0.0;
     config.turbo = None;
     config.roots = None;
