@@ -28,42 +28,51 @@
 //!
 //! # Hot gas leaving into cold air
 //!
-//! With `s = j ka` taken in the gas at the lip, hot gas raises the resistance
-//! and leaves the reactance alone. Mahan, Cline and Jones (JASA 75, 1984,
-//! 63-71), pooling their own measurements with Fricker and Roberts' up to
-//! 1000 C and Cummings', fit `log10` of the resistance over the hot gas's
-//! `rho c` by `0.0008 dT - 0.508 + 1.968 log10(ka)`, `dT` the gas over the
-//! air outside [K]. So the long waves' `kappa` becomes `kappa m` with
-//! `m = 10^(0.0008 dT)`, `dT` held within the measured 0 to 1000 K. The
-//! measurements are of unflanged pipes; a flanged mouth is given the same `m`.
+//! With `s = j ka` taken in the gas at the lip, hot gas raises the resistance.
+//! Mahan, Cline and Jones (JASA 75, 1984, 63-71), pooling their own
+//! measurements with Fricker and Roberts' up to 1000 C and Cummings', fit
+//! `log10` of the resistance over the hot gas's `rho c` by
+//! `0.0008 dT - 0.508 + 1.968 log10(ka)`, `dT` the gas over the air outside
+//! [K]. So the long waves' `kappa` becomes `kappa m` with `m = 10^(0.0008 dT)`,
+//! `dT` held within the measured 0 to 1000 K. The measurements are of
+//! unflanged pipes; a flanged mouth is given the same `m`.
 //!
-//! A passive load cannot raise its resistance up to high `ka` and keep its
-//! reactance (Kramers and Kronig), so `a1` and `a2` follow `m` to fit
-//! resistance `m` times the cold load's and the cold load's reactance below
-//! `ka` of 1:
+//! In a causal passive load resistance and reactance are one function's two
+//! parts (Kramers and Kronig), so a resistance raised over a wider band needs
+//! a larger reactance. Their finding no trend in the reactance, which is
+//! within its scatter, cannot hold exactly, and holding it would instead take
+//! the resistance away from high tones, which leave a pipe freely.
+//!
+//! So the end correction grows by the least that keeps the resistance within
+//! 15 % of `m` times the cold load's up to `ka` of 0.7, and the high-`ka`
+//! limit `b / a2` stays the cold one:
 //!
 //! ```text
-//! u = m - 1,   b = b_cold / m^4,   a1 = (kappa m + b) / delta
-//! a2 = a2_cold + p u + q u^2
+//! u = m - 1,   a2 = a2_cold + (2 - a2_cold) u^2 / (1 + u^2)
+//! delta = delta_cold (1 + F(m)^8 - F(1)^8)^(1/8),   F^2 = m (c1 m + c2)
+//! b = a2 b_cold / a2_cold,   a1 = (kappa m + b) / delta
 //! ```
 //!
-//! with `p`, `q` 0.11, 0.127 unflanged and 0.28, 0.27 flanged; `m = 1` is the
-//! cold load. Worst relative errors, resistance / reactance:
+//! `c1`, `c2` are 0.0695, 0.413 unflanged and 0.1405, 0.482 flanged, fitted to
+//! that least end correction; `m = 1` is the cold load. Worst errors against
+//! `m` times the cold load's resistance / the cold load's reactance, and the
+//! power passed, `1 - |R|^2`, over the cold load's [dB]:
 //!
-//! | mouth | `m` (`dT` [K]) | `ka <= 0.35` | `ka <= 0.7` | `ka <= 1` |
-//! |---|---|---|---|---|
-//! | unflanged | 1.5 (220) | 0.005 / 0.009 | 0.015 / 0.047 | 0.016 / 0.12 |
-//! | unflanged | 2 (376) | 0.007 / 0.027 | 0.011 / 0.14 | 0.051 / 0.34 |
-//! | unflanged | 3 (596) | 0.018 / 0.079 | 0.061 / 0.43 | 0.34 / 0.91 |
-//! | unflanged | 4 (753) | 0.031 / 0.16 | 0.26 / 0.84 | 0.67 / 1.23 |
-//! | unflanged | 6 (973) | 0.054 / 0.47 | 0.73 / 1.25 | 0.93 / 1.26 |
-//! | flanged | 1.5 (220) | 0.013 / 0.023 | 0.026 / 0.13 | 0.026 / 0.33 |
-//! | flanged | 2 (376) | 0.016 / 0.065 | 0.030 / 0.35 | 0.22 / 0.78 |
-//! | flanged | 3 (596) | 0.022 / 0.20 | 0.33 / 0.93 | 0.70 / 1.28 |
+//! | mouth | `m` (`dT` [K]) | `delta / delta_cold` | `ka <= 0.35` | `ka <= 0.7` | `ka <= 1` | power at `ka` .35 .7 1 2 3 |
+//! |---|---|---|---|---|---|---|
+//! | unflanged | 1.5 (220) | 1.03 | 0.012 / 0.034 | 0.015 / 0.048 | 0.070 / 0.163 | +1.7 +1.4 +1.1 +0.3 -0.0 |
+//! | unflanged | 2 (376) | 1.12 | 0.017 / 0.117 | 0.064 / 0.117 | 0.234 / 0.267 | +2.8 +2.1 +1.4 +0.2 -0.1 |
+//! | unflanged | 3 (596) | 1.38 | 0.025 / 0.378 | 0.137 / 0.378 | 0.365 / 0.378 | +4.3 +2.9 +1.8 +0.3 -0.1 |
+//! | unflanged | 4 (753) | 1.67 | 0.044 / 0.666 | 0.148 / 0.666 | 0.416 / 0.666 | +5.2 +3.4 +2.2 +0.4 -0.0 |
+//! | unflanged | 6 (973) | 2.23 | 0.074 / 1.232 | 0.150 / 1.232 | 0.476 / 1.232 | +6.4 +4.0 +2.5 +0.5 +0.0 |
+//! | flanged | 1.5 (220) | 1.09 | 0.024 / 0.092 | 0.102 / 0.092 | 0.198 / 0.172 | +1.4 +0.9 +0.6 +0.1 -0.0 |
+//! | flanged | 2 (376) | 1.26 | 0.019 / 0.258 | 0.139 / 0.258 | 0.296 / 0.258 | +2.4 +1.5 +0.9 +0.2 -0.0 |
+//! | flanged | 3 (596) | 1.65 | 0.020 / 0.650 | 0.151 / 0.650 | 0.382 / 0.650 | +3.7 +2.1 +1.3 +0.2 +0.0 |
+//! | flanged | 4 (753) | 2.04 | 0.046 / 1.044 | 0.151 / 1.044 | 0.430 / 1.044 | +4.4 +2.4 +1.4 +0.3 +0.1 |
+//! | flanged | 6 (973) | 2.82 | 0.078 / 1.820 | 0.150 / 1.820 | 0.488 / 1.820 | +5.1 +2.5 +1.5 +0.3 +0.1 |
 //!
-//! Above `ka` of 1 a hot load is only passive and bounded: its `b` all but
-//! vanishes, so at `ka` of 2 an unflanged mouth resists 0.8 of what the cold
-//! one does at `m` of 2 and 0.3 at 3, and reflects more.
+//! Up to `m` of 6 the power passed at `ka` of 2 and 3 is within 0.51 dB of the
+//! cold load's.
 
 use crate::audio::radiation::{FLANGED_END_CORRECTION, UNFLANGED_END_CORRECTION};
 
@@ -72,6 +81,10 @@ const DECADES_PER_KELVIN: f64 = 0.0008;
 
 /// Largest temperature excess the rise was measured at [K].
 const MEASURED_EXCESS: f64 = 1000.0;
+
+/// `a2` a very hot mouth tends to, about `1 / 0.7^2`, which puts the load's
+/// resonance at the top of the band its resistance is held over.
+const HOT_A2: f64 = 2.0;
 
 /// Change of the followed temperature excess below which a load keeps its
 /// coefficients [K]: under 0.1 % of resistance.
@@ -103,8 +116,8 @@ pub struct MouthLoad {
     pub kappa: f64,
     pub a1: f64,
     pub a2: f64,
-    /// `p` and `q` of the growth of `a2` with a hot mouth's `m`.
-    growth: [f64; 2],
+    /// `c1` and `c2` of the growth of `delta` with a hot mouth's `m`.
+    stretch: [f64; 2],
 }
 
 impl MouthLoad {
@@ -113,7 +126,7 @@ impl MouthLoad {
         kappa: 0.25,
         a1: 0.5840,
         a2: 0.1487,
-        growth: [0.11, 0.127],
+        stretch: [0.0695, 0.413],
     };
 
     pub const FLANGED: Self = Self {
@@ -121,7 +134,7 @@ impl MouthLoad {
         kappa: 0.5,
         a1: 0.8215,
         a2: 0.2083,
-        growth: [0.28, 0.27],
+        stretch: [0.1405, 0.482],
     };
 
     pub fn of(flanged: bool) -> Self {
@@ -141,14 +154,22 @@ impl MouthLoad {
     /// This cold load with `m` times the resistance.
     fn raised(&self, m: f64) -> Self {
         let u = m - 1.0;
-        let cold = self.b();
-        let b = cold / (m * m * m * m);
-        let [p, q] = self.growth;
+        let rise = u * u / (1.0 + u * u);
+        let more_a2 = (HOT_A2 - self.a2) * rise;
+        let [c1, c2] = self.stretch;
+        // `F^8` of the module's formula.
+        let eighth = |m: f64| (m * (c1 * m + c2)).powi(4);
+        // The difference first: it is exactly nothing at `m = 1`.
+        let delta = self.delta * (1.0 + (eighth(m) - eighth(1.0))).sqrt().sqrt().sqrt();
+        // `b` over `a2`, the resistance short waves see.
+        let limit = self.b() / self.a2;
+        // Written as a change, so that `m = 1` is the cold load to the bit.
+        let more_a1 = self.kappa * u + limit * more_a2 - self.a1 * (delta - self.delta);
         Self {
+            delta,
             kappa: self.kappa * m,
-            // Written as a change, so that `m = 1` is the cold load to the bit.
-            a1: self.a1 + (self.kappa * u + b - cold) / self.delta,
-            a2: self.a2 + u * (p + q * u),
+            a1: self.a1 + more_a1 / delta,
+            a2: self.a2 + more_a2,
             ..*self
         }
     }
@@ -388,40 +409,56 @@ mod tests {
         }
     }
 
-    /// Against Mahan, Cline and Jones: `m` times the resistance and the same
-    /// reactance. The resistance is held to 20 %, the scatter of their fit
-    /// (`r^2` of 0.91 on the intercept is about 0.07 decades), or at `ka` of 1
-    /// and 900 K to the 35 % this form of load can do. Their reactance shows
-    /// no trend, so it is held only to what the form can do while raising the
-    /// resistance, which grows with `ka` and temperature.
+    /// Against Mahan, Cline and Jones: `m` times the cold load's resistance,
+    /// held to 20 %, the scatter of their fit (`r^2` of 0.91 on the intercept
+    /// is about 0.07 decades). At `ka` of 1, above the band the load was
+    /// fitted over, 700 and 900 K are held to the 40 % of the module's table.
     #[test]
     fn a_hot_mouth_follows_the_measured_resistance() {
         let ambient = 300.0;
-        // (temperature, [(ka, resistance limit, reactance limit)]).
-        let limits = [
-            (
-                500.0,
-                [(0.35, 0.2, 0.02), (0.6, 0.2, 0.05), (1.0, 0.2, 0.13)],
-            ),
-            (
-                700.0,
-                [(0.35, 0.2, 0.04), (0.6, 0.2, 0.15), (1.0, 0.2, 0.4)],
-            ),
-            (
-                900.0,
-                [(0.35, 0.2, 0.09), (0.6, 0.2, 0.45), (1.0, 0.36, 0.95)],
-            ),
-        ];
         let load = MouthLoad::UNFLANGED;
-        for (temperature, rows) in limits {
+        for (temperature, at_one) in [(500.0, 0.2), (700.0, 0.4), (900.0, 0.4)] {
             let excess: f64 = temperature - ambient;
             let rise = 10f64.powf(0.0008 * excess);
-            for (ka, resistance, reactance) in rows {
+            for (ka, limit) in [(0.35, 0.2), (0.6, 0.2), (1.0, at_one)] {
                 let (hot, cold) = (load.heated(excess).impedance(ka), load.impedance(ka));
-                let r = hot.0 / cold.0 / rise - 1.0;
-                let x = hot.1 / cold.1 - 1.0;
-                assert!(r.abs() <= resistance, "{temperature} K, ka {ka}: {r}");
-                assert!(x.abs() <= reactance, "{temperature} K, ka {ka}: {x}");
+                let off = hot.0 / cold.0 / rise - 1.0;
+                assert!(off.abs() <= limit, "{temperature} K, ka {ka}: {off}");
+            }
+        }
+    }
+
+    /// Short waves leave a pipe freely whatever its gas.
+    #[test]
+    fn a_hot_mouth_passes_high_tones_as_a_cold_one() {
+        let passed = |load: MouthLoad, ka| {
+            let (re, im) = load.impedance(ka);
+            4.0 * re / ((1.0 + re).powi(2) + im * im)
+        };
+        for cold in [MouthLoad::UNFLANGED, MouthLoad::FLANGED] {
+            for j in 0..=500 {
+                let m = 1.0 + f64::from(j) / 100.0;
+                for ka in [2.0, 3.0] {
+                    let db = 10.0 * (passed(cold.raised(m), ka) / passed(cold, ka)).log10();
+                    assert!(db.abs() <= 1.0, "m {m}, ka {ka}: {db} dB");
+                }
+            }
+        }
+    }
+
+    /// The end correction only grows with temperature, and stays short of what
+    /// the air outside as the load's gas would give, `T / T0` times the cold
+    /// one in units of the hot gas's `ka`.
+    #[test]
+    fn a_hot_mouth_lengthens_no_more_than_the_outside_air_would() {
+        let ambient = 300.0;
+        for cold in [MouthLoad::UNFLANGED, MouthLoad::FLANGED] {
+            let mut last = cold.delta;
+            for excess in (0..=1000).map(f64::from) {
+                let delta = cold.heated(excess).delta;
+                let most = cold.delta * (ambient + excess) / ambient;
+                assert!(delta >= last && delta <= most, "{excess} K: {delta}");
+                last = delta;
             }
         }
     }
