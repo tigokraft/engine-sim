@@ -636,8 +636,17 @@ fn cranking_speed_ripples_on_compression_and_never_settles() {
             "{} stalled the starter on its own compression",
             preset.name
         );
+        // Twelve compressions overlap so closely that they nearly cancel: the
+        // V12 ripples 2.7 % of its speed, and 2.6 % at a 0.1 degree substep,
+        // against 6 % for the V10 and 15 % for a V8. A torque averaged over
+        // the cycle would still leave it flat.
+        let least = if preset.firing.len() >= 12 {
+            0.015
+        } else {
+            0.04
+        };
         assert!(
-            hi - lo > 0.04 * mean,
+            hi - lo > least * mean,
             "{} cranked at a flat {mean:.0} rpm: {lo:.0}..{hi:.0}",
             preset.name
         );
