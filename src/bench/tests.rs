@@ -1083,11 +1083,6 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
         (rpms, driveline.idle_hunt)
     };
 
-    let swing = |rpms: &[f64]| -> f64 {
-        let hi = rpms.iter().cloned().fold(f64::MIN, f64::max);
-        let lo = rpms.iter().cloned().fold(f64::MAX, f64::min);
-        hi - lo
-    };
     let mean = |rpms: &[f64]| rpms.iter().sum::<f64>() / rpms.len() as f64;
 
     let (side_rpms, _side_hunt) = idle(crate::physics::rotor::side_port(), 30.0);
@@ -1101,6 +1096,13 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
         mean(&side_rpms)
     );
 
+    // The spread about the mean, which one stray cycle cannot set the way it
+    // sets the extremes.
+    let spread = |rpms: &[f64]| {
+        let m = mean(rpms);
+        (rpms.iter().map(|r| (r - m).powi(2)).sum::<f64>() / rpms.len() as f64).sqrt()
+    };
+
     // The peripheral port does not settle at that idle. This preset's
     // reversion model does not merely hunt for it — see
     // `crate::physics::rotor::peripheral_port`'s own doc comment — it
@@ -1109,15 +1111,19 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
     // "does not settle"; a collapse to the stall floor is accepted
     // alongside a wide limit cycle because both are the same failure,
     // not two different ones.
+    //
+    // Combustion scatter gives the side port a floor of its own. Over ten
+    // scatter seeds the peripheral port's spread was 2.1 to 2.5 times the
+    // side port's, and one port against itself never past 1.2.
     let not_settled = peripheral_rpms.iter().all(|&r| r <= STALL_RPM + 1.0)
-        || swing(&peripheral_rpms) > 4.0 * swing(&side_rpms);
+        || spread(&peripheral_rpms) > 1.6 * spread(&side_rpms);
     assert!(
         not_settled,
-        "a peripheral port must not hold the idle a side port does: side swings {:.1} rpm \
-         around {:.0}, peripheral swings {:.1} rpm around {:.0}",
-        swing(&side_rpms),
+        "a peripheral port must not hold the idle a side port does: side spreads {:.1} rpm \
+         around {:.0}, peripheral spreads {:.1} rpm around {:.0}",
+        spread(&side_rpms),
         mean(&side_rpms),
-        swing(&peripheral_rpms),
+        spread(&peripheral_rpms),
         mean(&peripheral_rpms)
     );
 }
