@@ -84,6 +84,10 @@ Each outer step takes the smaller stable step of the two pipe networks. Cylinder
 mid step, both networks advance, and each cylinder then takes exactly the mass, energy and burnt
 mass its valves passed.
 
+This also carries the intake's compression sound (asked): the pressure left in the cylinder
+hitting the runner as the intake valve opens, the charge pushed back out while the piston rises
+before the valve shuts, and the wave sent up the trumpet as it closes. Each cylinder makes its own.
+
 Commits: S1 `step one cylinder from given valve flows`; S2
 `couple the cylinders to both gas networks`; S3 `report torque and filling from the coupled solve`;
 S4 `take the sound path from the coupled solve`; S4 `remove the one-way gas path`.
@@ -96,6 +100,9 @@ Tests:
 - S3: S65 torque curve, peak power and filling compared with published figures (400 Nm, 309 kW),
   with no fitting. The result is written down whatever it is.
 - S4: each cylinder's own flows reach the pipes; no replayed copy remains.
+- S4: with open trumpets, the pulse at valve opening, the push-back before closing and the closing
+  wave are each present at the mouth at the right crank angle, and push-back grows with later
+  closing.
 
 Why: S65 full-load filling is a flat 84 to 85 percent from 1500 to 5000 rpm. The published figures
 need about 94 percent (estimate). Last measured: 330 Nm, 250 kW.
@@ -119,6 +126,8 @@ Goal: every pipe is an ordered list of sections, and every material is a file.
   field. Engine files may define or override a material.
 - Wraps, coatings, gaskets and packing wool are materials, as extra wall layers.
 - Old one-line primaries are replaced, not kept beside the new form.
+- Sound lost at the pipe wall (boundary layer) and the right pressure loss at a sudden step
+  (Borda-Carnot, 0.566 of the dynamic head at 1:4).
 
 Commits: `load materials from data files`; `add the shipped material files`;
 `move the block and pan materials into files` (`src/audio/structure.rs`);
@@ -126,7 +135,8 @@ Commits: `load materials from data files`; `add the shipped material files`;
 `move the pipe wall values into files` (`src/physics/thermal.rs`);
 `describe pipes as a list of sections`; `solve the wall heat path from the material`;
 `add bend pressure loss`; `report the side force on each bend`; `define each cylinder's primary`;
-`define junction types`; `rewrite the shipped exhausts in sections`.
+`define junction types`; `rewrite the shipped exhausts in sections`;
+`lose sound at the pipe wall`; `take the published loss at an area step`.
 
 Tests:
 - A made-up material from a test file reaches the solver.
@@ -137,6 +147,7 @@ Tests:
 - Bend loss matches published tables; side force matches the momentum balance.
 - Changing material changes gas temperature as the heat balance says.
 - Every section kind and junction type is handled.
+- The ignored wall-loss and area-step benchmarks run and pass.
 
 ### Stage D. Imperfection
 
@@ -207,6 +218,10 @@ Tests:
 
 Goal: send a pressure wave into any shape and read the wave and sound that come out (asked). Parts
 pass pressure and flow both ways at their joins (asked).
+
+This applies to every part, not only the intake (asked): combustion chamber (knock is its own
+ringing), ports, trumpets, airbox, headers, collectors, catalysts, mufflers, tailpipes, engine bay,
+cabin and room. Metal parts use bending modes from their shape instead (stage F).
 
 - Long narrow pipes stay in 1D, which keeps steep fronts and flow. Wide or odd shapes use 3D waves:
   airbox with trumpets, collectors, mufflers, then cabin.
@@ -291,5 +306,3 @@ Tests:
 - S65 noise between the tones was 7 to 11 dB short of a real one at 2 to 4 kHz. Not re-measured.
 - Above about 8 kHz in hot gas (44 mm pipe), waves cross the pipe and 1D ends.
 - S65 intake volumes, tube and duct sizes are estimates from geometry.
-- `block_rumble_is_strongest_at_idle_and_gone_at_speed` asserts the old typed level and fails until
-  restated from published speed dependence.
