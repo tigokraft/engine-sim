@@ -16,7 +16,7 @@ toml = "0.8"
 
 # For `pthread_setschedparam` on the simulation thread. The standard library
 # has no thread-priority API, and the elevation is a request the simulator is
-# written to run without — see `request_realtime_priority` in `src/main.rs`.
+# written to run without — see `request_realtime_priority` in `src/session.rs`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
