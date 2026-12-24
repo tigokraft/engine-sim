@@ -209,6 +209,9 @@ pub struct EngineSnapshot {
     /// individual pipe sections are at is [`Self::primary_temperature`],
     /// [`Self::collector_temperature`] and [`Self::tailpipe_temperature`].
     pub exhaust_temperature: f32,
+    /// Hottest wall among the primaries and the collector pipe [K]. It stays
+    /// hot when a cut cools the gas, so unburnt fuel can still light off it.
+    pub exhaust_wall_temperature: f32,
     /// Gas temperature in each cylinder's primary runner [K], in cylinder order.
     ///
     /// Every resonance a pipe has is `c / 4L` with `c = sqrt(gamma R T)`, so
@@ -378,6 +381,7 @@ impl Default for EngineSnapshot {
             rpm: 0.0,
             blowdown_delta: [0.0; MAX_CYLINDERS],
             exhaust_temperature: 300.0,
+            exhaust_wall_temperature: 300.0,
             primary_temperature: [300.0; MAX_CYLINDERS],
             collector_temperature: 300.0,
             tailpipe_temperature: 300.0,
@@ -424,6 +428,7 @@ impl EngineSnapshot {
     /// individually, because a real exhaust has a gradient down it.
     pub fn with_uniform_exhaust_temperature(mut self, temperature: f32) -> Self {
         self.exhaust_temperature = temperature;
+        self.exhaust_wall_temperature = temperature;
         self.primary_temperature = [temperature; MAX_CYLINDERS];
         self.collector_temperature = temperature;
         self.tailpipe_temperature = temperature;
@@ -455,6 +460,7 @@ impl EngineSnapshot {
             *p = p.clamp(0.0, 5.0e6);
         }
         guard!(exhaust_temperature, 200.0, 2_500.0);
+        guard!(exhaust_wall_temperature, 200.0, 2_500.0);
         for t in self.primary_temperature.iter_mut() {
             if !t.is_finite() {
                 *t = fallback.exhaust_temperature;
@@ -3073,8 +3079,10 @@ impl BackfireVoice {
             return;
         }
         let fuel = snapshot.unburnt_fuel_mass / config.backfire_fuel_threshold.max(1e-12) as f32;
-        let heat =
-            (snapshot.exhaust_temperature - config.backfire_temperature_threshold as f32) / 250.0;
+        let hottest = snapshot
+            .exhaust_temperature
+            .max(snapshot.exhaust_wall_temperature);
+        let heat = (hottest - config.backfire_temperature_threshold as f32) / 250.0;
         if fuel <= 1.0 || heat <= 0.0 {
             self.severity = 0.0;
             self.fuel_excess = 0.0;

@@ -92,6 +92,7 @@ fn loaded_snapshot() -> EngineSnapshot {
         rpm: 3_000.0,
         blowdown_delta: [4.0e5; MAX_CYLINDERS],
         exhaust_temperature: 950.0,
+        exhaust_wall_temperature: 950.0,
         primary_temperature: [950.0; MAX_CYLINDERS],
         collector_temperature: 950.0,
         tailpipe_temperature: 950.0,
@@ -791,6 +792,7 @@ fn no_discontinuity_when_state_jumps() {
         rpm: 800.0,
         blowdown_delta: [0.6e5; MAX_CYLINDERS],
         exhaust_temperature: 600.0,
+        exhaust_wall_temperature: 600.0,
         intake_mass_flow: 0.02,
         throttle: 0.05,
         ..loaded_snapshot()
@@ -869,9 +871,9 @@ fn snapshot_stays_copy_and_free_of_indirection() {
 
     // Five cycle tables — pressure, the two port flows and the two valve
     // areas — the per-cylinder blowdown, intake flow and primary
-    // temperature arrays, twenty-four scalars and two bools sharing one
+    // temperature arrays, twenty-five scalars and two bools sharing one
     // padded word. Every byte accounted for is a byte that is not a pointer.
-    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 24 * 4 + 4;
+    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 25 * 4 + 4;
     assert_eq!(std::mem::size_of::<EngineSnapshot>(), expected);
 }
 
@@ -882,6 +884,7 @@ fn nan_snapshot_cannot_reach_the_output() {
         rpm: f32::NAN,
         blowdown_delta: [f32::INFINITY; MAX_CYLINDERS],
         exhaust_temperature: f32::NAN,
+        exhaust_wall_temperature: f32::NAN,
         primary_temperature: [f32::NAN; MAX_CYLINDERS],
         collector_temperature: f32::INFINITY,
         tailpipe_temperature: f32::NAN,
@@ -988,6 +991,7 @@ fn backfires_need_fuel_heat_and_a_spark_cut() {
         },
         EngineSnapshot {
             exhaust_temperature: 500.0,
+            exhaust_wall_temperature: 500.0,
             ..primed
         },
     ] {
@@ -996,6 +1000,25 @@ fn backfires_need_fuel_heat_and_a_spark_cut() {
         assert_eq!(voice.severity, 0.0);
         assert!(voice.poll(&mut noise, CONTROL_BLOCK).is_none());
     }
+}
+
+#[test]
+fn a_hot_wall_lights_the_fuel_in_cooled_gas() {
+    let config = SynthConfig::cross_plane_v8(FS);
+    let severity = |wall: f32, fuel: f32| {
+        let mut snapshot = loaded_snapshot();
+        snapshot.spark_cut = true;
+        snapshot.unburnt_fuel_mass = fuel;
+        snapshot.exhaust_temperature = 500.0;
+        snapshot.exhaust_wall_temperature = wall;
+        let mut voice = BackfireVoice::new(FS);
+        voice.tune(&config, &snapshot);
+        voice.severity
+    };
+
+    assert!(severity(1_150.0, 30.0e-6) > 0.0, "a hot wall did not light");
+    assert_eq!(severity(500.0, 30.0e-6), 0.0, "cold gas and wall lit");
+    assert_eq!(severity(1_150.0, 0.0), 0.0, "lit with no fuel");
 }
 
 #[test]

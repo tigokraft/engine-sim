@@ -498,6 +498,7 @@ impl SnapshotSource {
             rpm: rpm as f32,
             blowdown_delta,
             exhaust_temperature: manifold_temperature as f32,
+            exhaust_wall_temperature: block.thermal.exhaust.header_wall() as f32,
             primary_temperature,
             collector_temperature: block.thermal.exhaust.collector_gas() as f32,
             tailpipe_temperature: block.thermal.exhaust.tailpipe_gas() as f32,
