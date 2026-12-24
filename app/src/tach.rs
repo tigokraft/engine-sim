@@ -116,3 +116,30 @@ pub fn show(ui: &mut egui::Ui, telemetry: &Telemetry) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scale_ends_at_the_first_thousand_above_redline() {
+        assert_eq!(full_scale(7000.0), 8000.0);
+        assert_eq!(full_scale(7500.0), 8000.0);
+    }
+
+    #[test]
+    fn the_dial_runs_from_zero_at_the_first_stop_to_full_scale() {
+        let full = full_scale(7000.0);
+        assert_eq!(dial_fraction(0.0, full), 0.0);
+        assert_eq!(dial_fraction(full, full), 1.0);
+        assert!((dial_fraction(7000.0, full) - 0.875).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_needle_is_clamped_to_the_scale() {
+        let full = full_scale(7000.0);
+        assert_eq!(dial_fraction(-500.0, full), 0.0);
+        assert_eq!(dial_fraction(9000.0, full), 1.0);
+        assert_eq!(dial_fraction(f64::NAN, full), 0.0);
+    }
+}

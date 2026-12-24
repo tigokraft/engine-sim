@@ -57,3 +57,38 @@ pub fn show(ui: &mut egui::Ui, pedal: f64, fill: f64, hold: &mut bool) -> Option
     });
     set
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: f64 = 0.001;
+
+    #[test]
+    fn holding_the_key_reaches_full_pedal_in_half_a_second() {
+        let (mut pedal, mut time) = (0.0, 0.0);
+        while pedal < 1.0 {
+            pedal = ramp(pedal, STEP, true);
+            time += STEP;
+            assert!(time < 1.0, "the pedal never reached full travel");
+        }
+        assert!((time - 0.5).abs() < 2.0 * STEP, "reached full in {time} s");
+    }
+
+    #[test]
+    fn releasing_the_key_returns_the_pedal_to_zero_in_a_quarter_second() {
+        let (mut pedal, mut time) = (1.0, 0.0);
+        while pedal > 0.0 {
+            pedal = ramp(pedal, STEP, false);
+            time += STEP;
+            assert!(time < 1.0, "the pedal never returned to zero");
+        }
+        assert!((time - 0.25).abs() < 2.0 * STEP, "returned in {time} s");
+    }
+
+    #[test]
+    fn the_ramp_stays_inside_the_pedal_travel() {
+        assert_eq!(ramp(1.0, 0.1, true), 1.0);
+        assert_eq!(ramp(0.0, 0.1, false), 0.0);
+    }
+}
