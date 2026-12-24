@@ -370,6 +370,10 @@ impl EngineAudio {
 
     /// Opens the default output device with explicit settings.
     pub fn start_with(mut config: SynthConfig, settings: AudioSettings) -> Result<Self> {
+        // Refused here as an error, before the synth is asked to build a place
+        // that cannot exist.
+        config.listening.listener(&config.aperture_positions)?;
+
         let host = cpal::default_host();
         let device = host
             .default_output_device()

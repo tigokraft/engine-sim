@@ -61,9 +61,13 @@
 
 pub mod dsp;
 pub mod filters;
+pub mod ground;
 pub mod intake_voice;
+pub mod listening;
 pub mod propagation;
 pub mod radiation;
+pub mod reflections;
+pub mod room;
 pub mod stream;
 pub mod structure;
 pub mod waveguide;

@@ -25,6 +25,7 @@ pub use config::EngineConfig;
 
 use std::f64::consts::PI;
 
+use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, EngineControls, ImpulsiveSpec, Induction, MechanicalSpec,
     SnapshotSource, SynthConfig, WastegateVoicing,
@@ -163,6 +164,8 @@ pub struct EnginePreset {
     pub load: (f64, f64, f64),
     /// Physical radiating aperture locations on the vehicle chassis [m].
     pub aperture_positions: AperturePositions,
+    /// Where it is heard from.
+    pub listening: Listening,
     /// Whether anti-lag is enabled on lift for this engine.
     pub anti_lag: bool,
     /// Rev limiter intervention mode.
@@ -236,6 +239,7 @@ impl EnginePreset {
             .with_mechanical(mechanical);
         config.structure = config.structure.with_bore_spacing(self.bore_spacing);
         config.aperture_positions = self.aperture_positions.clone();
+        config.listening = self.listening;
         config
     }
 
@@ -392,6 +396,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_single(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -459,6 +464,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -545,6 +551,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -623,6 +630,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::mid_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -708,6 +716,7 @@ impl EnginePreset {
                 intake: [0.0, 0.30, 0.75],
                 block: [0.0, -0.4, 0.45],
             },
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -782,6 +791,7 @@ impl EnginePreset {
                 intake: [0.0, 1.6, 0.65],
                 block: [0.0, 0.7, 0.5],
             },
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -888,6 +898,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::rotary(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1000,6 +1011,7 @@ impl EnginePreset {
                 intake: [0.2, 1.4, 0.65],
                 block: [0.0, 0.8, 0.5],
             },
+            listening: Listening::default(),
             anti_lag: true,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1111,6 +1123,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1210,6 +1223,7 @@ impl EnginePreset {
                 intake: [-0.15, 0.5, 0.70],
                 block: [0.0, 0.2, 0.45],
             },
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::HardCut,
             limiter_cut: LimiterCut::Spark,
@@ -1367,6 +1381,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_single(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::HardCut,
             limiter_cut: LimiterCut::Fuel,
@@ -1480,6 +1495,7 @@ impl EnginePreset {
                 intake: [0.25, 1.4, 0.65],
                 block: [0.0, 0.7, 0.5],
             },
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1552,6 +1568,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::rear_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1624,6 +1641,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::rear_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1699,6 +1717,7 @@ impl EnginePreset {
                 intake: [0.0, 1.40, 0.65],
                 block: [0.0, 0.70, 0.45],
             },
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1770,6 +1789,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::mid_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1841,6 +1861,7 @@ impl EnginePreset {
             road_load: RoadLoad::generic_road_car(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::mid_engine_dual(),
+            listening: Listening::default(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,

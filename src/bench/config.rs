@@ -37,6 +37,7 @@ use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
     FASTEST_RAMP,
 };
+use crate::audio::listening::Listening;
 use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, Gearbox, RoadLoad};
 
@@ -56,6 +57,14 @@ pub struct EngineConfig {
     pub acoustics: AperturesConfig,
     #[serde(default)]
     pub driveline: DrivelineConfig,
+    /// Where the engine is heard from, `[listening]`. Left out, it is the
+    /// listener beside the car on open asphalt.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub listening: Listening,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// Default gearbox, road load and clutch this engine is driven against.
@@ -1052,6 +1061,7 @@ impl EngineConfig {
             mechanical,
             acoustics,
             driveline,
+            listening: preset.listening,
         }
     }
 
@@ -1477,6 +1487,7 @@ impl EngineConfig {
             inertia: self.block.inertia,
             load: (self.block.load[0], self.block.load[1], self.block.load[2]),
             aperture_positions,
+            listening: self.listening,
             anti_lag: self.block.anti_lag,
             limiter_mode: self.block.limiter_mode,
             limiter_cut: self.block.limiter_cut,

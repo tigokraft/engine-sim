@@ -34,7 +34,7 @@ use crate::audio::radiation::Mouth;
 const DENORMAL_FLOOR: f32 = 1e-25;
 
 #[inline(always)]
-fn flush(value: f32) -> f32 {
+pub(crate) fn flush(value: f32) -> f32 {
     if value.abs() < DENORMAL_FLOOR {
         0.0
     } else {

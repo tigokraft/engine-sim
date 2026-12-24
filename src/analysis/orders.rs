@@ -394,7 +394,7 @@ impl Stft {
 ///
 /// `twiddle[k]` is `exp(-2 pi i k / n)`, read with a stride per stage rather
 /// than advanced by multiplication, so no error accumulates across the block.
-fn fft(re: &mut [f64], im: &mut [f64], twiddle: &[(f64, f64)]) {
+pub(crate) fn fft(re: &mut [f64], im: &mut [f64], twiddle: &[(f64, f64)]) {
     let n = re.len();
     debug_assert_eq!(n, im.len());
     debug_assert_eq!(n / 2, twiddle.len());
@@ -522,7 +522,21 @@ impl OrderTable {
 /// counted as silence, so a table taken at idle reports fewer frames on the low
 /// orders instead of burying them.
 pub fn track(samples: &[f32], sample_rate: f64, rpm: &RpmCurve, orders: &[f64]) -> OrderTable {
-    let mut stft = Stft::new(WINDOW, sample_rate);
+    track_windowed(samples, sample_rate, rpm, orders, WINDOW)
+}
+
+/// [`track`] through a window of `window` samples, a power of two.
+///
+/// An idle whose half-orders are 6 Hz apart cannot be read line by line
+/// through [`WINDOW`]; a steady speed can afford a longer one.
+pub fn track_windowed(
+    samples: &[f32],
+    sample_rate: f64,
+    rpm: &RpmCurve,
+    orders: &[f64],
+    window: usize,
+) -> OrderTable {
+    let mut stft = Stft::new(window, sample_rate);
     let hop = stft.hop();
 
     let mut power_sum = vec![0.0f64; orders.len()];
@@ -923,7 +937,12 @@ pub struct AverageSpectrum {
 impl AverageSpectrum {
     /// Averages every whole window in `samples`.
     pub fn of(samples: &[f32], sample_rate: f64) -> Self {
-        let mut stft = Stft::new(WINDOW, sample_rate);
+        Self::windowed(samples, sample_rate, WINDOW)
+    }
+
+    /// [`Self::of`] through a window of `window` samples, a power of two.
+    pub fn windowed(samples: &[f32], sample_rate: f64, window: usize) -> Self {
+        let mut stft = Stft::new(window, sample_rate);
         let hop = stft.hop();
         let mut power = vec![0.0f64; stft.size() / 2 + 1];
         let mut frames = 0usize;
@@ -958,6 +977,11 @@ impl AverageSpectrum {
     /// Width of one bin [Hz].
     pub fn bin_hz(&self) -> f64 {
         self.stft.bin_hz()
+    }
+
+    /// Mean power per bin, `0..=size / 2`, uncalibrated.
+    pub fn power(&self) -> &[f64] {
+        &self.power
     }
 
     /// Level of a component at `hz` [dBFS], on the same reference as an order.
