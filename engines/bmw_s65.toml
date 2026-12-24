@@ -1,7 +1,9 @@
 # BMW S65B40, the E92 M3's V8, stock road car.
 #
 # Every value is marked: [BMW] is the BMW technical training document
-# "S65B40 Engine" (ST709, 1/08), [pub] a published specification figure,
+# "S65B40 Engine" (ST709, 1/08),
+# https://archive.org/download/BMWTechnicalTrainingDocuments/ST709%204th%20Generation%20M3%20Complete%20Vehicle/03_S65B40%2520Engine.pdf
+# [pub] a published specification figure,
 # [est] an estimate or typical value that no source was found for.
 #
 # At full load the model makes about 330 Nm at 3900 rpm and 250 kW at 8300
@@ -70,9 +72,10 @@ sequence = [1, 5, 4, 8, 7, 2, 6, 3]
 banks = [0, 1, 0, 1, 1, 0, 1, 0]
 
 # [BMW] per bank a 4-into-1 manifold, a catalyst about 20 cm behind it, then a
-# main catalyst, a front silencer and one 35 litre rear muffler shared by both
-# banks, the silencers of absorption design, and four tips. No pipe dimension
-# was found: every length and diameter here is [est].
+# main catalyst, a front silencer and one rear muffler shared by both banks, the
+# silencers of absorption design and 35 litres. [pub] four tips. Apart from the
+# 20 cm and the 35 litres no dimension of the exhaust was found: every other
+# length and diameter here is [est].
 [exhaust]
 tailpipe_flanged = false
 cutout = false
@@ -122,12 +125,39 @@ inlets = 4
 outlet_diameter = 0.063
 taper_length = 0.15
 
-# The factory X [pub], its place [est].
+# The factory X [pub]. The model can only put it ahead of both catalysts, and
+# this short, so that the first one's face is about [BMW] 20 cm behind the
+# manifold.
 [exhaust.crossover]
 type = "XPipe"
-position = 1.3
+position = 0.06
 
-# Front silencer. The gas solver takes an absorptive one's core only.
+# The two catalysts of each bank: substrate size, cell density and open area
+# [est], 400 and 600 cells per square inch being usual.
+[[exhaust.silencers]]
+type = "Catalyst"
+length = 0.09
+diameter = 0.105
+cells_per_square_inch = 600.0
+open_area_ratio = 0.8
+
+[[exhaust.silencers]]
+type = "Catalyst"
+length = 0.12
+diameter = 0.12
+cells_per_square_inch = 400.0
+open_area_ratio = 0.8
+
+# The run under the floor [est]. An absorptive silencer with no packing is a
+# plain pipe, which is the only way to put one behind the catalysts.
+[[exhaust.silencers]]
+type = "Absorptive"
+length = 0.6
+diameter = 0.063
+packing_thickness = 0.0
+packing_absorption = 0.0
+
+# Front silencer, absorption [BMW]; its size and packing depth [est].
 [[exhaust.silencers]]
 type = "Absorptive"
 length = 0.4
@@ -135,18 +165,21 @@ diameter = 0.063
 packing_thickness = 0.04
 packing_absorption = 0.6
 
-# Rear muffler: half of the 35 litres [BMW] to each bank. A chamber, because the
-# solver would give an absorptive can no volume.
+# Rear muffler: both banks and absorption [BMW], four ways out [pub]. The 35
+# litres [BMW] are read as this box's: the sentence could also mean them of both
+# silencers together. Its length and how the inside is laid out [est].
 [[exhaust.silencers]]
-type = "ExpansionChamber"
+type = "SharedMuffler"
+volume = 0.035
 length = 0.5
-area_ratio = 11.0
-stages = 1
+outlets = 4
+inlet = { length = 0.3, diameter = 0.063, packing_thickness = 0.04 }
+outlet = { length = 0.25, diameter = 0.05, packing_thickness = 0.03 }
 
-# Two tips per bank, taken as one mouth.
+# Each of the four tips: length and bore [est].
 [exhaust.tailpipe]
-length = 0.8
-diameter = 0.07
+length = 0.3
+diameter = 0.075
 temperature = 600.0
 
 [intake]
