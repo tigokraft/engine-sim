@@ -1042,8 +1042,10 @@ pub struct ValveEvent {
     pub duration: f64,
     /// Peak lift [m].
     pub max_lift: f64,
-    /// Valve head diameter [m].
+    /// Head diameter of one valve [m].
     pub diameter: f64,
+    /// Valves of this size that open together in each cylinder [-].
+    pub count: u32,
     /// Discharge coefficient at the reference area [-].
     pub discharge_coefficient: f64,
     /// Fraction of the open period spent on each flank [-].
@@ -1073,9 +1075,21 @@ impl ValveEvent {
             duration: duration.clamp(0.0, CYCLE_ANGLE),
             max_lift: max_lift.max(0.0),
             diameter: diameter.max(1e-4),
+            count: 1,
             discharge_coefficient: discharge_coefficient.clamp(0.0, 1.0),
             ramp_fraction: RAISED_COSINE_RAMP,
         }
+    }
+
+    /// Fits `count` valves of this size where there was one.
+    pub fn with_count(mut self, count: u32) -> Self {
+        self.count = count.max(1);
+        self
+    }
+
+    /// Head area of all the valves together [m^2].
+    pub fn seat_area(&self) -> f64 {
+        f64::from(self.count) * PI * self.diameter * self.diameter / 4.0
     }
 
     /// Re-grinds the flanks, keeping the duration, the lift and the timing.
@@ -1176,6 +1190,7 @@ impl ValveEvent {
     ///
     /// The reference area is the curtain `pi * D * L`, capped at the seat area
     /// `pi/4 * D^2`: past `L = D/4` the curtain stops being the restriction.
+    /// Both are summed over the [`Self::count`] valves.
     pub fn effective_area(&self, theta: f64) -> f64 {
         let lift = self.lift(theta);
         if lift <= 0.0 {
@@ -1183,7 +1198,7 @@ impl ValveEvent {
         }
         let curtain = PI * self.diameter * lift;
         let seat = PI * self.diameter * self.diameter / 4.0;
-        self.discharge_coefficient * curtain.min(seat)
+        self.discharge_coefficient * curtain.min(seat) * f64::from(self.count)
     }
 
     /// Closing angle in cycle coordinates [rad].

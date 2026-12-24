@@ -24,7 +24,7 @@
 //! - `--rec-rpm R`: the recording's speed, instead of estimating it
 //! - `--rpm-range LO,HI`: where to look for it, 500,1200 by default
 //! - `--against FILE`, `--against-from S`, `--against-to S`: a second recording
-//! - `--preset NAME`: a catalogue engine to render
+//! - `--preset NAME`: a catalogue engine or an engine file (`.toml`) to render
 //! - `--rpm R`: its speed, the recording's by default
 //! - `--throttle T`: its throttle, 0.06 by default; repeated where the load is
 //!   not known, and each one then counts as another place to render from
@@ -201,6 +201,10 @@ fn parse() -> Result<Options> {
 }
 
 fn preset_named(name: &str) -> Result<EnginePreset> {
+    if name.ends_with(".toml") {
+        return EnginePreset::from_file(name)
+            .map_err(|error| anyhow::anyhow!("{name}: {error}"));
+    }
     let catalogue = EnginePreset::catalogue();
     let names: Vec<&str> = catalogue.iter().map(|p| p.name).collect();
     catalogue

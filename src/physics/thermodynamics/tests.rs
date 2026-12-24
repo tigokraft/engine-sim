@@ -1449,3 +1449,18 @@ fn what_the_valves_pass_is_what_the_cylinder_gains() {
         );
     }
 }
+
+/// Two valves of one size uncover twice the curtain and twice the seat of one,
+/// at every angle, and one valve is what `new` builds.
+#[test]
+fn two_valves_flow_twice_what_one_does() {
+    let one = ValveEvent::new(deg(500.0), deg(250.0), 0.011, 0.030, 0.62);
+    let two = one.with_count(2);
+    assert_eq!(one.count, 1);
+    assert_eq!(one.with_count(1), one);
+    for degrees in 500..750 {
+        let theta = deg(f64::from(degrees));
+        assert_eq!(two.effective_area(theta), 2.0 * one.effective_area(theta));
+    }
+    assert_eq!(two.seat_area(), 2.0 * one.seat_area());
+}

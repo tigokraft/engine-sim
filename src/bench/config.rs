@@ -202,12 +202,18 @@ pub struct CylinderConfig {
     pub intake_duration_deg: f64,
     pub intake_lift: f64,
     pub intake_diameter: f64,
+    /// Intake valves per cylinder, each of `intake_diameter`.
+    #[serde(default = "one_valve", skip_serializing_if = "is_one_valve")]
+    pub intake_valves: u32,
     #[serde(default = "default_intake_discharge")]
     pub intake_discharge_coeff: f64,
     pub exhaust_open_deg: f64,
     pub exhaust_duration_deg: f64,
     pub exhaust_lift: f64,
     pub exhaust_diameter: f64,
+    /// Exhaust valves per cylinder, each of `exhaust_diameter`.
+    #[serde(default = "one_valve", skip_serializing_if = "is_one_valve")]
+    pub exhaust_valves: u32,
     #[serde(default = "default_exhaust_discharge")]
     pub exhaust_discharge_coeff: f64,
     /// Reciprocating mass override [kg]; absent lets [`CylinderGeometry::new`]
@@ -241,6 +247,14 @@ pub struct CylinderConfig {
     /// every ordinary poppet-valved engine.
     #[serde(default)]
     pub port_ramp_fraction: Option<f64>,
+}
+
+fn one_valve() -> u32 {
+    1
+}
+
+fn is_one_valve(count: &u32) -> bool {
+    *count == 1
 }
 
 fn default_intake_discharge() -> f64 {
@@ -745,11 +759,13 @@ impl EngineConfig {
             intake_duration_deg: valves.intake.duration.to_degrees(),
             intake_lift: valves.intake.max_lift,
             intake_diameter: valves.intake.diameter,
+            intake_valves: valves.intake.count,
             intake_discharge_coeff: valves.intake.discharge_coefficient,
             exhaust_open_deg: valves.exhaust.open_angle.to_degrees(),
             exhaust_duration_deg: valves.exhaust.duration.to_degrees(),
             exhaust_lift: valves.exhaust.max_lift,
             exhaust_diameter: valves.exhaust.diameter,
+            exhaust_valves: valves.exhaust.count,
             exhaust_discharge_coeff: valves.exhaust.discharge_coefficient,
             cam_aggressiveness: valves.aggressiveness(),
             // Only present when the ramp is past what `cam_aggressiveness`
@@ -1087,14 +1103,16 @@ impl EngineConfig {
                 self.cylinder.intake_lift,
                 self.cylinder.intake_diameter,
                 self.cylinder.intake_discharge_coeff,
-            ),
+            )
+            .with_count(self.cylinder.intake_valves),
             exhaust: ValveEvent::new(
                 deg(self.cylinder.exhaust_open_deg),
                 deg(self.cylinder.exhaust_duration_deg),
                 self.cylinder.exhaust_lift,
                 self.cylinder.exhaust_diameter,
                 self.cylinder.exhaust_discharge_coeff,
-            ),
+            )
+            .with_count(self.cylinder.exhaust_valves),
         }
         .with_aggressiveness(self.cylinder.cam_aggressiveness);
         let valves = match self.cylinder.port_ramp_fraction {

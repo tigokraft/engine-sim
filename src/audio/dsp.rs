@@ -91,7 +91,7 @@ use std::f32::consts::TAU;
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
-use crate::audio::gas_path::GasPath;
+use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
@@ -902,6 +902,9 @@ pub struct SynthConfig {
     /// the same slider-crank. `reciprocating_mass` at zero makes
     /// [`EngineSynth::fill_excitations`]'s shake term an exact no-op.
     pub reciprocating: CylinderGeometry,
+    /// Exhaust valves per cylinder: each makes its own jet, sized to its share
+    /// of the open area [-].
+    pub exhaust_valve_count: u32,
     /// Standard deviation of cycle-to-cycle variation at the threshold speed [-].
     ///
     /// See [`CCV_THRESHOLD_RPM`]. Applied to the firing phase.
@@ -1029,6 +1032,7 @@ impl SynthConfig {
             // structural bore reference is built from, mass defaulted from its
             // own bore.
             reciprocating: CylinderGeometry::default(),
+            exhaust_valve_count: 1,
             // A healthy warm engine: COV of IMEP around 3 % where the lope
             // starts and 8 % at idle. A tired one would run higher, and this is
             // the knob that models it.
@@ -3424,6 +3428,11 @@ pub struct EngineSynth {
     launch_primed: bool,
     intake_network: IntakeNetwork,
     intake_excitations: Vec<f32>,
+    /// What the block's structural path is multiplied by on the way into the
+    /// mix.
+    block_gain: f32,
+    /// Set with the gas exhaust, in place of [`SynthConfig::intake_level`].
+    intake_gain: Option<f32>,
     /// Effective valve flow area presented to each network this control block.
     ///
     /// Two scratch buffers rather than one because the two valves are open at
@@ -3683,6 +3692,8 @@ impl EngineSynth {
             primary_area: primary_area as f32,
             launch: Smoothed::new(1.0, fs, 0.500),
             launch_primed: false,
+            block_gain: 1.0,
+            intake_gain: None,
             intake_network: IntakeNetwork::new(&config.intake, config.cylinders.len(), fs),
             intake_excitations: vec![0.0; n_cyl],
             exhaust_valve_areas: vec![0.0; n_cyl],
@@ -4363,7 +4374,8 @@ impl EngineSynth {
             if jet > 0.0 {
                 let hz = crate::audio::waveguide::jet_peak_hz(
                     throat,
-                    self.exhaust_valve_areas[index] as f32,
+                    self.exhaust_valve_areas[index] as f32
+                        / self.config.exhaust_valve_count.max(1) as f32,
                 );
                 // A jet's spectrum climbs to its Strouhal peak and falls away
                 // past it, so the noise is differenced on the way in for the
@@ -4489,8 +4501,8 @@ impl EngineSynth {
             + centrifugal
             + blow_off
             + wastegate
-            + self.structure.process(drive) * self.config.structure_level as f32;
-        let intake_rad = intake_rad * self.config.intake_level as f32;
+            + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
+        let intake_rad = intake_rad * self.intake_gain.unwrap_or(self.config.intake_level as f32);
 
         let (left, right) = self
             .propagation
@@ -4540,8 +4552,16 @@ impl EngineSynth {
 
     /// Plays the exhaust from the gas solver from here on. It must be followed
     /// with [`Self::update_gas_exhaust`] every physics frame.
+    ///
+    /// The gas exhaust is in pascals, so the block and the intake are put in
+    /// pascals too.
+    /// Without it a mix unit means nothing physical, and their levels
+    /// stay the ones the configuration asks for.
     pub fn set_gas_exhaust(&mut self, gas: GasPath) {
         self.gas = Some(gas);
+        self.block_gain = BLOCK_PASCALS;
+        let pascals = self.intake_network.pascals(self.config.sample_rate);
+        self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
     }
 
     /// Hands the gas exhaust the block's state, if one is fitted.

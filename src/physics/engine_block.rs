@@ -1538,8 +1538,7 @@ impl EngineBlock {
         // orifice cannot be sized against the old incompressible-Bernoulli
         // model's numbers — that model had no sonic ceiling at all, so a plate
         // sized to only match it chokes well before the old model ever did.
-        let intake_valve_area =
-            PI * model.valves.intake.diameter.powi(2) / 4.0 * firing.len() as f64;
+        let intake_valve_area = model.valves.intake.seat_area() * firing.len() as f64;
         let throttle = ThrottleBody::new(
             (4.0 * intake_valve_area / PI).sqrt(),
             0.9,
@@ -2322,7 +2321,7 @@ impl EngineBlock {
                 } else {
                     temperature
                 };
-                let reference_area = PI * self.model.valves.exhaust.diameter.powi(2) / 4.0;
+                let reference_area = self.model.valves.exhaust.seat_area();
                 let open_fraction = (open_area / reference_area.max(1e-12)).clamp(0.0, 1.0);
                 let interval = self.firing.mean_bank_interval(bank);
                 BankFlux {

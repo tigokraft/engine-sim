@@ -141,7 +141,7 @@ fn ring_metrics(b: &EngineBlock, rpm: f64) -> M {
     let (mut pump, mut q) = (0.0, 0.0);
     let (mut out, mut out_t, mut back, mut ind, mut rev) = (0.0, 0.0, 0.0, 0.0, 0.0);
     let p_port = b.exhaust_banks[0].port_pressure();
-    let seat = PI * b.model.valves.exhaust.diameter.powi(2) / 4.0;
+    let seat = b.model.valves.exhaust.seat_area();
     let pipe = b.exhaust.primary_area();
     for (i, c) in cells.iter().enumerate() {
         if !(180..540).contains(&i) {
