@@ -90,6 +90,7 @@ use std::f32::consts::TAU;
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
+use crate::audio::gas_path::GasPath;
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
@@ -97,6 +98,8 @@ use crate::audio::structure::{combustion_drive, shaking_drive, StructuralPath, S
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
 use crate::physics::engine_block::bank_angle;
+use crate::physics::engine_block::EngineBlock;
+use crate::physics::gas_duct::DuctError;
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 
 pub use crate::physics::engine_block::CYCLE_TABLE;
@@ -3454,6 +3457,8 @@ pub struct EngineSynth {
     knock: KnockVoice,
     propagation: PropagationModel,
     tailpipe_pressures: Vec<f32>,
+    /// The gas solver's exhaust, which then plays instead of the waveguide's.
+    gas: Option<GasPath>,
 
     /// Master-cycle phase over 720 crank degrees, as a fraction of [`PHASE_ONE`].
     ///
@@ -3664,14 +3669,9 @@ impl EngineSynth {
             .listening
             .listener(&config.aperture_positions)
             .unwrap_or_else(|error| panic!("{error}"));
-        let propagation = PropagationModel::new(
-            listener,
-            tailpipes,
-            intake_aperture,
-            block_aperture,
-            fs,
-        )
-        .with_environment(config.listening.environment);
+        let propagation =
+            PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
+                .with_environment(config.listening.environment);
 
         let mut synth = Self {
             network,
@@ -3706,6 +3706,7 @@ impl EngineSynth {
             knock: KnockVoice::new(fs),
             propagation,
             tailpipe_pressures: vec![0.0; config.bank_count],
+            gas: None,
             variation: vec![CycleVariation::default(); config.cylinders.len()],
             variation_depth: 0.0,
             phase_fixed: 0,
@@ -3978,6 +3979,11 @@ impl EngineSynth {
             .set_mean_flow(self.snapshot.intake_mass_flow, gamma, gas_constant);
         self.network.set_turbine_shaft_rpm(self.snapshot.turbo_rpm);
         self.variation_depth = self.variation_depth_at(rpm);
+        if let Some(gas) = &mut self.gas {
+            // Half the depth, as `reroll_variation` draws the amplitude.
+            gas.set_variation(0.5 * self.variation_depth);
+            gas.tune();
+        }
         self.mechanical
             .tune(&self.snapshot, cycle_hz, self.config.cylinders.len());
         // Straight off the physics, with no state of its own: a zero here is a
@@ -4450,32 +4456,13 @@ impl EngineSynth {
         );
 
         let exhaust_level = self.exhaust_level.next_value();
-        let launch = self.launch.value();
-        for (bank, pools) in self.backfire_pulses.iter_mut().enumerate() {
-            for (pool, &node) in pools.iter_mut().zip(BACKFIRE_NODE_ORDER.iter()) {
-                // Into the same pascals the cylinders' own excitations arrive in.
-                let value = pool.process(&mut self.noise) * launch;
-                let index = match node {
-                    InjectionNode::Port => self.bank_first_cylinder[bank],
-                    _ => bank,
-                };
-                self.network.inject(node, index, value);
+        if let Some(gas) = &mut self.gas {
+            gas.step(cycle_hz, &mut self.tailpipe_pressures);
+            for tp in &mut self.tailpipe_pressures {
+                *tp *= exhaust_level;
             }
-            let antilag = self.antilag_pulses[bank].process(&mut self.noise) * launch;
-            self.network
-                .inject(InjectionNode::Port, self.bank_first_cylinder[bank], antilag);
-        }
-        for ((drive, pulse), jet) in self
-            .port_drive
-            .iter_mut()
-            .zip(self.excitations.iter())
-            .zip(self.port_jets.iter())
-        {
-            *drive = pulse + jet;
-        }
-        self.network.step(&self.port_drive, &mut self.radiated);
-        for (tp, &out) in self.tailpipe_pressures.iter_mut().zip(self.radiated.iter()) {
-            *tp = out * (exhaust_level / launch);
+        } else {
+            self.step_waveguide(exhaust_level);
         }
 
         let turbo = match self.config.turbo {
@@ -4533,6 +4520,56 @@ impl EngineSynth {
             *sample = self.clipper[i].process(self.dc[i].process(*sample) * gain);
         }
         (out[0], out[1])
+    }
+
+    /// One sample of the waveguide exhaust, into `tailpipe_pressures`.
+    #[inline(always)]
+    fn step_waveguide(&mut self, exhaust_level: f32) {
+        let launch = self.launch.value();
+        for (bank, pools) in self.backfire_pulses.iter_mut().enumerate() {
+            for (pool, &node) in pools.iter_mut().zip(BACKFIRE_NODE_ORDER.iter()) {
+                // Into the same pascals the cylinders' own excitations arrive in.
+                let value = pool.process(&mut self.noise) * launch;
+                let index = match node {
+                    InjectionNode::Port => self.bank_first_cylinder[bank],
+                    _ => bank,
+                };
+                self.network.inject(node, index, value);
+            }
+            let antilag = self.antilag_pulses[bank].process(&mut self.noise) * launch;
+            self.network
+                .inject(InjectionNode::Port, self.bank_first_cylinder[bank], antilag);
+        }
+        for ((drive, pulse), jet) in self
+            .port_drive
+            .iter_mut()
+            .zip(self.excitations.iter())
+            .zip(self.port_jets.iter())
+        {
+            *drive = pulse + jet;
+        }
+        self.network.step(&self.port_drive, &mut self.radiated);
+        for (tp, &out) in self.tailpipe_pressures.iter_mut().zip(self.radiated.iter()) {
+            *tp = out * (exhaust_level / launch);
+        }
+    }
+
+    /// Plays the exhaust from the gas solver from here on. It must be followed
+    /// with [`Self::update_gas_exhaust`] every physics frame.
+    pub fn set_gas_exhaust(&mut self, gas: GasPath) {
+        self.gas = Some(gas);
+    }
+
+    /// Hands the gas exhaust the block's state, if one is fitted.
+    pub fn update_gas_exhaust(&mut self, block: &EngineBlock) {
+        if let Some(gas) = &mut self.gas {
+            gas.update(block);
+        }
+    }
+
+    /// Why the gas exhaust stopped, if it did.
+    pub fn gas_exhaust_failure(&self) -> Option<DuctError> {
+        self.gas.as_ref().and_then(GasPath::failure)
     }
 
     /// Fills an interleaved output buffer.

@@ -61,6 +61,7 @@
 
 pub mod dsp;
 pub mod filters;
+pub mod gas_path;
 pub mod ground;
 pub mod intake_voice;
 pub mod listening;
