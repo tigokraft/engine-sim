@@ -92,6 +92,7 @@ fn loaded_snapshot() -> EngineSnapshot {
         rpm: 3_000.0,
         blowdown_delta: [4.0e5; MAX_CYLINDERS],
         exhaust_temperature: 950.0,
+        exhaust_wall_temperature: 950.0,
         primary_temperature: [950.0; MAX_CYLINDERS],
         collector_temperature: 950.0,
         tailpipe_temperature: 950.0,
@@ -492,39 +493,38 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
         dead_synth.render(&mut dead_buf[c * chunk * 2..(c + 1) * chunk * 2], 2);
     }
 
-    // Measure energy at the cycle rate (order 0.5) and firing order in the settled half of the buffer
+    // Measure energy at the cycle rate (order 0.5) in the settled half of the buffer
     let healthy_cycle_energy = magnitude_at(&healthy_buf[frames..], f_cycle, FS);
     let dead_cycle_energy = magnitude_at(&dead_buf[frames..], f_cycle, FS);
 
-    // Over a narrow band rather than at the single bin. Combustion varies
-    // cycle to cycle, so the firing order is not a line: its energy is
-    // smeared across a couple of hertz, and a probe sitting on exactly
-    // 160 Hz samples one point of that and swings by a quarter on burn
-    // changes far too small to hear. The band stops at a quarter of the
-    // cycle rate either side: a whole cycle rate away are orders 3.5 and
-    // 4.5, which a dead cylinder raises severalfold (0.0006 to 0.0025 at
-    // 4.5), so a band reaching them measures the lope instead of the loss.
-    let f_firing = 8.0 * f_cycle; // 160.0 Hz (order 4.0)
-    let firing_band = |buf: &[f32]| -> f32 {
-        let mut total = 0.0;
-        let mut n = 0;
-        let mut offset = -0.25 * f_cycle;
-        while offset <= 0.25 * f_cycle + 1e-3 {
-            total += magnitude_at(buf, f_firing + offset, FS);
-            n += 1;
-            offset += 0.125 * f_cycle;
+    // The loss at the firing order is judged at the valve: the dead cylinder's
+    // cooler gas moves the pipe resonances by more than the loss, so the
+    // tailpipe cannot show it. Each cylinder is a pulse of its EVO pressure
+    // excess at its firing offset.
+    let order = |block: &EngineBlock, n: f64| -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, cyl) in block.firing.cylinders.iter().enumerate() {
+            let bank = (cyl.bank as usize) % block.exhaust_banks.len();
+            let excess =
+                block.cylinder_evo_pressure(i) - block.exhaust_banks[bank].port_pressure();
+            let phase = n * cyl.firing_offset;
+            re += excess * phase.cos();
+            im += excess * phase.sin();
         }
-        total / n as f32
+        re.hypot(im)
     };
-    let healthy_firing = firing_band(&healthy_buf[frames..]);
-    let dead_firing = firing_band(&dead_buf[frames..]);
 
-    // A single dead cylinder shows as a missing order component and a lope at the cycle rate
     // Seven cylinders of eight leave 0.875 of the line.
+    let loss = order(&dead_block, 4.0) / order(&healthy_block, 4.0);
     assert!(
-        dead_firing < 0.9 * healthy_firing,
-        "dead cylinder must show missing firing order component: dead {dead_firing:.4} < healthy {healthy_firing:.4}"
+        (0.80..=0.95).contains(&loss),
+        "dead cylinder must show missing firing order component: {loss:.3} of healthy"
     );
+    for half_orders in 1..=7 {
+        let n = 0.5 * half_orders as f64;
+        let (dead, healthy) = (order(&dead_block, n), order(&healthy_block, n));
+        assert!(dead > healthy, "order {n} did not rise: {dead} vs {healthy}");
+    }
     assert!(
         dead_cycle_energy > 3.0 * healthy_cycle_energy,
         "dead cylinder must lope at the cycle rate: dead {dead_cycle_energy:.4} vs healthy {healthy_cycle_energy:.4}"
@@ -791,6 +791,7 @@ fn no_discontinuity_when_state_jumps() {
         rpm: 800.0,
         blowdown_delta: [0.6e5; MAX_CYLINDERS],
         exhaust_temperature: 600.0,
+        exhaust_wall_temperature: 600.0,
         intake_mass_flow: 0.02,
         throttle: 0.05,
         ..loaded_snapshot()
@@ -869,9 +870,9 @@ fn snapshot_stays_copy_and_free_of_indirection() {
 
     // Five cycle tables — pressure, the two port flows and the two valve
     // areas — the per-cylinder blowdown, intake flow and primary
-    // temperature arrays, twenty-four scalars and two bools sharing one
+    // temperature arrays, twenty-five scalars and two bools sharing one
     // padded word. Every byte accounted for is a byte that is not a pointer.
-    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 24 * 4 + 4;
+    let expected = 6 * CYCLE_TABLE * 4 + 3 * MAX_CYLINDERS * 4 + 25 * 4 + 4;
     assert_eq!(std::mem::size_of::<EngineSnapshot>(), expected);
 }
 
@@ -882,6 +883,7 @@ fn nan_snapshot_cannot_reach_the_output() {
         rpm: f32::NAN,
         blowdown_delta: [f32::INFINITY; MAX_CYLINDERS],
         exhaust_temperature: f32::NAN,
+        exhaust_wall_temperature: f32::NAN,
         primary_temperature: [f32::NAN; MAX_CYLINDERS],
         collector_temperature: f32::INFINITY,
         tailpipe_temperature: f32::NAN,
@@ -988,6 +990,7 @@ fn backfires_need_fuel_heat_and_a_spark_cut() {
         },
         EngineSnapshot {
             exhaust_temperature: 500.0,
+            exhaust_wall_temperature: 500.0,
             ..primed
         },
     ] {
@@ -996,6 +999,25 @@ fn backfires_need_fuel_heat_and_a_spark_cut() {
         assert_eq!(voice.severity, 0.0);
         assert!(voice.poll(&mut noise, CONTROL_BLOCK).is_none());
     }
+}
+
+#[test]
+fn a_hot_wall_lights_the_fuel_in_cooled_gas() {
+    let config = SynthConfig::cross_plane_v8(FS);
+    let severity = |wall: f32, fuel: f32| {
+        let mut snapshot = loaded_snapshot();
+        snapshot.spark_cut = true;
+        snapshot.unburnt_fuel_mass = fuel;
+        snapshot.exhaust_temperature = 500.0;
+        snapshot.exhaust_wall_temperature = wall;
+        let mut voice = BackfireVoice::new(FS);
+        voice.tune(&config, &snapshot);
+        voice.severity
+    };
+
+    assert!(severity(1_150.0, 30.0e-6) > 0.0, "a hot wall did not light");
+    assert_eq!(severity(500.0, 30.0e-6), 0.0, "cold gas and wall lit");
+    assert_eq!(severity(1_150.0, 0.0), 0.0, "lit with no fuel");
 }
 
 #[test]

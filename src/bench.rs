@@ -62,32 +62,16 @@ pub const COLD_IDLE_RISE: f64 = 0.60;
 
 /// Pumping mean effective pressure with the throttle shut [Pa].
 ///
-/// A closed throttle plate is a brake: the piston draws its intake stroke
-/// against a partial vacuum and gives none of that work back, which is what
-/// engine braking *is*. The block does not model it, because it has no throttle
-/// plate to shut — so it is applied here, as the torque a given PMEP costs a
-/// four-stroke over its displacement:
+/// The table value behind [`Driveline::pumping`]:
 ///
 /// ```text
 /// tau_pumping = PMEP * V_displaced / (4 * pi)
 /// ```
 ///
-/// The `4 pi` is two crank revolutions per cycle. Half a bar is the usual figure
-/// for a petrol engine on a fully shut throttle, and it scales with
-/// displacement, so a 6.5 litre V12 brakes harder than a 2.0 litre four without
-/// anything being tuned per engine.
+/// Nothing loads the crank with it: the solved cycle in
+/// [`EngineBlock::mean_brake_torque`] already carries the pumping loop, so
+/// adding it again would count engine braking twice.
 pub const CLOSED_THROTTLE_PMEP: f64 = 0.55e5;
-
-/// Pedal opening the idle bypass is worth, at full bypass travel [-].
-///
-/// The bypass is a hole beside the plate, so the free-revving flywheel — which
-/// bills its drag against how far the pedal is down — has to be told how much
-/// pedal that hole is equivalent to. A third of a percent of bore area against
-/// a plate that swings to a hundred is not a third of a percent of pedal,
-/// because the plate's first few degrees uncover almost nothing; measured on
-/// the air it passes, full bypass travel is worth about three tenths of pedal,
-/// which is what the governor's clamp always was.
-pub const IDLE_BYPASS_PEDAL_AUTHORITY: f64 = 0.30;
 
 /// Pedal travel under which the engine counts as idling [-].
 ///
@@ -2010,8 +1994,8 @@ pub struct Driveline {
     /// used to be the whole of the load; since [`Gearbox`] and [`RoadLoad`]
     /// it is only this term, and the dyno's absorber curve besides.
     pub load: (f64, f64, f64),
-    /// Engine braking at a fully shut throttle [N m], see
-    /// [`CLOSED_THROTTLE_PMEP`].
+    /// Table pumping torque at a shut throttle [N m], see
+    /// [`CLOSED_THROTTLE_PMEP`]. Read only by `examples/physics_audit.rs`.
     pub pumping: f64,
     /// Gearbox: ratios, final drive, and the gear currently selected.
     pub gearbox: Gearbox,
@@ -2159,6 +2143,18 @@ impl Driveline {
         self.idle * (1.0 + self.cold_idle_rise * block.thermal.cold_fraction())
     }
 
+    /// Runs the idle governor for one frame: opens the block's bypass for the
+    /// current speed and tells the ECU what idle it is holding. Returns the
+    /// bypass position [-].
+    pub fn govern_idle(&mut self, block: &mut EngineBlock, dt: f64) -> f64 {
+        let target = self.idle_target(block);
+        self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
+        let bypass = self.idle_governor.update(target, self.rpm, dt);
+        block.idle_bypass = bypass;
+        block.ecu.set_idle_target(target);
+        bypass
+    }
+
     /// Road speed implied by the driven side, or `0` in neutral, where
     /// nothing couples the crank to a road at all [m/s].
     pub fn vehicle_speed_mps(&self) -> f64 {
@@ -2176,13 +2172,6 @@ impl Driveline {
     /// Whether ignition is cut this frame, by the limiter or by the driver.
     pub fn cutting(&self) -> bool {
         self.manual_cut || self.on_the_limiter()
-    }
-
-    /// Whether drive torque is cut this frame by manual cut or by the ECU rev limiter.
-    pub fn is_cutting(&self, block: &EngineBlock) -> bool {
-        self.manual_cut
-            || block.ecu.active_cut != LimiterCut::None
-            || (self.rpm >= self.redline && block.ecu.limiter_cut_type != LimiterCut::None)
     }
 
     /// Moves the pedal, clamped to its travel.
@@ -2236,6 +2225,7 @@ impl Driveline {
 
     /// Advances the flywheel one frame from the block's solved torque.
     pub fn update(&mut self, block: &mut EngineBlock, dt: f64) {
+        block.ignition_cut = self.manual_cut;
         // A meshed starter overrides every loading mode: there is no dyno
         // absorber, no gear and no governor on an engine that is not running
         // yet, and the pedal does nothing a driver can hear.
@@ -2263,11 +2253,7 @@ impl Driveline {
                 // torque, so what it does reaches the cylinder as charge —
                 // which is the only reason the loop through reversion and
                 // burn completeness closes at all. See [`IdleGovernor`].
-                let target = self.idle_target(block);
-                self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
-                let bypass = self.idle_governor.update(target, self.rpm, dt);
-                block.idle_bypass = bypass;
-                block.ecu.set_idle_target(target);
+                self.govern_idle(block, dt);
                 // Only meaningful while the governor is the thing holding the
                 // speed. A driver on the pedal swings the engine far harder
                 // than any lope, and calling that a limit cycle would be a
@@ -2277,8 +2263,6 @@ impl Driveline {
                 } else {
                     self.idle_hunt.reset();
                 }
-                let effective = self.throttle.max(bypass * IDLE_BYPASS_PEDAL_AUTHORITY);
-
                 match self.gearbox.overall_ratio() {
                     None => {
                         // Neutral: no drive path, so this is the free-revving
@@ -2295,26 +2279,19 @@ impl Driveline {
                         // manifold vacuum, no reversion and no idle to lope.
                         block.throttle = self.throttle;
                         self.torque = block.mean_brake_torque(self.rpm);
-                        let drive = if self.is_cutting(block) {
-                            0.0
-                        } else {
-                            self.torque
-                        };
+                        let drive = self.torque;
 
-                        // Accessories, then bearing drag, then windage, then the throttle
-                        // plate. Only the last of these depends on the pedal: it is the whole
-                        // of engine braking, and without it a lift from the limiter takes the
-                        // best part of a minute to come back to idle.
+                        // Accessories, bearing drag and windage. Engine braking is in
+                        // the block's torque: its solved cycle carries the pumping loop.
                         let (a, b, c) = self.load;
                         let omega = self.rpm * PI / 30.0;
-                        let load =
-                            a + b * omega + c * omega * omega + (1.0 - effective) * self.pumping;
+                        let load = a + b * omega + c * omega * omega;
 
                         let alpha = (drive - load) / self.inertia.max(1e-3);
                         let omega = (omega + alpha * dt).max(Self::speed_floor(block));
                         self.rpm = omega * 30.0 / PI;
                     }
-                    Some(ratio) => self.update_in_gear(block, dt, ratio, effective),
+                    Some(ratio) => self.update_in_gear(block, dt, ratio),
                 }
             }
             DynoMode::RpmHold { target_rpm } => {
@@ -2323,19 +2300,13 @@ impl Driveline {
                 let slew = 1.0 - (-dt / 0.12).exp();
                 self.throttle += (self.throttle_target - self.throttle) * slew;
 
-                let effective = self.throttle;
-                block.throttle = effective;
+                block.throttle = self.throttle;
                 self.torque = block.mean_brake_torque(self.rpm);
-                let drive = if self.is_cutting(block) {
-                    0.0
-                } else {
-                    self.torque
-                };
+                let drive = self.torque;
 
                 let (a, b, c) = self.load;
                 let omega = self.rpm * PI / 30.0;
-                let natural_load =
-                    a + b * omega + c * omega * omega + (1.0 - effective) * self.pumping;
+                let natural_load = a + b * omega + c * omega * omega;
 
                 // Closed-loop PI absorber:
                 let target_omega = target_rpm * PI / 30.0;
@@ -2375,15 +2346,10 @@ impl Driveline {
                     self.throttle += (self.throttle_target - self.throttle) * slew;
                     block.throttle = self.throttle;
                     self.torque = block.mean_brake_torque(self.rpm);
-                    let drive = if self.is_cutting(block) {
-                        0.0
-                    } else {
-                        self.torque
-                    };
+                    let drive = self.torque;
                     let (a, b, c) = self.load;
                     let omega = self.rpm * PI / 30.0;
-                    let natural_load =
-                        a + b * omega + c * omega * omega + (1.0 - self.throttle) * self.pumping;
+                    let natural_load = a + b * omega + c * omega * omega;
                     // Dyno drive assist ensures the engine reaches test speed even if
                     // cold, stalled, or running aggressive race ports at low speed.
                     let alpha = ((drive - natural_load) / self.inertia.max(1e-3)).max(50.0);
@@ -2443,17 +2409,9 @@ impl Driveline {
                     self.rpm = (self.rpm - rate).max(target_rpm);
                 }
 
-                let peak_p = block.ring.peak_pressure();
-                let mps = block.geometry().mean_piston_speed(self.rpm);
-                let fmep = block
-                    .friction
-                    .fmep(peak_p, mps, block.thermal.oil_temperature());
-                let friction_tau = fmep * block.total_displacement() / (4.0 * PI);
-                let pumping_tau = self.pumping;
-                let motoring_tau = friction_tau + pumping_tau;
-
-                self.torque = -motoring_tau;
-                self.dyno_absorber_torque = -motoring_tau;
+                // Friction and pumping both, from the solved cycle with no fuel.
+                self.torque = block.mean_brake_torque(self.rpm);
+                self.dyno_absorber_torque = self.torque;
             }
         }
     }
@@ -2521,34 +2479,22 @@ impl Driveline {
         block: &mut EngineBlock,
         dt: f64,
         overall_ratio: f64,
-        effective: f64,
     ) {
         // The pedal now actually restricts what the cylinder can trap, so the
         // block's own torque curve already carries the pedal's effect — see
-        // `EngineBlock::update_manifolds`. That replaces the synthetic
-        // `0.05 + 0.95 * effective` scaling neutral driving still needs
-        // (the block there never sees the pedal at all); scaling a torque
-        // that is already throttle-restricted a second time would derate it
-        // twice for one pedal position. Takes effect on the block's next
-        // `update`, same one-frame lag as every other quantity read here off
-        // last cycle's ring.
+        // `EngineBlock::update_manifolds`, and nothing scales it a second
+        // time. Takes effect on the block's next `update`, same one-frame lag
+        // as every other quantity read here off last cycle's ring.
         // The idle valve reaches the cylinder through `idle_bypass`, so the
         // plate is the driver's alone.
         block.throttle = self.throttle;
 
         self.torque = block.mean_brake_torque(self.rpm);
-        let drive = if self.is_cutting(block) {
-            0.0
-        } else {
-            self.torque
-        };
+        let drive = self.torque;
 
         let (a, b, c) = self.load;
         let engine_omega = self.rpm * PI / 30.0;
-        let internal_load = a
-            + b * engine_omega
-            + c * engine_omega * engine_omega
-            + (1.0 - effective) * self.pumping;
+        let internal_load = a + b * engine_omega + c * engine_omega * engine_omega;
 
         let i_engine = self.inertia.max(1e-3);
         let i_reflected = self.road_load.reflected_inertia(overall_ratio).max(1e-6);
