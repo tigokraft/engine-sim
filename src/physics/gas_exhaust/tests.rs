@@ -392,6 +392,30 @@ mod jets {
         assert!((fast / slow - 256.0).abs() < 1e-6);
     }
 
+    /// Past a jet Mach number of root two the peak falls as
+    /// `1.4 / sqrt(M^2 - 1)` of the sonic speed over the width, meeting the
+    /// branch below, and past a pressure ratio of 22 / alpha nothing changes
+    /// but the stream.
+    #[test]
+    fn a_strongly_choked_jet_follows_the_shock_cells() {
+        let p2: f64 = 101_325.0;
+        let critical = (2.0 / (G + 1.0)).powf(G / (G - 1.0));
+        let alpha = critical / (1.0 - 0.81 * (1.0 - critical));
+        let sonic = (2.0 * G * R * 1_100.0 / (G + 1.0)).sqrt();
+        // M = sqrt(2) where p1 / (alpha p2) = G^(G / (G - 1)).
+        let meet = alpha * p2 * G.powf(G / (G - 1.0));
+        let below = at(meet * 0.999_999, 0.01).peak_hz;
+        let above = at(meet * 1.000_001, 0.01).peak_hz;
+        assert!((below / above - 1.0).abs() < 0.02, "{below} {above}");
+        let p1 = 8.0e5;
+        let mach = (2.0 / (G - 1.0) * ((p1 / (alpha * p2)).powf((G - 1.0) / G) - 1.0)).sqrt();
+        assert!(mach > std::f64::consts::SQRT_2);
+        let expected = 0.2 * 1.4 * sonic / (mach * mach - 1.0).sqrt() / 0.006;
+        assert!((at(p1, 0.01).peak_hz / expected - 1.0).abs() < 1e-9);
+        let cap = 22.0 * alpha * p2;
+        assert_eq!(at(1.1 * cap, 0.01), at(2.0 * cap, 0.01));
+    }
+
     /// The bands together hold what the standard's spectrum holds from 90 Hz to
     /// 22 kHz, within what their overlap adds.
     #[test]
@@ -407,4 +431,52 @@ mod jets {
         let square = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
         assert!((2.0..8.0).contains(&square), "{square} against about 4");
     }
+}
+
+fn shared_muffler() -> Silencer {
+    let tube = MufflerTube {
+        length: 0.25,
+        diameter: 0.05,
+        packing_thickness: 0.03,
+    };
+    Silencer::SharedMuffler(Muffler {
+        volume: 0.035,
+        length: 0.5,
+        inlet: tube,
+        outlets: 4,
+        outlet: tube,
+    })
+}
+
+/// Two banks end in one muffler with four ways out, and what one bank blows
+/// leaves by all four alike, the gas accounted for throughout.
+#[test]
+fn a_shared_muffler_joins_the_banks_and_conserves() {
+    let mut exhaust = twin_bank();
+    exhaust.silencers = vec![shared_muffler()];
+    check_balance(&exhaust, &BANKS, false);
+    let mut ducts = build(&exhaust, &BANKS, GAS, AMBIENT, COARSE, false);
+    assert_eq!(ducts.tailpipes.len(), 4);
+    blow(&mut ducts, &[0, 1]);
+    ducts.network.step(0.02).unwrap();
+    let out: Vec<f64> = ducts
+        .tailpipes
+        .iter()
+        .map(|&t| ducts.network.end_flux((t, End::Right)).mass)
+        .collect();
+    assert!(out[0].abs() > 0.0);
+    for flow in &out[1..] {
+        assert!((flow - out[0]).abs() < 1e-9 * out[0].abs(), "{out:?}");
+    }
+}
+
+/// The chamber is what the tubes and their packing leave of the shell.
+#[test]
+fn a_muffler_chamber_is_what_its_tubes_leave() {
+    let Silencer::SharedMuffler(muffler) = shared_muffler() else {
+        unreachable!()
+    };
+    let tube = std::f64::consts::FRAC_PI_4 * 0.11 * 0.11 * 0.25;
+    let left = 0.035 - 6.0 * tube;
+    assert!((chamber_volume(&muffler, 2) - left.max(0.007)).abs() < 1e-12);
 }

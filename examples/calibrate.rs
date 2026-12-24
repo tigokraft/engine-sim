@@ -349,6 +349,8 @@ fn predictions(preset: &EnginePreset, gas: &EngineSnapshot) -> Vec<Predicted> {
                 });
                 element += 1;
             }
+            // Neither is a resonator with a frequency to predict here.
+            Silencer::Catalyst { .. } | Silencer::SharedMuffler(_) => {}
             Silencer::Straight => {}
         }
     }
@@ -367,6 +369,8 @@ fn predictions(preset: &EnginePreset, gas: &EngineSnapshot) -> Vec<Predicted> {
         let (length, count) = match silencer {
             Silencer::ExpansionChamber { length, stages, .. } => (*length, (*stages).max(1)),
             Silencer::Absorptive { length, .. } => (*length, 1),
+            Silencer::Catalyst { length, .. } => (*length, 1),
+            Silencer::SharedMuffler(muffler) => (muffler.length, 1),
             Silencer::QuarterWaveStub { .. } | Silencer::Helmholtz(_) | Silencer::Straight => {
                 (0.0, 0)
             }

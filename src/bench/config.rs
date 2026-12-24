@@ -30,8 +30,8 @@ use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
 use crate::physics::plumbing::{
-    Collector, Crossover, ExhaustSystem, IntakeSystem, MufflerGeometry, PipeSection, Silencer,
-    ThrottleLayout, TurbineGeometry, TurbineScrolls,
+    Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube,
+    PipeSection, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
 };
 use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
@@ -397,12 +397,54 @@ pub enum SilencerConfig {
         length: f64,
         diameter: f64,
     },
+    Catalyst {
+        length: f64,
+        diameter: f64,
+        cells_per_square_inch: f64,
+        open_area_ratio: f64,
+    },
+    SharedMuffler {
+        volume: f64,
+        length: f64,
+        outlets: usize,
+        inlet: MufflerTubeConfig,
+        outlet: MufflerTubeConfig,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MufflerTubeConfig {
+    pub length: f64,
+    pub diameter: f64,
+    #[serde(default)]
+    pub packing_thickness: f64,
+}
+
+impl MufflerTubeConfig {
+    fn from_tube(tube: &MufflerTube) -> Self {
+        Self {
+            length: tube.length,
+            diameter: tube.diameter,
+            packing_thickness: tube.packing_thickness,
+        }
+    }
+
+    fn to_tube(&self) -> MufflerTube {
+        MufflerTube {
+            length: self.length,
+            diameter: self.diameter,
+            packing_thickness: self.packing_thickness,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExhaustConfig {
     pub primaries: Vec<PipeConfig>,
     pub collector: CollectorConfig,
+    /// Pipes between each bank's collector and its silencers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<PipeConfig>,
     pub crossover: CrossoverConfig,
     pub silencers: Vec<SilencerConfig>,
     pub tailpipe: PipeConfig,
@@ -882,6 +924,24 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 Silencer::Straight => SilencerConfig::Straight,
+                Silencer::SharedMuffler(muffler) => SilencerConfig::SharedMuffler {
+                    volume: muffler.volume,
+                    length: muffler.length,
+                    outlets: muffler.outlets,
+                    inlet: MufflerTubeConfig::from_tube(&muffler.inlet),
+                    outlet: MufflerTubeConfig::from_tube(&muffler.outlet),
+                },
+                Silencer::Catalyst {
+                    length,
+                    area,
+                    cells_per_square_inch,
+                    open_area_ratio,
+                } => SilencerConfig::Catalyst {
+                    length: *length,
+                    diameter: (4.0 * area / PI).sqrt(),
+                    cells_per_square_inch: *cells_per_square_inch,
+                    open_area_ratio: *open_area_ratio,
+                },
                 Silencer::Helmholtz(geom) => SilencerConfig::Helmholtz {
                     chamber_volume: geom.chamber_volume,
                     neck_diameter: (4.0 * geom.neck_area / PI).sqrt(),
@@ -933,6 +993,12 @@ impl EngineConfig {
         let exhaust = ExhaustConfig {
             primaries,
             collector,
+            secondary: preset
+                .exhaust
+                .secondary
+                .iter()
+                .map(PipeConfig::from_section)
+                .collect(),
             crossover,
             silencers,
             tailpipe,
@@ -1270,6 +1336,30 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 SilencerConfig::Straight => Silencer::Straight,
+                SilencerConfig::SharedMuffler {
+                    volume,
+                    length,
+                    outlets,
+                    inlet,
+                    outlet,
+                } => Silencer::SharedMuffler(Muffler {
+                    volume: *volume,
+                    length: *length,
+                    outlets: *outlets,
+                    inlet: inlet.to_tube(),
+                    outlet: outlet.to_tube(),
+                }),
+                SilencerConfig::Catalyst {
+                    length,
+                    diameter,
+                    cells_per_square_inch,
+                    open_area_ratio,
+                } => Silencer::Catalyst {
+                    length: *length,
+                    area: PI * (diameter * 0.5).powi(2),
+                    cells_per_square_inch: *cells_per_square_inch,
+                    open_area_ratio: *open_area_ratio,
+                },
                 SilencerConfig::Helmholtz {
                     chamber_volume,
                     neck_diameter,
@@ -1329,7 +1419,12 @@ impl EngineConfig {
         let mut exhaust = ExhaustSystem {
             primaries,
             collector,
-            secondary: Vec::new(),
+            secondary: self
+                .exhaust
+                .secondary
+                .iter()
+                .map(PipeConfig::to_section)
+                .collect(),
             crossover,
             silencers,
             tailpipe,

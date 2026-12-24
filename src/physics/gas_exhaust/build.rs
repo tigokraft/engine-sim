@@ -22,15 +22,27 @@
 //! - **Helmholtz chamber**: a neck duct into a cavity duct as long as the cube
 //!   root of its volume. `q` and `resonant_mix` are not used: the damping is
 //!   whatever the gas does.
-//! - **Absorptive silencer**: its core only. The packing takes nothing.
+//! - **Absorptive silencer**: its core, exchanging gas with the packed annulus
+//!   round it through a resistance; see
+//!   [`gas_elements`](crate::physics::gas_elements). The Sabine absorption
+//!   coefficient is the linear path's and is not used here.
+//! - **Catalyst**: two cones and a duct of the substrate's open area with the
+//!   channels' resistance; see [`gas_elements`](crate::physics::gas_elements).
+//! - **Shared muffler**: packed tubes into and out of one chamber; see
+//!   [`muffler`](self).
 //! - **Open end**: the tailpipe is lengthened by the end correction and ends on
 //!   the ambient pressure, so it reflects everything. The loss to radiation is
 //!   missing inside the pipe.
 
 use crate::audio::radiation::end_correction;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
+use crate::physics::gas_elements::channel_diameter;
 use crate::physics::gas_junction::{GasNetwork, Port};
 use crate::physics::plumbing::{Crossover, ExhaustSystem, PipeSection, Silencer};
+
+mod muffler;
+
+pub use muffler::chamber_volume;
 
 /// Length of an H-pipe's balance tube [m].
 pub const BALANCE_PIPE_LENGTH: f64 = 0.25;
@@ -80,6 +92,8 @@ pub struct DuctInfo {
     pub station: Station,
     /// Mean bore [m].
     pub diameter: f64,
+    /// Share of the engine's mean flow it carries, past the primaries [-].
+    pub share: f64,
 }
 
 /// A built exhaust.
@@ -90,9 +104,13 @@ pub struct ExhaustDucts {
     pub valves: Vec<usize>,
     /// Each cylinder's primary duct; the valve is on its left end.
     pub primaries: Vec<usize>,
-    /// Each bank's tailpipe duct; its right end is the mouth.
+    /// Each mouth's tailpipe duct, whose right end it is: one a bank, or one
+    /// for each outlet of a shared muffler.
     pub tailpipes: Vec<usize>,
     pub ducts: Vec<DuctInfo>,
+    /// The tube ends that open into a space the flow separates on entering
+    /// from: a muffler's chamber, or the open air at a mouth.
+    pub entries: Vec<Port>,
 }
 
 /// What waits to be connected to the next duct of a bank.
@@ -118,6 +136,8 @@ struct Builder {
     grid: Grid,
     ambient: Ambient,
     ducts: Vec<DuctInfo>,
+    banks: usize,
+    entries: Vec<Port>,
 }
 
 fn bore(area: f64) -> f64 {
@@ -152,8 +172,16 @@ impl Builder {
             duct: id,
             station,
             diameter: bore(0.5 * (from + to)),
+            share: 1.0 / self.banks as f64,
         });
         id
+    }
+
+    /// Sets the share of the flow the last duct made carries.
+    fn share_last(&mut self, share: f64) {
+        if let Some(info) = self.ducts.last_mut() {
+            info.share = share;
+        }
     }
 
     /// Connects what is pending to a duct's left end.
@@ -203,6 +231,13 @@ impl Builder {
         pending.volume = run_area * bore(run_area);
     }
 
+    /// Packing round a duct's perforated wall, where there is any.
+    fn line(&mut self, duct: usize, depth: f64) {
+        if depth > 0.0 {
+            self.network.add_lining(duct, depth);
+        }
+    }
+
     fn silencer(
         &mut self,
         pending: &mut Pending,
@@ -212,7 +247,30 @@ impl Builder {
     ) {
         let station = Station::Tail;
         match silencer {
+            // Both banks end in it, so it is built once, by [`build`].
+            Silencer::SharedMuffler(_) => {}
             Silencer::Straight => {}
+            Silencer::Catalyst {
+                length,
+                area: face,
+                cells_per_square_inch,
+                open_area_ratio,
+            } => {
+                let open = face * open_area_ratio.clamp(0.1, 1.0);
+                // Cones of 15 degrees half angle from the pipe to the can.
+                let cone =
+                    ((bore(*face) - bore(area)).abs() / (2.0 * 0.268)).max(self.grid.cell_length);
+                self.append(pending, cone, area, *face, station, temperature);
+                let substrate = self.pipe(pending, *length, open, station, temperature);
+                // Its channels' laminar friction is the element's; the pipe
+                // wall's own, and its cooling, do not apply.
+                self.ducts.pop();
+                self.network.add_monolith(
+                    substrate,
+                    channel_diameter(*cells_per_square_inch, *open_area_ratio),
+                );
+                self.append(pending, cone, *face, area, station, temperature);
+            }
             Silencer::ExpansionChamber {
                 length,
                 area_ratio,
@@ -227,10 +285,11 @@ impl Builder {
             Silencer::Absorptive {
                 length,
                 area: core,
-                packing_thickness: _,
+                packing_thickness,
                 packing_absorption: _,
             } => {
-                self.pipe(pending, *length, *core, station, temperature);
+                let id = self.pipe(pending, *length, *core, station, temperature);
+                self.line(id, *packing_thickness);
             }
             Silencer::QuarterWaveStub {
                 length,
@@ -281,6 +340,8 @@ pub fn build(
         grid,
         ambient,
         ducts: Vec::new(),
+        banks: bank_count,
+        entries: Vec::new(),
     };
     let outlet = exhaust.collector.outlet_area;
 
@@ -368,12 +429,18 @@ pub fn build(
         }
     }
 
-    // Turbine, secondaries, silencers and tailpipe of each bank.
+    // Turbine, secondaries and the silencers each bank has to itself, then a
+    // shared muffler if there is one, and what follows it on each way out.
     let tail = exhaust.tailpipe;
     let mouth = end_correction(0.5 * tail.diameter(), exhaust.tailpipe_flanged);
     let bypass = open_cutout && exhaust.cutout_fitted;
-    let mut tailpipes = Vec::with_capacity(bank_count);
-    for pending in chains.iter_mut().flatten() {
+    let silencers: &[Silencer] = if bypass { &[] } else { &exhaust.silencers };
+    let shared = silencers
+        .iter()
+        .position(|s| matches!(s, Silencer::SharedMuffler(_)));
+    let (before, after) = silencers.split_at(shared.unwrap_or(silencers.len()));
+    let mut chains: Vec<Pending> = chains.into_iter().flatten().collect();
+    for pending in &mut chains {
         if let Some(turbine) = &exhaust.turbine {
             let throat = outlet * turbine.throat_area_ratio();
             b.pipe(
@@ -393,12 +460,26 @@ pub fn build(
                 section.wall_temperature,
             );
         }
-        if !bypass {
-            for silencer in &exhaust.silencers {
-                b.silencer(pending, silencer, outlet, cool);
-            }
+        for silencer in before {
+            b.silencer(pending, silencer, outlet, cool);
+        }
+    }
+    let mut after = after.iter();
+    if let Some(Silencer::SharedMuffler(muffler)) = after.next() {
+        chains = b.muffler(chains, muffler, cool);
+    }
+    let after = after.as_slice();
+    let mouths = chains.len();
+    let mut tailpipes = Vec::with_capacity(mouths);
+    for pending in &mut chains {
+        let first = b.ducts.len();
+        for silencer in after {
+            b.silencer(pending, silencer, outlet, cool);
         }
         let id = b.pipe(pending, tail.length + mouth, tail.area, Station::Tail, cool);
+        for info in &mut b.ducts[first..] {
+            info.share = 1.0 / mouths as f64;
+        }
         b.network.duct_mut(id).set_boundary(
             End::Right,
             Boundary::Open {
@@ -407,6 +488,7 @@ pub fn build(
                 burned_fraction: 0.0,
             },
         );
+        b.entries.push((id, End::Right));
         tailpipes.push(id);
     }
 
@@ -416,5 +498,6 @@ pub fn build(
         primaries,
         tailpipes,
         ducts: b.ducts,
+        entries: b.entries,
     }
 }

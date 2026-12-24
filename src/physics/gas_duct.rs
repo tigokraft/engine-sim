@@ -19,6 +19,7 @@
 mod gas;
 mod isa;
 mod kernel;
+mod source;
 
 use std::cell::OnceCell;
 use std::fmt;

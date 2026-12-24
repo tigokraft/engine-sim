@@ -192,6 +192,21 @@ pub enum Silencer {
         /// [`sabine_attenuation_db_per_m`](crate::audio::waveguide::sabine_attenuation_db_per_m).
         packing_absorption: f64,
     },
+    /// A catalytic converter: a monolith of many narrow channels between two
+    /// cones.
+    Catalyst {
+        /// Length of the substrate [m].
+        length: f64,
+        /// Area of the substrate's face [m^2].
+        area: f64,
+        /// Channels per square inch of face, the number substrates are sold by.
+        cells_per_square_inch: f64,
+        /// Share of the face that is open channel [-].
+        open_area_ratio: f64,
+    },
+    /// One rear muffler every bank ends in, with tailpipes of its own. What
+    /// follows it in the list is fitted to each way out.
+    SharedMuffler(Muffler),
     /// Side-branch quarter-wave destructive interference stub (drone killer).
     QuarterWaveStub {
         /// Length of the closed stub [m].
@@ -199,6 +214,33 @@ pub enum Silencer {
         /// Cross-sectional area of the stub pipe [m^2].
         area: f64,
     },
+}
+
+/// A tube through a muffler's shell: perforated, with packing round it unless
+/// its depth is zero [SI].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MufflerTube {
+    /// [m].
+    pub length: f64,
+    /// Bore of the perforated core [m].
+    pub diameter: f64,
+    /// Radial depth of the packing round it [m].
+    pub packing_thickness: f64,
+}
+
+/// A chamber muffler shared by the banks [SI].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Muffler {
+    /// Volume of the shell [m^3].
+    pub volume: f64,
+    /// Length of the chamber along the box [m].
+    pub length: f64,
+    /// The tube each bank's pipe enters through.
+    pub inlet: MufflerTube,
+    /// Number of ways out, each to a tailpipe of its own.
+    pub outlets: usize,
+    /// The tube each way out leaves through.
+    pub outlet: MufflerTube,
 }
 
 /// Geometric description of an exhaust turbine housing [SI].
@@ -525,7 +567,17 @@ impl ExhaustSystem {
                         resonant_mix: 0.35,
                     };
                 }
-                Silencer::Straight => continue,
+                Silencer::SharedMuffler(muffler) => {
+                    let a_pipe = self.primary_area().max(1e-4);
+                    return MufflerGeometry {
+                        neck_area: a_pipe,
+                        chamber_volume: 0.5 * muffler.volume,
+                        neck_length: muffler.inlet.length.max(0.04),
+                        q: 1.2,
+                        resonant_mix: 0.45,
+                    };
+                }
+                Silencer::Catalyst { .. } | Silencer::Straight => continue,
             }
         }
         // Straight-through or no silencer: bypass resonance
@@ -597,6 +649,25 @@ impl ExhaustSystem {
                     }
                     Silencer::Helmholtz(_) | Silencer::QuarterWaveStub { .. } => {
                         k_total += 0.20 / (a_coll * a_coll);
+                    }
+                    Silencer::Catalyst {
+                        length,
+                        area,
+                        cells_per_square_inch,
+                        open_area_ratio,
+                    } => {
+                        // Laminar channel resistance, as a loss coefficient.
+                        let d = crate::physics::gas_elements::channel_diameter(
+                            *cells_per_square_inch,
+                            *open_area_ratio,
+                        );
+                        let resistance =
+                            crate::physics::gas_elements::monolith_resistivity(d) * length;
+                        let open = (area * open_area_ratio).max(1e-6);
+                        k_total += 2.0 * resistance / (mass_flow * open);
+                    }
+                    Silencer::SharedMuffler(_) => {
+                        k_total += 1.5 / (a_coll * a_coll);
                     }
                     Silencer::Straight => {}
                 }
