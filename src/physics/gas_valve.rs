@@ -35,6 +35,13 @@ pub struct ValveCylinder {
     pub burned_fraction: f64,
 }
 
+/// How closely the duct's flow is matched to the orifice's, as a fraction of
+/// what the orifice passes at most. What crosses is read from the face state
+/// by both sides, so this costs accuracy only, not conservation, and it is far
+/// below what the grid gets wrong. Matching to round-off takes half as many
+/// trials again.
+const MATCHED: f64 = 1e-11;
+
 /// What crosses a valve, positive from the cylinder into the duct.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ValveFlow {
@@ -121,7 +128,7 @@ pub(super) fn valve_end_near(
             }
         };
         let through = |back: f64| orifice * upstream.flux(back);
-        let tolerance = 1e-14 * through(0.0);
+        let tolerance = MATCHED * through(0.0);
         let pressure = find(wall, cylinder.pressure, tolerance, last, slope, |p| {
             let w = entering(p);
             through(p) - w.density * w.velocity.abs() * face_area
@@ -145,7 +152,7 @@ pub(super) fn valve_end_near(
             inside.pressure * (sonic / c).powf(2.0 * g / (g - 1.0))
         };
         let scale = gas.temperature(inside.pressure, inside.density, y);
-        let tolerance = 1e-14 * orifice * Nozzle::new(gas, wall, scale, y).flux(0.0);
+        let tolerance = MATCHED * orifice * Nozzle::new(gas, wall, scale, y).flux(0.0);
         // The stagnation state moves little between trials, so each solve
         // starts from the last one's answer.
         let warm = Cell::new(None);
