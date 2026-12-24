@@ -500,17 +500,19 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     // cycle to cycle, so the firing order is not a line: its energy is
     // smeared across a couple of hertz, and a probe sitting on exactly
     // 160 Hz samples one point of that and swings by a quarter on burn
-    // changes far too small to hear. The band is +/- one cycle rate,
-    // which is the spacing of the sidebands the variation puts there.
+    // changes far too small to hear. The band stops at a quarter of the
+    // cycle rate either side: a whole cycle rate away are orders 3.5 and
+    // 4.5, which a dead cylinder raises severalfold (0.0006 to 0.0025 at
+    // 4.5), so a band reaching them measures the lope instead of the loss.
     let f_firing = 8.0 * f_cycle; // 160.0 Hz (order 4.0)
     let firing_band = |buf: &[f32]| -> f32 {
         let mut total = 0.0;
         let mut n = 0;
-        let mut offset = -f_cycle;
-        while offset <= f_cycle + 1e-3 {
+        let mut offset = -0.25 * f_cycle;
+        while offset <= 0.25 * f_cycle + 1e-3 {
             total += magnitude_at(buf, f_firing + offset, FS);
             n += 1;
-            offset += 0.5 * f_cycle;
+            offset += 0.125 * f_cycle;
         }
         total / n as f32
     };
@@ -518,8 +520,9 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     let dead_firing = firing_band(&dead_buf[frames..]);
 
     // A single dead cylinder shows as a missing order component and a lope at the cycle rate
+    // Seven cylinders of eight leave 0.875 of the line.
     assert!(
-        dead_firing < healthy_firing,
+        dead_firing < 0.9 * healthy_firing,
         "dead cylinder must show missing firing order component: dead {dead_firing:.4} < healthy {healthy_firing:.4}"
     );
     assert!(
