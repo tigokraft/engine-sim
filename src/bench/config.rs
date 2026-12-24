@@ -366,7 +366,13 @@ pub struct CollectorConfig {
 #[serde(tag = "type")]
 pub enum CrossoverConfig {
     None,
-    XPipe { position: f64 },
+    XPipe {
+        position: f64,
+        /// Area of the opening between the two pipes [m^2]; see
+        /// [`Crossover::XPipe`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_area: Option<f64>,
+    },
     HPipe { position: f64, diameter: f64 },
     Balance180,
 }
@@ -909,8 +915,12 @@ impl EngineConfig {
         };
         let crossover = match &preset.exhaust.crossover {
             Crossover::None => CrossoverConfig::None,
-            Crossover::XPipe { position } => CrossoverConfig::XPipe {
+            Crossover::XPipe {
+                position,
+                window_area,
+            } => CrossoverConfig::XPipe {
                 position: *position,
+                window_area: *window_area,
             },
             Crossover::HPipe { position, area } => CrossoverConfig::HPipe {
                 position: *position,
@@ -1321,8 +1331,12 @@ impl EngineConfig {
         );
         let crossover = match &self.exhaust.crossover {
             CrossoverConfig::None => Crossover::None,
-            CrossoverConfig::XPipe { position } => Crossover::XPipe {
+            CrossoverConfig::XPipe {
+                position,
+                window_area,
+            } => Crossover::XPipe {
                 position: *position,
+                window_area: *window_area,
             },
             CrossoverConfig::HPipe { position, diameter } => Crossover::HPipe {
                 position: *position,

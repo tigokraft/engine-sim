@@ -142,10 +142,13 @@ pub enum Crossover {
         /// Cross-sectional area of the balance tube [m^2].
         area: f64,
     },
-    /// Merged crossing junction where pulses share volume.
+    /// Two pipes that touch and share a window; each runs straight on.
     XPipe {
         /// Position along the system from the collector [m].
         position: f64,
+        /// Area of the opening where the pipes meet [m^2]. Left out, it is one
+        /// bore of the collector's outlet, which is an estimate.
+        window_area: Option<f64>,
     },
     /// 180-degree bundle crossover pairing cylinders firing 360 deg apart.
     Balance180,

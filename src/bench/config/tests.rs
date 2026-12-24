@@ -96,3 +96,20 @@ fn engine_config_open_headers_mode_override() {
     // conversion leaves fitment untouched rather than forcing it on.
     assert!(!built.exhaust.cutout_fitted);
 }
+
+/// An X-pipe's window survives the round trip, and a file that names none saves
+/// none.
+#[test]
+fn an_x_pipe_window_round_trips_and_may_be_left_out() {
+    let mut preset = EnginePreset::cross_plane_v8();
+    for window in [None, Some(2.5e-3)] {
+        preset.exhaust.crossover = Crossover::XPipe {
+            position: 0.4,
+            window_area: window,
+        };
+        let file = preset.to_toml().unwrap();
+        assert_eq!(file.contains("window_area"), window.is_some(), "{file}");
+        let loaded = EnginePreset::from_toml(&file).unwrap();
+        assert_eq!(loaded.exhaust.crossover, preset.exhaust.crossover);
+    }
+}

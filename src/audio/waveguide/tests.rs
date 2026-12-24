@@ -769,7 +769,10 @@ fn crossover_transfers_energy_between_banks() {
     };
 
     let (isolated_near, isolated_far) = far_bank_energy(Crossover::None);
-    let (crossed_near, crossed_far) = far_bank_energy(Crossover::XPipe { position: 0.80 });
+    let (crossed_near, crossed_far) = far_bank_energy(Crossover::XPipe {
+        position: 0.80,
+        window_area: None,
+    });
 
     assert!(
         isolated_near > 0.0 && crossed_near > 0.0,

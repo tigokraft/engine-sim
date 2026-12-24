@@ -2930,7 +2930,7 @@ impl ExhaustNetwork {
         // 0.4 m back and one 1.2 m back are different exhausts.
         let cross_position = match exhaust.crossover {
             crate::physics::plumbing::Crossover::None => None,
-            crate::physics::plumbing::Crossover::XPipe { position }
+            crate::physics::plumbing::Crossover::XPipe { position, .. }
             | crate::physics::plumbing::Crossover::HPipe { position, .. } => Some(position),
             // A 180-degree bundle crosses inside the header itself, so the banks
             // meet as soon as the collectors do.
