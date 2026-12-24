@@ -92,7 +92,7 @@ use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
-use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
+use crate::audio::gas_path::{GasPath, IntakePath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
@@ -3432,6 +3432,8 @@ pub struct EngineSynth {
     tailpipe_pressures: Vec<f32>,
     /// The gas solver's exhaust, which then plays instead of the waveguide's.
     gas: Option<GasPath>,
+    /// The solved intake, which then plays in place of `intake_network`.
+    gas_intake: Option<IntakePath>,
     /// The same solved on another thread as the engine runs, crossfaded with
     /// the waveguide's.
     live: Slot,
@@ -3740,6 +3742,7 @@ impl EngineSynth {
             propagation,
             tailpipe_pressures: vec![0.0; config.bank_count],
             gas: None,
+            gas_intake: None,
             live: Slot::default(),
             live_intake: 0.0,
             pops: [0.0; MAX_BANKS],
@@ -4009,6 +4012,9 @@ impl EngineSynth {
         self.variation_depth = self.variation_depth_at(rpm);
         if let Some(gas) = &mut self.gas {
             gas.tune();
+        }
+        if let Some(intake) = &mut self.gas_intake {
+            intake.tune();
         }
         self.mechanical
             .tune(&self.snapshot, cycle_hz, self.config.cylinders.len());
@@ -4510,7 +4516,6 @@ impl EngineSynth {
             Some(voicing) => self.wastegate.process(&mut self.noise) * voicing.level,
             None => 0.0,
         };
-        self.intake_network.step(&self.intake_excitations);
         // Combustion, reciprocating inertia, the mechanical rig and knock all
         // arrive at the block as one force, because the block cannot tell them
         // apart: a lifter landing on a valve, a flame front arriving at the
@@ -4530,13 +4535,18 @@ impl EngineSynth {
             + blow_off
             + wastegate
             + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
-        let intake_gain = self.intake_gain.unwrap_or(self.config.intake_level as f32);
-        for (out, &mouth) in self
-            .intake_mouths
-            .iter_mut()
-            .zip(self.intake_network.mouths())
-        {
-            *out = mouth / REFERENCE_INTAKE_PRESSURE * intake_gain;
+        if let Some(intake) = &mut self.gas_intake {
+            intake.step(cycle_hz, &mut self.intake_mouths);
+        } else {
+            self.intake_network.step(&self.intake_excitations);
+            let intake_gain = self.intake_gain.unwrap_or(self.config.intake_level as f32);
+            for (out, &mouth) in self
+                .intake_mouths
+                .iter_mut()
+                .zip(self.intake_network.mouths())
+            {
+                *out = mouth / REFERENCE_INTAKE_PRESSURE * intake_gain;
+            }
         }
 
         let (left, right) =
@@ -4605,6 +4615,19 @@ impl EngineSynth {
         self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
     }
 
+    /// Plays the intake from the gas solver from here on, in place of the
+    /// linear one; [`Self::update_gas_exhaust`] then feeds it too. It is in
+    /// pascals, so it belongs beside the gas exhaust. Offline renders only:
+    /// live play keeps the linear intake.
+    ///
+    /// # Panics
+    ///
+    /// If it was built for an engine with other mouths than this synth's.
+    pub fn set_gas_intake(&mut self, intake: IntakePath) {
+        assert_eq!(intake.mouths(), self.intake_mouths.len(), "intake mouths");
+        self.gas_intake = Some(intake);
+    }
+
     /// Plays a gas exhaust solved on another thread whenever it keeps up.
     ///
     /// The block and the intake move to pascals beside it once it has first
@@ -4622,11 +4645,17 @@ impl EngineSynth {
         if let Some(gas) = &mut self.gas {
             gas.update(block);
         }
+        if let Some(intake) = &mut self.gas_intake {
+            intake.update(block);
+        }
     }
 
-    /// Why the gas exhaust stopped, if it did.
+    /// Why the gas solver stopped, in the exhaust or the intake, if it did.
     pub fn gas_exhaust_failure(&self) -> Option<DuctError> {
-        self.gas.as_ref().and_then(GasPath::failure)
+        self.gas
+            .as_ref()
+            .and_then(GasPath::failure)
+            .or_else(|| self.gas_intake.as_ref().and_then(IntakePath::failure))
     }
 
     /// Fills an interleaved output buffer.
