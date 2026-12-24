@@ -24,6 +24,16 @@
 //! `p^2 = rho c W / (2 pi R^2)`. [`CastingRadiator`] is a bank of resonances
 //! whose band levels are those, so it has the ring of a casting and the level
 //! of the balance.
+//!
+//! # Where each force lands
+//!
+//! A head is a plate over its bank's bores, and mode `(m, n)` of it has the
+//! shape `cos(m pi x / L) cos(n pi y / W)`, `x` along the crank and `y` across
+//! it. A force drives each mode by the shape at its own place, scaled so that
+//! the mean of its square over the plate is one: a force at a random place
+//! puts in what the balance says, and no two cylinders sound alike. Each bank
+//! is its own casting with its own modes. What each mode's shape is at the
+//! listener is not solved; it is a seeded sign.
 
 use crate::audio::filters::{Biquad, BiquadCoeffs, Noise};
 use crate::audio::structure::StructuralSpec;
@@ -62,6 +72,44 @@ pub const STEEL_DENSITY: f64 = 7_850.0;
 /// [kg/m^3]. An estimate: 26 g for a 35 mm valve.
 pub const FOLLOWER_MASS_PER_DIAMETER_CUBED: f64 = 600.0;
 
+/// Drive points of each cylinder on its head: intake valves, exhaust valves
+/// and the bore centre, in that order.
+pub const POINTS_PER_CYLINDER: usize = 3;
+
+/// Which of a cylinder's points its combustion chamber acts on.
+pub const BORE_CENTRE: usize = 2;
+
+/// Distance of a cylinder's valves from its bore centre across the head, in
+/// bore diameters [-]. An estimate.
+pub const VALVE_OFFSET_BORES: f64 = 0.25;
+
+/// A place on a head that forces act on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrivePoint {
+    /// Which casting.
+    pub bank: usize,
+    /// Along the crank, as a share of the head's length [-].
+    pub u: f64,
+    /// Across it, as a share of the head's width [-].
+    pub v: f64,
+}
+
+/// The drive points of an engine whose cylinders, in order, sit on `banks`
+/// and follow one another along the crank.
+pub fn drive_points(banks: &[usize]) -> Vec<DrivePoint> {
+    let side = VALVE_OFFSET_BORES / HEAD_WIDTH_BORES;
+    let mut points = Vec::with_capacity(banks.len() * POINTS_PER_CYLINDER);
+    for (cylinder, &bank) in banks.iter().enumerate() {
+        let along = banks[..cylinder].iter().filter(|&&b| b == bank).count();
+        let of = banks.iter().filter(|&&b| b == bank).count();
+        let u = (along as f64 + 0.5) / of as f64;
+        for v in [0.5 + side, 0.5 - side, 0.5] {
+            points.push(DrivePoint { bank, u, v });
+        }
+    }
+    points
+}
+
 /// Mass that stops when one valve seats [kg], from its head diameter [m].
 ///
 /// The head is a disc a tenth of the diameter thick and the stem a rod 0.17
@@ -89,6 +137,8 @@ pub fn contact_time(mass: f64) -> f64 {
 struct SeatedValve {
     /// Intake 0, exhaust 1.
     side: usize,
+    /// Its drive point.
+    point: usize,
     /// Master-cycle phase of its mean closing, `0..1`.
     at: f32,
     /// Phase still to turn before it next seats. In `f64`, so that it does
@@ -113,15 +163,18 @@ pub struct ValveSize {
     pub count: u32,
 }
 
-/// The seating impacts of every valve of an engine, as one force on the
-/// casting.
+/// The seating impacts of every valve of an engine, as forces at their places
+/// on the heads.
 #[derive(Debug, Clone)]
 pub struct ValveImpacts {
     /// Closing of each side after exhaust valve opening [cycle].
     closing: [f32; 2],
     valves: Vec<SeatedValve>,
-    /// Force still to be delivered, one entry a sample [N].
+    /// Force still to be delivered, a row a sample of one entry a drive
+    /// point [N].
     pending: Vec<f32>,
+    /// The row delivered by the last step [N].
+    forces: Vec<f32>,
     head: usize,
     sample_rate: f32,
     /// What cold clearances and valve float do to the seating speed [-].
@@ -148,7 +201,9 @@ impl ValveImpacts {
                 for index in 0..size.count.max(1) {
                     let seed = 1 + (cylinder as u32 * 2 + side as u32) * 16 + index;
                     let nominal = evo + closing[side];
-                    let valve = SeatedValve::new(sample_rate, side, size.diameter, nominal, seed);
+                    let mut valve =
+                        SeatedValve::new(sample_rate, side, size.diameter, nominal, seed);
+                    valve.point = cylinder * POINTS_PER_CYLINDER + side;
                     longest = longest.max(valve.contact);
                     valves.push(valve);
                 }
@@ -157,7 +212,11 @@ impl ValveImpacts {
         Self {
             closing,
             valves,
-            pending: vec![0.0; longest.ceil() as usize + 2],
+            pending: vec![
+                0.0;
+                (longest.ceil() as usize + 2) * evo_phases.len() * POINTS_PER_CYLINDER
+            ],
+            forces: vec![0.0; evo_phases.len() * POINTS_PER_CYLINDER],
             head: 0,
             sample_rate,
             speed_factor: 1.0,
@@ -185,13 +244,19 @@ impl ValveImpacts {
         self.speed_factor = factor.max(0.0);
     }
 
+    /// The force at each drive point over the last step [N].
+    pub fn forces(&self) -> &[f32] {
+        &self.forces
+    }
+
     /// Turns the crank by `increment` of a cycle, at `cycle_hz`, and returns
-    /// the seating force on the casting over this sample [N].
+    /// the seating force on all the heads together over this sample [N].
     #[inline]
     pub fn step(&mut self, increment: f64, cycle_hz: f32) -> f32 {
         if increment > 0.0 && increment < 0.5 {
             let speed = seating_speed(f64::from(cycle_hz)) as f32 * self.speed_factor;
-            let length = self.pending.len();
+            let row = self.forces.len().max(1);
+            let length = self.pending.len() / row;
             for valve in &mut self.valves {
                 valve.remaining -= increment;
                 if valve.remaining > 0.0 {
@@ -207,7 +272,8 @@ impl ValveImpacts {
                 let mut t = late;
                 let mut k = self.head;
                 while t < valve.contact {
-                    self.pending[k] += peak * (std::f32::consts::PI * t / valve.contact).sin();
+                    self.pending[k * row + valve.point] +=
+                        peak * (std::f32::consts::PI * t / valve.contact).sin();
                     t += 1.0;
                     k = (k + 1) % length;
                 }
@@ -216,9 +282,13 @@ impl ValveImpacts {
                 valve.jitter = jitter;
             }
         }
-        let force = std::mem::take(&mut self.pending[self.head]);
-        self.head = (self.head + 1) % self.pending.len();
-        force
+        let row = self.forces.len().max(1);
+        let length = self.pending.len() / row;
+        let now = &mut self.pending[self.head * row..][..self.forces.len()];
+        self.forces.copy_from_slice(now);
+        now.fill(0.0);
+        self.head = (self.head + 1) % length.max(1);
+        self.forces.iter().sum()
     }
 
     /// Stops the force in flight and puts the crank back at phase zero.
@@ -228,6 +298,7 @@ impl ValveImpacts {
             valve.jitter = 0.0;
         }
         self.pending.fill(0.0);
+        self.forces.fill(0.0);
         self.head = 0;
     }
 }
@@ -246,6 +317,7 @@ impl SeatedValve {
         let at = (nominal + offset).rem_euclid(1.0);
         Self {
             side,
+            point: 0,
             at,
             remaining: f64::from(at),
             jitter: 0.0,
@@ -315,6 +387,10 @@ pub struct Casting {
     pub surface: f64,
     /// Mass of the whole engine [kg].
     pub mass: f64,
+    /// Heads, each a casting of its own [-].
+    pub banks: usize,
+    /// Length of one head over its width [-].
+    pub aspect: f64,
 }
 
 impl Casting {
@@ -322,18 +398,36 @@ impl Casting {
     pub fn of(spec: &StructuralSpec, banks: usize) -> Self {
         let length = spec.cylinders_per_bank.max(1) as f64 * f64::from(spec.spacing());
         let mass = spec.dressed_mass.max(1.0);
+        let width = HEAD_WIDTH_BORES * spec.bore.max(0.01);
         Self {
-            head_area: banks.max(1) as f64 * length * HEAD_WIDTH_BORES * spec.bore.max(0.01),
+            head_area: banks.max(1) as f64 * length * width,
+            banks: banks.max(1),
+            aspect: length / width,
             thickness: HEAD_THICKNESS,
             surface: REFERENCE_SURFACE * (mass / REFERENCE_MASS).powf(2.0 / 3.0),
             mass,
         }
     }
 
-    /// Mean spacing of a plate's bending modes [Hz]: `h c_L / (sqrt(3) S)`.
+    /// Mean spacing of the heads' bending modes, all together [Hz]:
+    /// `h c_L / (sqrt(3) S)`.
     pub fn mode_spacing(&self) -> f64 {
-        let wave = (HEAD_MODULUS / (HEAD_DENSITY * (1.0 - HEAD_POISSON.powi(2)))).sqrt();
-        self.thickness * wave / (3f64.sqrt() * self.head_area)
+        self.thickness * self.wave_speed() / (3f64.sqrt() * self.head_area)
+    }
+
+    /// Speed of a longitudinal wave in a plate of the head's metal [m/s].
+    fn wave_speed(&self) -> f64 {
+        (HEAD_MODULUS / (HEAD_DENSITY * (1.0 - HEAD_POISSON.powi(2)))).sqrt()
+    }
+
+    /// Natural frequency of mode `(m, n)` of one head, as a simply supported
+    /// plate [Hz]: `(pi/2) h c_L / sqrt(12) (m^2/L^2 + n^2/W^2)`.
+    pub fn plate_hz(&self, m: u32, n: u32) -> f64 {
+        let area = self.head_area / self.banks.max(1) as f64;
+        let length = (area * self.aspect).sqrt();
+        let width = area / length;
+        let across = (f64::from(m) / length).powi(2) + (f64::from(n) / width).powi(2);
+        0.5 * PI * self.thickness * self.wave_speed() / 12f64.sqrt() * across
     }
 
     /// Mobility of an infinite plate of the head's thickness [m/(N s)]:
@@ -346,8 +440,7 @@ impl Casting {
     /// Radiation efficiency at `hz` [-]: one above the critical frequency of
     /// the wall, falling with the square of frequency below it.
     pub fn radiation_efficiency(&self, hz: f64) -> f64 {
-        let wave = (HEAD_MODULUS / (HEAD_DENSITY * (1.0 - HEAD_POISSON.powi(2)))).sqrt();
-        let critical = AIR_SOUND_SPEED.powi(2) / (1.8 * self.thickness * wave);
+        let critical = AIR_SOUND_SPEED.powi(2) / (1.8 * self.thickness * self.wave_speed());
         if hz > critical {
             1.0
         } else {
@@ -365,87 +458,71 @@ impl Casting {
     }
 }
 
-/// The casting as a bank of resonances: force in newtons, pascals at one metre
-/// out.
+/// One resonance of one head.
+#[derive(Debug, Clone)]
+struct CastingMode {
+    bank: usize,
+    hz: f64,
+    /// Half waves along and across the head.
+    order: (u32, u32),
+    filter: Biquad,
+    /// Level and shape at the listener [Pa/N].
+    gain: f32,
+}
+
+/// The heads as banks of resonances: forces in newtons at places on them,
+/// pascals at one metre out.
 #[derive(Debug, Clone)]
 pub struct CastingRadiator {
-    modes: Vec<Biquad>,
-    gains: Vec<f32>,
-    frequencies: Vec<f64>,
+    modes: Vec<CastingMode>,
+    /// The shape of each mode at each drive point of its bank, a row a mode.
+    shapes: Vec<f32>,
+    points: usize,
 }
 
 impl CastingRadiator {
     /// Draws the modes of a casting and sets their gains. The draw is seeded,
     /// so an engine always has the same casting.
-    pub fn new(sample_rate: f32, casting: &Casting) -> Self {
-        let (low, high) = CASTING_BAND_HZ;
-        let high = high.min(0.45 * f64::from(sample_rate));
-        let spacing = casting
-            .mode_spacing()
-            .max((high - low) / MAX_CASTING_MODES as f64);
-        let mut noise = Noise::new(0x6A09_E667);
-        let mut frequencies = Vec::new();
-        let mut next = low + spacing * f64::from(noise.next_unit());
-        while next < high && frequencies.len() < MAX_CASTING_MODES {
-            frequencies.push(next);
-            next += spacing * (0.5 + f64::from(noise.next_unit()));
+    pub fn new(sample_rate: f32, casting: &Casting, points: &[DrivePoint]) -> Self {
+        let banks = casting.banks.max(1);
+        let mut modes = Vec::new();
+        for bank in 0..banks {
+            draw_bank(sample_rate, casting, bank, &mut modes);
         }
-
-        let q = 1.0 / CASTING_LOSS_FACTOR;
-        let coefficients: Vec<BiquadCoeffs> = frequencies
-            .iter()
-            .map(|&f| BiquadCoeffs::bandpass(sample_rate, f as f32, q as f32))
-            .collect();
-        // Each mode stands for the stretch of spectrum nearest it, and a
-        // bandpass of unit peak passes `pi/2 eta f` of bandwidth.
-        let count = frequencies.len();
-        let mut gains: Vec<f64> = (0..count)
-            .map(|i| {
-                let below = if i == 0 {
-                    low
-                } else {
-                    0.5 * (frequencies[i - 1] + frequencies[i])
-                };
-                let above = if i + 1 == count {
-                    high
-                } else {
-                    0.5 * (frequencies[i] + frequencies[i + 1])
-                };
-                let f = frequencies[i];
-                let power = casting.pressure_per_force_squared(f) * (above - below)
-                    / (0.5 * PI * CASTING_LOSS_FACTOR * f);
-                // The mode shape at the listener has either sign.
-                let sign = if noise.next_unit() < 0.5 { -1.0 } else { 1.0 };
-                sign * power.sqrt()
-            })
-            .collect();
-        level_bands(
-            sample_rate,
-            casting,
-            spacing,
-            &frequencies,
-            &coefficients,
-            &mut gains,
-        );
-
+        let mut shapes = vec![0.0; modes.len() * points.len()];
+        for (row, mode) in shapes.chunks_mut(points.len().max(1)).zip(&modes) {
+            for (value, point) in row.iter_mut().zip(points) {
+                if point.bank % banks == mode.bank {
+                    *value = mode_shape(mode.order, point.u, point.v) as f32;
+                }
+            }
+        }
         Self {
-            modes: coefficients.into_iter().map(Biquad::new).collect(),
-            gains: gains.into_iter().map(|g| g as f32).collect(),
-            frequencies,
+            modes,
+            shapes,
+            points: points.len(),
         }
     }
 
-    /// Natural frequencies of the resolved modes [Hz].
-    pub fn frequencies(&self) -> &[f64] {
-        &self.frequencies
+    /// Natural frequencies of the resolved modes of all the heads, rising [Hz].
+    pub fn frequencies(&self) -> Vec<f64> {
+        let mut all: Vec<f64> = self.modes.iter().map(|m| m.hz).collect();
+        all.sort_by(f64::total_cmp);
+        all
     }
 
-    /// Pressure at one metre over this sample for a force on the casting [Pa].
+    /// Pressure at one metre over this sample for a force at each drive
+    /// point [Pa].
     #[inline]
-    pub fn process(&mut self, force: f32) -> f32 {
+    pub fn process(&mut self, forces: &[f32]) -> f32 {
         let mut out = 0.0;
-        for (mode, gain) in self.modes.iter_mut().zip(&self.gains) {
-            out += mode.process(force) * gain;
+        for (mode, row) in self
+            .modes
+            .iter_mut()
+            .zip(self.shapes.chunks(self.points.max(1)))
+        {
+            let drive: f32 = row.iter().zip(forces).map(|(s, f)| s * f).sum();
+            out += mode.filter.process(drive) * mode.gain;
         }
         out
     }
@@ -453,13 +530,102 @@ impl CastingRadiator {
     /// Stills the casting.
     pub fn reset(&mut self) {
         for mode in &mut self.modes {
-            mode.reset();
+            mode.filter.reset();
         }
     }
 }
 
+/// Shape of plate mode `order` at `(u, v)`, its mean square over the plate
+/// one.
+pub fn mode_shape(order: (u32, u32), u: f64, v: f64) -> f64 {
+    let along = |n: u32, x: f64| {
+        let scale = if n == 0 { 1.0 } else { 2f64.sqrt() };
+        scale * (f64::from(n) * PI * x).cos()
+    };
+    along(order.0, u) * along(order.1, v)
+}
+
+/// Draws the modes of one head onto `modes`.
+fn draw_bank(sample_rate: f32, casting: &Casting, bank: usize, modes: &mut Vec<CastingMode>) {
+    let banks = casting.banks.max(1);
+    let most = MAX_CASTING_MODES / banks;
+    let (low, high) = CASTING_BAND_HZ;
+    let high = high.min(0.45 * f64::from(sample_rate));
+    let spacing = (casting.mode_spacing() * banks as f64).max((high - low) / most as f64);
+    let mut noise =
+        Noise::new(0x6A09_E667u32.wrapping_add((bank as u32).wrapping_mul(0x9E37_79B9)));
+    let mut frequencies = Vec::new();
+    let mut next = low + spacing * f64::from(noise.next_unit());
+    while next < high && frequencies.len() < most {
+        frequencies.push(next);
+        next += spacing * (0.5 + f64::from(noise.next_unit()));
+    }
+
+    // Each drawn mode takes the plate shape whose own frequency is nearest it
+    // and not taken. `(0, 0)` is the head moving whole, which does not ring.
+    let mut orders: Vec<((u32, u32), f64)> = (0..=64)
+        .flat_map(|m| (0..=64).map(move |n| (m, n)))
+        .skip(1)
+        .map(|(m, n)| ((m, n), casting.plate_hz(m, n)))
+        .filter(|&(_, f)| f < 2.0 * high)
+        .collect();
+    let q = 1.0 / CASTING_LOSS_FACTOR;
+    let coefficients: Vec<BiquadCoeffs> = frequencies
+        .iter()
+        .map(|&f| BiquadCoeffs::bandpass(sample_rate, f as f32, q as f32))
+        .collect();
+    // Each mode stands for the stretch of spectrum nearest it, and a bandpass
+    // of unit peak passes `pi/2 eta f` of bandwidth.
+    let count = frequencies.len();
+    let mut gains: Vec<f64> = (0..count)
+        .map(|i| {
+            let below = if i == 0 {
+                low
+            } else {
+                0.5 * (frequencies[i - 1] + frequencies[i])
+            };
+            let above = if i + 1 == count {
+                high
+            } else {
+                0.5 * (frequencies[i] + frequencies[i + 1])
+            };
+            let f = frequencies[i];
+            let power = casting.pressure_per_force_squared(f) * (above - below)
+                / (0.5 * PI * CASTING_LOSS_FACTOR * f);
+            power.sqrt()
+        })
+        .collect();
+    level_bands(
+        sample_rate,
+        casting,
+        spacing,
+        &frequencies,
+        &coefficients,
+        &mut gains,
+    );
+
+    for ((hz, c), gain) in frequencies.into_iter().zip(coefficients).zip(gains) {
+        let nearest = (0..orders.len()).min_by(|&a, &b| {
+            (orders[a].1 - hz)
+                .abs()
+                .total_cmp(&(orders[b].1 - hz).abs())
+        });
+        let order = nearest.map_or((1, 0), |i| orders.swap_remove(i).0);
+        // The mode shape at the listener has either sign.
+        let sign = if noise.next_unit() < 0.5 { -1.0 } else { 1.0 };
+        modes.push(CastingMode {
+            bank,
+            hz,
+            order,
+            filter: Biquad::new(c),
+            gain: (sign * gain) as f32,
+        });
+    }
+}
+
 /// Trims the gains until the band about every mode carries what the energy
-/// balance says. Neighbouring modes overlap, so their powers do not simply add.
+/// balance says, for a force anywhere on the plate. Mode shapes are orthogonal
+/// over it, so there the modes' powers add.
 fn level_bands(
     sample_rate: f32,
     casting: &Casting,
@@ -475,24 +641,26 @@ fn level_bands(
     let grid: Vec<f64> = (0..POINTS)
         .map(|k| low * (high / low).powf((k as f64 + 0.5) / POINTS as f64))
         .collect();
-    let responses: Vec<Vec<(f64, f64)>> = coefficients
+    let responses: Vec<Vec<f64>> = coefficients
         .iter()
         .map(|c| {
             grid.iter()
-                .map(|&f| response(c, TAU * f / f64::from(sample_rate)))
+                .map(|&f| {
+                    let (re, im) = response(c, TAU * f / f64::from(sample_rate));
+                    re * re + im * im
+                })
                 .collect()
         })
         .collect();
     for _ in 0..12 {
         let got: Vec<f64> = (0..POINTS)
             .map(|k| {
-                let (re, im) = responses
+                let power: f64 = responses
                     .iter()
                     .zip(gains.iter())
-                    .fold((0.0, 0.0), |(re, im), (h, g)| {
-                        (re + g * h[k].0, im + g * h[k].1)
-                    });
-                (re * re + im * im) * grid[k]
+                    .map(|(h, g)| g * g * h[k])
+                    .sum();
+                power * grid[k]
             })
             .collect();
         for (i, &centre) in frequencies.iter().enumerate() {
@@ -590,33 +758,63 @@ mod tests {
             .all(|(i, m)| !momenta[..i].contains(m)));
     }
 
-    /// Octave levels of the casting under a random train of equal impulses,
-    /// against the integral of the train's force spectrum through the energy
+    /// Places spread evenly over every head, over which the mode shapes are
+    /// orthogonal up to eight half waves.
+    fn spread(casting: &Casting) -> Vec<DrivePoint> {
+        const ACROSS: usize = 8;
+        let mut points = Vec::new();
+        for bank in 0..casting.banks {
+            for i in 0..ACROSS * ACROSS {
+                points.push(DrivePoint {
+                    bank,
+                    u: ((i / ACROSS) as f64 + 0.5) / ACROSS as f64,
+                    v: ((i % ACROSS) as f64 + 0.5) / ACROSS as f64,
+                });
+            }
+        }
+        points
+    }
+
+    /// Octave levels of the casting under a random train of equal impulses at
+    /// random places, against the integral of the train's force spectrum through the energy
     /// balance [dB].
     fn octave_errors(casting: &Casting) -> Vec<f64> {
         const SIZE: usize = 1 << 19;
         let (impulse, mass, rate) = (0.05, 0.075, 500.0);
         let tau = contact_time(mass);
         let length = tau * f64::from(FS);
+        let points = spread(casting);
+        // One force a sample and where it is; two that overlap share a place.
         let mut force = vec![0.0f32; SIZE];
+        let mut place = vec![0usize; SIZE];
         let mut noise = Noise::new(5);
         for _ in 0..(rate * SIZE as f64 / f64::from(FS)) as usize {
             let start = f64::from(noise.next_unit()) * SIZE as f64;
+            let at = noise.next_u32() as usize % points.len();
             let mut n = start.ceil();
             while n - start < length {
                 let shape = (PI * (n - start) / length).sin();
                 force[n as usize % SIZE] += (impulse * PI / (2.0 * tau) * shape) as f32;
+                place[n as usize % SIZE] = at;
                 n += 1.0;
             }
         }
-        let mut radiator = CastingRadiator::new(FS, casting);
+        let mut radiator = CastingRadiator::new(FS, casting, &points);
+        let mut row = vec![0.0f32; points.len()];
+        let mut play = |x: f32, at: usize| {
+            row[at] = x;
+            let out = radiator.process(&row);
+            row[at] = 0.0;
+            f64::from(out)
+        };
         // Once round to fill the casting, once to measure.
-        for &x in &force {
-            radiator.process(x);
+        for (&x, &at) in force.iter().zip(&place) {
+            play(x, at);
         }
         let mut re: Vec<f64> = force
             .iter()
-            .map(|&x| f64::from(radiator.process(x)))
+            .zip(&place)
+            .map(|(&x, &at)| play(x, at))
             .collect();
         let mut im = vec![0.0; SIZE];
         let twiddle: Vec<(f64, f64)> = (0..SIZE / 2)
@@ -667,12 +865,46 @@ mod tests {
     }
 
     #[test]
+    fn a_force_drives_a_mode_by_its_shape_where_it_lands() {
+        // Mean square one over the plate, whatever the orders.
+        for order in [(1, 0), (0, 1), (3, 2)] {
+            let mean: f64 = (0..10_000)
+                .map(|i| {
+                    let (u, v) = ((i / 100) as f64 + 0.5, (i % 100) as f64 + 0.5);
+                    mode_shape(order, u / 100.0, v / 100.0).powi(2)
+                })
+                .sum::<f64>()
+                / 10_000.0;
+            assert!((mean - 1.0).abs() < 1e-9, "{order:?}: {mean}");
+        }
+        // A force on a node drives nothing, and each bank is its own casting.
+        let casting = Casting::of(&StructuralSpec::new(202.0, 0.092, 4), 2);
+        let points = drive_points(&[0, 0, 0, 0, 1, 1, 1, 1]);
+        let radiator = CastingRadiator::new(FS, &casting, &points);
+        for (mode, row) in radiator
+            .modes
+            .iter()
+            .zip(radiator.shapes.chunks(points.len()))
+        {
+            for (&shape, point) in row.iter().zip(&points) {
+                let want = if point.bank == mode.bank {
+                    mode_shape(mode.order, point.u, point.v)
+                } else {
+                    0.0
+                };
+                assert!((f64::from(shape) - want).abs() < 1e-6);
+            }
+        }
+        assert!(mode_shape((1, 0), 0.5, 0.3).abs() < 1e-12);
+    }
+
+    #[test]
     fn the_mode_spacing_is_that_of_a_plate() {
         let casting = Casting::of(&StructuralSpec::new(202.0, 0.092, 4), 2);
         // h c_L / (sqrt(3) S) with c_L 5394 m/s.
         let want = 0.018 * 5_394.0 / (3f64.sqrt() * casting.head_area);
         assert!((casting.mode_spacing() / want - 1.0).abs() < 1e-3);
-        let radiator = CastingRadiator::new(FS, &casting);
+        let radiator = CastingRadiator::new(FS, &casting, &[]);
         let modes = radiator.frequencies();
         let mean = (modes[modes.len() - 1] - modes[0]) / (modes.len() - 1) as f64;
         assert!((mean / want - 1.0).abs() < 0.15, "{mean} against {want}");

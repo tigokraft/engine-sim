@@ -93,7 +93,9 @@ use crate::audio::filters::{
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
-use crate::audio::impacts::{Casting, CastingRadiator, ValveImpacts, ValveSize};
+use crate::audio::impacts::{
+    drive_points, Casting, CastingRadiator, ValveImpacts, ValveSize, POINTS_PER_CYLINDER,
+};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
@@ -3384,6 +3386,8 @@ pub struct EngineSynth {
     /// Valve seatings and the casting they ring; `None` without valves.
     impacts: Option<ValveImpacts>,
     casting: CastingRadiator,
+    /// Force at each drive point of the heads this sample [N].
+    head_forces: Vec<f32>,
     starter: StarterVoice,
     knock: KnockVoice,
     propagation: PropagationModel,
@@ -3708,7 +3712,12 @@ impl EngineSynth {
                     .any(Option::is_some)
                     .then(|| ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases))
             },
-            casting: CastingRadiator::new(fs, &Casting::of(&config.structure, config.bank_count)),
+            casting: CastingRadiator::new(
+                fs,
+                &Casting::of(&config.structure, config.bank_count),
+                &drive_points(&config.cylinders.iter().map(|t| t.bank).collect::<Vec<_>>()),
+            ),
+            head_forces: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
             starter: StarterVoice::new(fs),
             knock: KnockVoice::new(fs),
             propagation,
@@ -4539,12 +4548,13 @@ impl EngineSynth {
             + self.starter.process(&mut self.noise) * self.config.starter_level as f32
             + self.knock.process(&mut self.noise) * self.knock_scale;
         // Valve seatings come out of the casting in pascals.
-        let force = self
-            .impacts
-            .as_mut()
-            .map_or(0.0, |impacts| impacts.step(turned, cycle_hz));
+        self.head_forces.fill(0.0);
+        if let Some(impacts) = &mut self.impacts {
+            impacts.step(turned, cycle_hz);
+            self.head_forces.copy_from_slice(impacts.forces());
+        }
         let casing = (self.config.structure_level / STRUCTURE_LEVEL) as f32;
-        let seating = self.casting.process(force) * casing / PASCALS_PER_UNIT;
+        let seating = self.casting.process(&self.head_forces) * casing / PASCALS_PER_UNIT;
         let block_rad = seating
             + turbo
             + roots
