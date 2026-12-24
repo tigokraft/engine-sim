@@ -291,6 +291,7 @@ fn a_fitted_turbo_is_audible_without_drowning_the_engine() {
         turbo_only.exhaust_level = 0.0;
         turbo_only.intake_level = 0.0;
         turbo_only.mechanical_level = 0.0;
+        turbo_only.structure_level = 0.0;
         let turbo = settled_rms(turbo_only, &snapshot);
 
         let mut engine_only = base.clone();
