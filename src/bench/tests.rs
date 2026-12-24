@@ -2215,3 +2215,19 @@ fn gt3_cup_collection_contains_valid_race_engines() {
     assert!((cup_997.displacement() * 1e3 - 3.8).abs() < 0.1);
     assert_eq!(cup_997.redline, 8_500.0);
 }
+
+/// An engine file that names no valve count has one valve of each kind, and
+/// saving it names none; a named count survives the round trip.
+#[test]
+fn a_valve_count_round_trips_and_defaults_to_one() {
+    let mut preset = EnginePreset::flat_plane_v8();
+    let single = preset.to_toml().unwrap();
+    assert!(!single.contains("_valves"), "{single}");
+    preset.model.valves.intake = preset.model.valves.intake.with_count(2);
+    preset.model.valves.exhaust = preset.model.valves.exhaust.with_count(2);
+    let loaded = EnginePreset::from_toml(&preset.to_toml().unwrap()).unwrap();
+    assert_eq!(loaded.model.valves.intake.count, 2);
+    assert_eq!(loaded.model.valves.exhaust.count, 2);
+    let loaded = EnginePreset::from_toml(&single).unwrap();
+    assert_eq!(loaded.model.valves.exhaust.count, 1);
+}

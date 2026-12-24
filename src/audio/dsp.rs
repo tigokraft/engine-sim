@@ -901,6 +901,9 @@ pub struct SynthConfig {
     /// the same slider-crank. `reciprocating_mass` at zero makes
     /// [`EngineSynth::fill_excitations`]'s shake term an exact no-op.
     pub reciprocating: CylinderGeometry,
+    /// Exhaust valves per cylinder: each makes its own jet, sized to its share
+    /// of the open area [-].
+    pub exhaust_valve_count: u32,
     /// Standard deviation of cycle-to-cycle variation at the threshold speed [-].
     ///
     /// See [`CCV_THRESHOLD_RPM`]. Applied to both the blowdown amplitude and the
@@ -1029,6 +1032,7 @@ impl SynthConfig {
             // structural bore reference is built from, mass defaulted from its
             // own bore.
             reciprocating: CylinderGeometry::default(),
+            exhaust_valve_count: 1,
             // A healthy warm engine: COV of IMEP around 3 % where the lope
             // starts and 8 % at idle. A tired one would run higher, and this is
             // the knob that models it.
@@ -4379,7 +4383,8 @@ impl EngineSynth {
             if jet > 0.0 {
                 let hz = crate::audio::waveguide::jet_peak_hz(
                     throat,
-                    self.exhaust_valve_areas[index] as f32,
+                    self.exhaust_valve_areas[index] as f32
+                        / self.config.exhaust_valve_count.max(1) as f32,
                 );
                 // A jet's spectrum climbs to its Strouhal peak and falls away
                 // past it, so the noise is differenced on the way in for the
