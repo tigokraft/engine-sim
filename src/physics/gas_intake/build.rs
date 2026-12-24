@@ -41,7 +41,8 @@
 //!   temperature, so there is no mouth, and the airbox, filter box, tube and
 //!   inlet duct are all left out.
 //! - **Open end**: the duct is lengthened by the end correction and ends on the
-//!   ambient pressure.
+//!   ambient pressure. What comes in loses [`PLAIN_ENTRY_LOSS`] dynamic heads,
+//!   or [`FLARED_ENTRY_LOSS`] at a trumpet.
 
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
 use crate::audio::radiation::end_correction;
@@ -57,6 +58,13 @@ pub const STUB_CELLS: usize = 2;
 /// A duct at an end of an airbox shorter than this many cells is part of the
 /// chamber beside it.
 pub const MERGE_CELLS: f64 = 2.0;
+
+/// Entry loss coefficient of a plain duct end drawing from the open air [-],
+/// Idelchik.
+pub const PLAIN_ENTRY_LOSS: f64 = 0.5;
+
+/// The same for a flanged or bellmouth end [-], Idelchik.
+pub const FLARED_ENTRY_LOSS: f64 = 0.05;
 
 /// A duct and what its wall is like.
 #[derive(Debug, Clone, Copy)]
@@ -156,13 +164,22 @@ impl Builder {
         (STUB_CELLS as f64 * self.grid.cell_length).min(0.5 * length)
     }
 
-    fn open(&mut self, id: usize) {
+    fn open(&mut self, id: usize, flanged: bool) {
         let boundary = Boundary::Open {
             pressure: self.ambient.pressure,
             temperature: self.ambient.temperature,
             burned_fraction: 0.0,
         };
-        self.network.duct_mut(id).set_boundary(End::Right, boundary);
+        let duct = self.network.duct_mut(id);
+        duct.set_boundary(End::Right, boundary);
+        duct.set_inflow_loss(
+            End::Right,
+            if flanged {
+                FLARED_ENTRY_LOSS
+            } else {
+                PLAIN_ENTRY_LOSS
+            },
+        );
     }
 
     /// A duct to the open air, `section.length` long before the end
@@ -193,7 +210,7 @@ impl Builder {
                 (mouth, mouth)
             }
         };
-        self.open(mouth);
+        self.open(mouth, flanged);
         ((from, End::Left), mouth)
     }
 
@@ -294,7 +311,7 @@ pub fn build(
                     .add_restriction((runner, End::Right), (end, End::Left)),
             );
             if open_trumpets {
-                b.open(end);
+                b.open(end, intake.trumpet_flanged);
                 mouths.push(end);
             }
         }
@@ -442,7 +459,7 @@ pub fn build(
                         mouths.push(mouth);
                     }
                     (None, None) => {
-                        b.open(outer);
+                        b.open(outer, intake.trumpet_flanged);
                         mouths.push(outer);
                     }
                 }
