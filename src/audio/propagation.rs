@@ -270,11 +270,13 @@ pub struct Listener {
 }
 
 impl Default for Listener {
-    /// Beside the car: 1 m right of and 0.5 m behind the vehicle centre, 1.2 m
-    /// above the ground, with no cabin around it.
+    /// Beside the car: 1 m off its right side, which is 1.9 m from the
+    /// centreline (half the 1.804 m width of the default [`CarBody`] plus 1 m),
+    /// 0.5 m behind the vehicle centre and 1.2 m above the ground, with no
+    /// cabin around it.
     fn default() -> Self {
         Self {
-            position: [1.0, -0.5, 1.2],
+            position: [1.9, -0.5, 1.2],
             ear_spacing: LISTENER_EAR_SPACING,
         }
     }

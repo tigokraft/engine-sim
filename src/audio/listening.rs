@@ -47,7 +47,7 @@ const MIN_APERTURE_CLEARANCE: f32 = 0.1;
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(try_from = "PositionSpec", into = "PositionSpec")]
 pub enum ListeningPosition {
-    /// [`Listener::default`]: 1 m right of and 0.5 m behind the vehicle centre.
+    /// [`Listener::default`]: 1 m off the right side of the car, 0.5 m behind the vehicle centre.
     #[default]
     Beside,
     /// [`TAILPIPE_DISTANCE`] behind the middle of the tailpipes, at their height.
