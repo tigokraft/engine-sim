@@ -89,6 +89,9 @@ of the car, and error in the models of ground and room themselves. In
 particular the ground reflection is currently scaled by one over the direct
 distance rather than the reflected one, which overstates it close to the pipe.
 
+A render whose cycles are followed more than 5 % from the speed it was made at
+is left out of the comparison, and in a ramp out of that window.
+
 `--listen above:D` puts the listener D metres over the preset's own first
 tailpipe. The two ears are 9 cm to either side.
 

@@ -44,6 +44,9 @@ const SLOPE_BAND_HZ: (f64, f64) = (200.0, 12_000.0);
 /// [dB].
 const LINE_PROMINENCE_DB: f64 = 3.0;
 
+/// Most the followed speed may differ from the true one, as a share of it.
+const SPEED_AGREEMENT: f64 = 0.05;
+
 /// Bands the repeating share is reported in [Hz].
 pub const SHARE_BANDS_HZ: [(f64, f64); 3] = [(20.0, 200.0), (200.0, 2_000.0), (2_000.0, 8_000.0)];
 
@@ -144,6 +147,13 @@ impl Measurement {
     /// read cycle by cycle.
     pub fn cycles_found(&self) -> bool {
         self.cycles.count() >= 3 && self.cycles.correlation >= CYCLES_FOUND
+    }
+
+    /// Whether the cycles followed run at `rpm`, the speed the audio is known
+    /// to have been made at. Where they do not, what is read cycle by cycle
+    /// and against the orders belongs to another speed.
+    pub fn follows(&self, rpm: f64) -> bool {
+        (self.cycles.rpm() / rpm - 1.0).abs() <= SPEED_AGREEMENT
     }
 
     /// The table, with the octave shares taken over the octaves in `common` and

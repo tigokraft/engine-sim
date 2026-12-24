@@ -391,8 +391,13 @@ fn ramp(
     println!("  against {}:", others.len());
     for (label, measured) in &others {
         let found = measured.iter().filter(|m| m.cycles_found()).count();
+        let off = measured
+            .iter()
+            .zip(&stretches)
+            .filter(|(m, s)| !m.follows(s.rpm))
+            .count();
         println!(
-            "    {label}: cycles followed in {found} of {} windows",
+            "    {label}: cycles followed in {found} of {} windows, {off} left out for their speed",
             measured.len()
         );
     }
@@ -412,7 +417,12 @@ fn ramp(
         .iter()
         .enumerate()
         .map(|(i, (_, m))| {
-            let theirs: Vec<Measurement> = others.iter().map(|(_, all)| all[i].clone()).collect();
+            let theirs: Vec<Measurement> = others
+                .iter()
+                .map(|(_, all)| &all[i])
+                .filter(|theirs| theirs.follows(stretches[i].rpm))
+                .cloned()
+                .collect();
             compare(m, &theirs)
         })
         .collect();
@@ -664,6 +674,9 @@ fn main() -> Result<()> {
     )?;
     describe(&options.recording, &recorded);
 
+    // The speed the renders were made at; a second recording has none known.
+    let made_at = preset.as_ref().map(|_| options.rpm.unwrap_or(recorded.rpm));
+    let off = |m: &Measurement| made_at.is_some_and(|rpm| !m.follows(rpm));
     let others = match (&preset, &options.against) {
         (Some(preset), _) => {
             let rpm = options.rpm.unwrap_or(recorded.rpm);
@@ -703,14 +716,26 @@ fn main() -> Result<()> {
     println!("  against {}:", others.len());
     for (label, m) in &others {
         println!(
-            "    {label}: cycles followed at {:.1} rpm, correlation {:.2}{}",
+            "    {label}: cycles followed at {:.1} rpm, correlation {:.2}{}{}",
             m.cycles.rpm(),
             m.cycles.correlation,
-            if m.cycles_found() { "" } else { " (NOT FOUND)" }
+            if m.cycles_found() { "" } else { " (NOT FOUND)" },
+            if off(m) {
+                " (left out for its speed)"
+            } else {
+                ""
+            }
         );
     }
 
-    let measurements: Vec<Measurement> = others.into_iter().map(|(_, m)| m).collect();
+    let measurements: Vec<Measurement> = others
+        .into_iter()
+        .map(|(_, m)| m)
+        .filter(|m| !off(m))
+        .collect();
+    if measurements.is_empty() {
+        bail!("no render was followed at the speed it was made at");
+    }
     let common = common_octaves(std::iter::once(&recorded).chain(&measurements));
     println!("\n  octave shares are of the {common:?} Hz octaves\n");
     println!("an order marked * holds no line: the value is what else is in its band\n");

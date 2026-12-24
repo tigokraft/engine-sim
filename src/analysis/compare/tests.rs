@@ -100,6 +100,13 @@ fn a_clipped_window_refuses_what_clipping_corrupts() {
 }
 
 #[test]
+fn a_followed_speed_away_from_the_true_one_is_told_apart() {
+    let measured = read(&engine(48_000.0, &GAINS, 0.0));
+    assert!(measured.follows(780.0) && measured.follows(800.0));
+    assert!(!measured.follows(690.0) && !measured.follows(900.0));
+}
+
+#[test]
 fn a_window_too_short_to_read_is_refused() {
     let recording = engine(48_000.0, &GAINS, 0.0);
     assert!(measure(&recording, 9.5, 20.0, EIGHT, None, RANGE).is_err());
