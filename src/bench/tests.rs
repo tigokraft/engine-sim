@@ -1813,12 +1813,19 @@ fn the_diesel_pressure_trace_spikes_before_it_humps() {
     let preset = EnginePreset::turbo_diesel_four();
     let (trace, ignition) = combustion_overpressure(&preset, rpm);
     let slope = |k: usize| trace[k] - trace[k - 1];
+    // Only while the valves are shut. The motored line is the polytrope from
+    // intake closing, so outside that window the overpressure is not
+    // combustion, and its steepest step there (3.2 bar/deg) is above the
+    // single-stage burn's own 2.3.
+    let closed = preset.model.valves.intake.close_angle().to_degrees().ceil() as usize + 1
+        ..preset.model.valves.exhaust.open_angle.to_degrees() as usize;
 
     // The spike: the steepest pressure rise of the whole cycle lands within
     // a few degrees of the angle the Arrhenius integral picked, not at the
     // injector opening and not at top dead centre by coincidence.
     let (spike_at, spike_rate) =
-        (1..PHASE_CELLS)
+        closed
+            .clone()
             .map(|k| (k as f64, slope(k)))
             .fold(
                 (0.0, f64::MIN),
@@ -1868,7 +1875,7 @@ fn the_diesel_pressure_trace_spikes_before_it_humps() {
         ..diesel
     });
     let (flat, _) = combustion_overpressure(&single_stage, rpm);
-    let flat_rate = (1..PHASE_CELLS)
+    let flat_rate = closed
         .map(|k| flat[k] - flat[k - 1])
         .fold(f64::MIN, f64::max);
     // The margin used to be at least 2x; `docs/TURBO_PLAN.md`'s TB6 gave
