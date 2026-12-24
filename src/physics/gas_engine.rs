@@ -6,8 +6,8 @@
 //! `h` seconds goes:
 //!
 //! 1. `h` is the shorter of the two networks' stable steps, no more than
-//!    [`MAX_CRANK_STEP`] of crank, cut so that the steps land on every output
-//!    sample;
+//!    [`MAX_CRANK_STEP`] of crank; output samples are resampled from the uneven
+//!    steps, so none has to end on one;
 //! 2. each cylinder with a valve open is predicted at `t + h/2` on the flows of
 //!    the last step, and shown to both networks with its areas there;
 //! 3. both networks advance by `h`, splitting it themselves if they have to;
@@ -151,7 +151,7 @@ pub struct GasEngine {
     alpha: f64,
     crankcase_pressure: f64,
     time: f64,
-    /// Seconds between output samples, and how many have been stepped to.
+    /// Seconds between output samples, and how many have been asked for.
     period: f64,
     ticks: u64,
     max_step: f64,
@@ -344,10 +344,11 @@ impl GasEngine {
         exhaust: &mut [f64],
     ) -> Result<(), DuctError> {
         // With no mouth at all there is nothing to wait for but the time.
-        let asked = self.ticks + 1;
+        self.ticks += 1;
+        let until = self.ticks as f64 * self.period;
         while self.intake_mouths.waiting()
             || self.exhaust_mouths.waiting()
-            || (self.mouths() == (0, 0) && self.ticks < asked)
+            || (self.mouths() == (0, 0) && self.time < until)
         {
             self.step()?;
         }
@@ -367,19 +368,8 @@ impl GasEngine {
         if self.omega > 0.0 {
             h = h.min(MAX_CRANK_STEP / self.omega);
         }
-        // Equal parts of what is left to the next sample, so that no sliver of
-        // a step is left in front of it.
-        let tick = (self.ticks + 1) as f64 * self.period;
-        let left = tick - self.time;
-        let parts = (left / h).ceil().max(1.0);
-        h = left / parts;
         self.couple(h)?;
-        if parts <= 1.0 {
-            self.ticks += 1;
-            self.time = tick;
-        } else {
-            self.time += h;
-        }
+        self.time += h;
         Ok(())
     }
 
