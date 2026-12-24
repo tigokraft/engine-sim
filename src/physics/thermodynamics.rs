@@ -2246,13 +2246,13 @@ const CORNER_NUDGE: f64 = 1e-9;
 /// Diagonal coefficient of the two-stage L-stable SDIRK, `1 - 1/sqrt(2)`.
 const SDIRK_GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
 
-/// Largest difference between a gas exchange step and its two halves that is
-/// let stand: of the trapped mass and temperature, relative, and of the burnt
-/// fraction [-].
+/// Largest distance of a gas exchange step's first stage from the straight
+/// line across the step that is let stand: of the trapped mass and temperature,
+/// relative, and of the burnt fraction [-].
 ///
-/// A numerical accuracy setting. At `1e-2` the closed-throttle residual of the
-/// two-rotor at one-degree substeps is 5 % from its converged value, at `1e-3`
-/// under 1 %.
+/// A numerical accuracy setting. With no refinement at all the closed-throttle
+/// residual of the two-rotor at one-degree substeps is a quarter from its
+/// converged value, at `1e-3` under 2 %.
 const STEP_TOLERANCE: f64 = 1e-3;
 
 /// Deepest a gas exchange step is halved, a safety stop.
@@ -2290,6 +2290,20 @@ impl Holdings {
             burned: step(self.burned, other.burned),
             energy: step(self.energy, other.energy),
         }
+    }
+
+    /// How far apart two holdings are, as the largest of the differences in
+    /// mass and temperature, relative, and in burnt fraction, linearised about
+    /// the stage `at` [-].
+    fn distance(&self, other: &Self, at: &Solved, mixture: &GasMixture) -> f64 {
+        let mass = at.holdings.mass;
+        let x = at.holdings.burned / mass;
+        let u = at.holdings.energy / mass;
+        let dm = other.mass - self.mass;
+        let heat = mass * mixture.cv(at.temperature, x);
+        let temperature = (other.energy - self.energy - u * dm) / (heat * at.temperature);
+        let burned = (other.burned - self.burned - x * dm) / mass;
+        (dm / mass).abs().max(temperature.abs()).max(burned.abs())
     }
 }
 
@@ -2593,7 +2607,7 @@ impl Rk4Solver {
             let breathing = model.valves.intake.effective_area(middle) > 0.0
                 || model.valves.exhaust.effective_area(middle) > 0.0;
             let (next, mass) = if breathing {
-                self.controlled_step(model, &state, omega, piece, ports, None, 0)
+                self.controlled_step(model, &state, omega, piece, ports, 0)
             } else {
                 self.rk4_step(model, &state, omega, piece, ports)
             };
@@ -2607,12 +2621,11 @@ impl Rk4Solver {
         }
     }
 
-    /// [`Self::implicit_step`], halved until it agrees with itself.
+    /// [`Self::implicit_step`], halved where the step is not resolved.
     ///
-    /// The step is taken whole and as two halves. Where they differ by more
-    /// than [`STEP_TOLERANCE`], which is just after a port pressure has moved
-    /// with little gas in the cylinder, each half is treated the same way.
-    /// `whole` is the whole step, if the caller has already taken it.
+    /// Where the first stage lies further than [`STEP_TOLERANCE`] off the line
+    /// across the step, which is just after a port pressure has moved with
+    /// little gas in the cylinder, each half is treated the same way.
     #[allow(clippy::too_many_arguments)]
     fn controlled_step(
         &self,
@@ -2621,28 +2634,16 @@ impl Rk4Solver {
         omega: f64,
         dtheta: f64,
         ports: &PortConditions,
-        whole: Option<(ThermoState, PortFlows)>,
         depth: u32,
     ) -> (ThermoState, PortFlows) {
-        let whole = whole.unwrap_or_else(|| self.implicit_step(model, st, omega, dtheta, ports));
+        let (next, moved, error) = self.implicit_step(model, st, omega, dtheta, ports);
+        // A state gone non-finite has a NaN error and ends here too.
+        if !(error > STEP_TOLERANCE && depth < MAX_HALVINGS) {
+            return (next, moved);
+        }
         let half = 0.5 * dtheta;
-        let first = self.implicit_step(model, st, omega, half, ports);
-        let second = self.implicit_step(model, &first.0, omega, half, ports);
-
-        let (one, two) = (&whole.0.cylinder, &second.0.cylinder);
-        let error = ((one.mass - two.mass) / two.mass)
-            .abs()
-            .max(((one.temperature - two.temperature) / two.temperature).abs())
-            .max((one.burned_fraction - two.burned_fraction).abs());
-        // Written so that a state gone non-finite ends here too.
-        let refine = error > STEP_TOLERANCE && depth < MAX_HALVINGS;
-        let (left, right) = if refine {
-            let left = self.controlled_step(model, st, omega, half, ports, Some(first), depth + 1);
-            let right = self.controlled_step(model, &left.0, omega, half, ports, None, depth + 1);
-            (left, right)
-        } else {
-            (first, second)
-        };
+        let left = self.controlled_step(model, st, omega, half, ports, depth + 1);
+        let right = self.controlled_step(model, &left.0, omega, half, ports, depth + 1);
         let moved = PortFlows {
             intake: left.1.intake + right.1.intake,
             exhaust: left.1.exhaust + right.1.exhaust,
@@ -2659,6 +2660,11 @@ impl Rk4Solver {
     /// Alexander's two-stage diagonally implicit Runge-Kutta (second order,
     /// L-stable) on the quantities the valves conserve: mass, burnt mass and
     /// internal energy. What crosses each valve is exactly the change in them.
+    ///
+    /// The third value is the step's error, for [`Self::controlled_step`]: how
+    /// far the first stage lies from where a straight line from start to end
+    /// puts it. It costs nothing, and like the method it is blind to a jump the
+    /// L-stable step has already damped.
     fn implicit_step(
         &self,
         model: &CylinderModel,
@@ -2666,7 +2672,7 @@ impl Rk4Solver {
         omega: f64,
         dtheta: f64,
         ports: &PortConditions,
-    ) -> (ThermoState, PortFlows) {
+    ) -> (ThermoState, PortFlows, f64) {
         let h = dtheta / omega;
         let from = st.cylinder.theta;
         let burn = model.combustion_of(&st.latch);
@@ -2701,7 +2707,9 @@ impl Rk4Solver {
                 intake: h * ((1.0 - gamma) * first.ports.intake + gamma * second.ports.intake),
                 exhaust: h * ((1.0 - gamma) * first.ports.exhaust + gamma * second.ports.exhaust),
             };
-            Some((second, moved))
+            let line = start.towards(&second.holdings, gamma);
+            let error = first.holdings.distance(&line, &second, &burn.mixture);
+            Some((second, moved, error))
         };
         // The second stage starts from an extrapolation, which can ask for more
         // gas than the ports could put back. Backward Euler cannot.
@@ -2711,21 +2719,22 @@ impl Rk4Solver {
                 intake: h * only.ports.intake,
                 exhaust: h * only.ports.exhaust,
             };
-            Some((only, moved))
+            // With no second stage there is nothing to judge it by.
+            Some((only, moved, f64::INFINITY))
         });
 
         let mut out = *st;
         out.cylinder.theta = wrap_cycle(from + dtheta);
-        let Some((end, moved)) = solved else {
+        let Some((end, moved, error)) = solved else {
             // Nothing solves a non-finite state; the watchdog will see to it.
             out.cylinder.temperature = f64::NAN;
-            return (out, PortFlows::default());
+            return (out, PortFlows::default(), 0.0);
         };
         out.cylinder.mass = end.holdings.mass;
         out.cylinder.temperature = end.temperature;
         out.cylinder.burned_fraction = end.holdings.burned / end.holdings.mass.max(MASS_FLOOR);
         out.cylinder.sanitize();
-        (out, moved)
+        (out, moved, error)
     }
 
     /// One RK4 step over a sealed interval with no corner inside it.
