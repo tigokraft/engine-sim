@@ -199,7 +199,7 @@ impl GasExhaust {
         self.jet_noise = on;
     }
 
-    /// Number of tailpipes.
+    /// Number of tailpipes: one a bank, or a shared muffler's outlets.
     pub fn mouths(&self) -> usize {
         self.ducts.tailpipes.len()
     }
@@ -244,14 +244,13 @@ impl GasExhaust {
 
     fn set_walls(&mut self) {
         let flow = self.frame.mass_flow;
-        let banks = self.ducts.tailpipes.len() as f64;
         let n = self.cylinders.len().max(1) as f64;
         let warm = self.frame.primary_wall.iter().sum::<f64>() / n;
         for info in &self.ducts.ducts {
             let (flow, temperature) = match info.station {
                 Station::Primary(i) => (flow / n, self.frame.primary_wall[i]),
-                Station::Collector => (flow / banks, 0.5 * (warm + self.frame.tail_wall)),
-                Station::Tail => (flow / banks, self.frame.tail_wall),
+                Station::Collector => (flow * info.share, 0.5 * (warm + self.frame.tail_wall)),
+                Station::Tail => (flow * info.share, self.frame.tail_wall),
             };
             let d = info.diameter;
             let reynolds = 4.0 * flow / (std::f64::consts::PI * d * EXHAUST_VISCOSITY);

@@ -30,7 +30,7 @@ use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
 use crate::physics::plumbing::{
-    Collector, Crossover, ExhaustSystem, IntakeSystem, MufflerGeometry, PipeSection, Silencer,
+    Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube, PipeSection, Silencer,
     ThrottleLayout, TurbineGeometry, TurbineScrolls,
 };
 use crate::physics::thermodynamics::{
@@ -403,6 +403,39 @@ pub enum SilencerConfig {
         cells_per_square_inch: f64,
         open_area_ratio: f64,
     },
+    SharedMuffler {
+        volume: f64,
+        length: f64,
+        outlets: usize,
+        inlet: MufflerTubeConfig,
+        outlet: MufflerTubeConfig,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MufflerTubeConfig {
+    pub length: f64,
+    pub diameter: f64,
+    #[serde(default)]
+    pub packing_thickness: f64,
+}
+
+impl MufflerTubeConfig {
+    fn from_tube(tube: &MufflerTube) -> Self {
+        Self {
+            length: tube.length,
+            diameter: tube.diameter,
+            packing_thickness: tube.packing_thickness,
+        }
+    }
+
+    fn to_tube(&self) -> MufflerTube {
+        MufflerTube {
+            length: self.length,
+            diameter: self.diameter,
+            packing_thickness: self.packing_thickness,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -891,6 +924,13 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 Silencer::Straight => SilencerConfig::Straight,
+                Silencer::SharedMuffler(muffler) => SilencerConfig::SharedMuffler {
+                    volume: muffler.volume,
+                    length: muffler.length,
+                    outlets: muffler.outlets,
+                    inlet: MufflerTubeConfig::from_tube(&muffler.inlet),
+                    outlet: MufflerTubeConfig::from_tube(&muffler.outlet),
+                },
                 Silencer::Catalyst {
                     length,
                     area,
@@ -1296,6 +1336,19 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 SilencerConfig::Straight => Silencer::Straight,
+                SilencerConfig::SharedMuffler {
+                    volume,
+                    length,
+                    outlets,
+                    inlet,
+                    outlet,
+                } => Silencer::SharedMuffler(Muffler {
+                    volume: *volume,
+                    length: *length,
+                    outlets: *outlets,
+                    inlet: inlet.to_tube(),
+                    outlet: outlet.to_tube(),
+                }),
                 SilencerConfig::Catalyst {
                     length,
                     diameter,

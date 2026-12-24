@@ -365,3 +365,51 @@ mod jets {
         assert!((2.0..8.0).contains(&square), "{square} against about 4");
     }
 }
+
+fn shared_muffler() -> Silencer {
+    let tube = MufflerTube {
+        length: 0.25,
+        diameter: 0.05,
+        packing_thickness: 0.03,
+    };
+    Silencer::SharedMuffler(Muffler {
+        volume: 0.035,
+        length: 0.5,
+        inlet: tube,
+        outlets: 4,
+        outlet: tube,
+    })
+}
+
+/// Two banks end in one muffler with four ways out, and what one bank blows
+/// leaves by all four alike, the gas accounted for throughout.
+#[test]
+fn a_shared_muffler_joins_the_banks_and_conserves() {
+    let mut exhaust = twin_bank();
+    exhaust.silencers = vec![shared_muffler()];
+    check_balance(&exhaust, &BANKS, false);
+    let mut ducts = build(&exhaust, &BANKS, GAS, AMBIENT, COARSE, false);
+    assert_eq!(ducts.tailpipes.len(), 4);
+    blow(&mut ducts, &[0, 1]);
+    ducts.network.step(0.02).unwrap();
+    let out: Vec<f64> = ducts
+        .tailpipes
+        .iter()
+        .map(|&t| ducts.network.end_flux((t, End::Right)).mass)
+        .collect();
+    assert!(out[0].abs() > 0.0);
+    for flow in &out[1..] {
+        assert!((flow - out[0]).abs() < 1e-9 * out[0].abs(), "{out:?}");
+    }
+}
+
+/// The chamber is what the tubes and their packing leave of the shell.
+#[test]
+fn a_muffler_chamber_is_what_its_tubes_leave() {
+    let Silencer::SharedMuffler(muffler) = shared_muffler() else {
+        unreachable!()
+    };
+    let tube = std::f64::consts::FRAC_PI_4 * 0.11 * 0.11 * 0.25;
+    let left = 0.035 - 6.0 * tube;
+    assert!((chamber_volume(&muffler, 2) - left.max(0.007)).abs() < 1e-12);
+}

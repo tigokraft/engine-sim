@@ -134,7 +134,9 @@ impl GasPath {
         self.failure
     }
 
-    /// One sample: each mouth's pressure at one metre, in mix units.
+    /// One sample: the mouths' pressures at one metre, in mix units. Where a
+    /// shared muffler has more mouths than `out` has places, neighbours are
+    /// summed: the first of the mouths into the first place.
     pub fn step(&mut self, cycle_hz: f32, out: &mut [f32]) {
         out.fill(0.0);
         if self.failure.is_some() {
@@ -145,7 +147,8 @@ impl GasPath {
             self.failure = Some(error);
             return;
         }
-        for (bank, out) in out.iter_mut().enumerate().take(self.mouths.len()) {
+        let (mouths, places) = (self.mouths.len(), out.len());
+        for bank in 0..mouths {
             let gas = self.exhaust.mouth_gas(bank);
             let area = self.exhaust.mouth_area(bank) as f32;
             let (density, c) = (gas.density as f32, gas.sound_speed as f32);
@@ -162,7 +165,7 @@ impl GasPath {
             let sphere = 4.0 * std::f64::consts::PI * f64::from(REFERENCE_DISTANCE).powi(2);
             let mean_square = jet.power * self.ambient.1 / sphere;
             let noise = self.jets[bank].next(mean_square, jet.peak_hz) as f32;
-            *out = (pulse + noise) / PASCALS_PER_UNIT;
+            out[bank * places / mouths] += (pulse + noise) / PASCALS_PER_UNIT;
         }
     }
 }

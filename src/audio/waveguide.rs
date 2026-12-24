@@ -2089,6 +2089,19 @@ impl SilencerElement {
         match silencer {
             // The linear path has no narrow channels; a monolith is open pipe.
             Silencer::Straight | Silencer::Catalyst { .. } => {}
+            // The linear path gives each bank its own half of the shell, as a
+            // chamber; it has no way to join the banks there.
+            Silencer::SharedMuffler(muffler) => {
+                chain.push(Self::Chamber(ExpansionChamber::new(
+                    pipe_area,
+                    0.5 * muffler.volume / (muffler.length * pipe_area),
+                    muffler.length,
+                    sample_rate,
+                    gamma,
+                    gas_constant,
+                    temperature,
+                )));
+            }
             Silencer::ExpansionChamber {
                 length,
                 area_ratio,

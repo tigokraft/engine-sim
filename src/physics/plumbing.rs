@@ -204,6 +204,9 @@ pub enum Silencer {
         /// Share of the face that is open channel [-].
         open_area_ratio: f64,
     },
+    /// One rear muffler every bank ends in, with tailpipes of its own. What
+    /// follows it in the list is fitted to each way out.
+    SharedMuffler(Muffler),
     /// Side-branch quarter-wave destructive interference stub (drone killer).
     QuarterWaveStub {
         /// Length of the closed stub [m].
@@ -211,6 +214,33 @@ pub enum Silencer {
         /// Cross-sectional area of the stub pipe [m^2].
         area: f64,
     },
+}
+
+/// A tube through a muffler's shell: perforated, with packing round it unless
+/// its depth is zero [SI].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MufflerTube {
+    /// [m].
+    pub length: f64,
+    /// Bore of the perforated core [m].
+    pub diameter: f64,
+    /// Radial depth of the packing round it [m].
+    pub packing_thickness: f64,
+}
+
+/// A chamber muffler shared by the banks [SI].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Muffler {
+    /// Volume of the shell [m^3].
+    pub volume: f64,
+    /// Length of the chamber along the box [m].
+    pub length: f64,
+    /// The tube each bank's pipe enters through.
+    pub inlet: MufflerTube,
+    /// Number of ways out, each to a tailpipe of its own.
+    pub outlets: usize,
+    /// The tube each way out leaves through.
+    pub outlet: MufflerTube,
 }
 
 /// Geometric description of an exhaust turbine housing [SI].
@@ -537,6 +567,16 @@ impl ExhaustSystem {
                         resonant_mix: 0.35,
                     };
                 }
+                Silencer::SharedMuffler(muffler) => {
+                    let a_pipe = self.primary_area().max(1e-4);
+                    return MufflerGeometry {
+                        neck_area: a_pipe,
+                        chamber_volume: 0.5 * muffler.volume,
+                        neck_length: muffler.inlet.length.max(0.04),
+                        q: 1.2,
+                        resonant_mix: 0.45,
+                    };
+                }
                 Silencer::Catalyst { .. } | Silencer::Straight => continue,
             }
         }
@@ -625,6 +665,9 @@ impl ExhaustSystem {
                             crate::physics::gas_elements::monolith_resistivity(d) * length;
                         let open = (area * open_area_ratio).max(1e-6);
                         k_total += 2.0 * resistance / (mass_flow * open);
+                    }
+                    Silencer::SharedMuffler(_) => {
+                        k_total += 1.5 / (a_coll * a_coll);
                     }
                     Silencer::Straight => {}
                 }
