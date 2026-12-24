@@ -13,8 +13,14 @@
 //!     -> airbox -> snorkel -> mouth radiation -> listener
 //! ```
 //!
-//! For engines fitted with individual throttle bodies (ITBs), the runners vent
-//! directly to atmosphere through velocity stack mouths with no shared plenum.
+//! For engines fitted with individual throttle bodies (ITBs) and no airbox, the
+//! runners vent directly to atmosphere through velocity stack mouths. With an
+//! airbox, every runner draws from it through its own throttle instead, and
+//! only the far end of the box's inlet duct is open to the world:
+//! ```text
+//! intake valve -> port -> runner -> throttle -> airbox junction (N runners)
+//!     -> filter -> airbox -> snorkel -> mouth radiation -> listener
+//! ```
 //!
 //! Processing runs in `f32` at the audio sample rate with zero allocation
 //! in the audio callback.
@@ -245,6 +251,51 @@ pub fn scatter_throttle_restriction(
     (p1_minus, p2_minus)
 }
 
+/// Scatters the waves meeting in an air collector: every runner through its own
+/// throttle plate, and the box itself.
+///
+/// The collector is one pressure $P$ with no volume velocity lost in it. A
+/// branch of area $A_k$ behind a series resistance $R_k$ (in units of
+/// $\rho c$, the same resistance [`scatter_throttle_restriction`] uses) carries
+///
+/// $$U_k = \frac{2 p_k^+ - P}{1/A_k + R_k}, \qquad \sum_k U_k = 0$$
+///
+/// and returns $p_k^- = p_k^+ - U_k / A_k$. Solving the plates and the junction
+/// together leaves no sample of delay between them.
+///
+/// `runner_in` and `runner_out` are the waves arriving from and returning into
+/// each runner, `box_in` the wave arriving from the box. Returns the wave sent
+/// into the box.
+#[inline]
+pub fn scatter_collector(
+    runner_in: &[f32],
+    runners: &[WaveguidePipe],
+    throttle_area: f32,
+    box_in: f32,
+    box_area: f32,
+    runner_out: &mut [f32],
+) -> f32 {
+    let a_th = throttle_area.max(1e-9);
+    let a_box = box_area.max(1e-7);
+    let admittance = |area: f32| {
+        let area = area.max(1e-7);
+        1.0 / (1.0 / area + 2.0 * (1.0 / a_th - 1.0 / area).max(0.0))
+    };
+    let mut flux = a_box * box_in;
+    let mut total = a_box;
+    for (pipe, &p) in runners.iter().zip(runner_in) {
+        let g = admittance(pipe.area());
+        flux += g * p;
+        total += g;
+    }
+    let pressure = 2.0 * flux / total;
+    for ((pipe, &p), out) in runners.iter().zip(runner_in).zip(runner_out) {
+        let area = pipe.area().max(1e-7);
+        *out = p - admittance(area) * (2.0 * p - pressure) / area;
+    }
+    pressure - box_in
+}
+
 /// 1D digital waveguide network representing the complete intake system.
 #[derive(Debug, Clone)]
 pub struct IntakeNetwork {
@@ -271,6 +322,8 @@ pub struct IntakeNetwork {
     single_mouth: Option<Mouth>,
     /// Mouth radiation terminations for ITB systems (one per runner).
     itb_mouths: Vec<Mouth>,
+    /// Whether individual throttle bodies draw from a shared airbox.
+    collector: bool,
 
     // Preallocated buffers for real-time processing
     runner_in_0: Vec<f32>,
@@ -308,10 +361,13 @@ impl IntakeNetwork {
 
         let is_itb = matches!(intake.throttle, ThrottleLayout::IndividualBodies { .. });
 
+        // Individual bodies breathe the open air only if no box is fitted.
+        let open_trumpets = is_itb && intake.airbox.is_none();
+
         // 1. Runners and valve terminations
         let mut runners = Vec::with_capacity(n_cyl);
         let mut valves = Vec::with_capacity(n_cyl);
-        let mut itb_mouths = Vec::with_capacity(if is_itb { n_cyl } else { 0 });
+        let mut itb_mouths = Vec::with_capacity(if open_trumpets { n_cyl } else { 0 });
 
         for i in 0..n_cyl {
             let spec = if !intake.runners.is_empty() {
@@ -328,9 +384,13 @@ impl IntakeNetwork {
                 // Cast, cold, and drawing a column rather than venting a jet:
                 // the textbook boundary layer, not the exhaust's rough one.
                 pipe.set_wall_enhancement(SMOOTH_WALL);
-                pipe.set_boundary_phase_delay(mouth.phase_delay_samples());
+                // A stack opening into a box drags the same air along as one
+                // opening outdoors, but has no radiating filter at its end.
+                if open_trumpets {
+                    pipe.set_boundary_phase_delay(mouth.phase_delay_samples());
+                    itb_mouths.push(mouth);
+                }
                 runners.push(pipe);
-                itb_mouths.push(mouth);
             } else {
                 let mut pipe =
                     WaveguidePipe::new(spec.length, spec.area, sample_rate, gamma, r, temp);
@@ -344,7 +404,7 @@ impl IntakeNetwork {
 
         // 2. Single throttle path (plenum, airbox, snorkel, mouth)
         let (plenum_junction, plenum_pipe, airbox_pipe, filter, snorkel_pipe, single_mouth) =
-            if is_itb {
+            if open_trumpets {
                 (None, None, None, None, None, None)
             } else {
                 // Plenum cavity: length 0.20 m, area = volume / length
@@ -401,8 +461,8 @@ impl IntakeNetwork {
                 let mouth = Mouth::new(sample_rate, mouth_radius, intake.trumpet_flanged, c);
 
                 (
-                    Some(plenum_junction),
-                    Some(plenum_pipe),
+                    (!is_itb).then_some(plenum_junction),
+                    (!is_itb).then_some(plenum_pipe),
                     airbox_pipe,
                     filter,
                     snorkel_pipe,
@@ -414,7 +474,7 @@ impl IntakeNetwork {
         let runner_to_plenum = vec![0.0; n_cyl];
         let plenum_scatter_in = vec![0.0; n_cyl + 1];
         let plenum_scatter_out = vec![0.0; n_cyl + 1];
-        let itb_mouth_refl = vec![0.0; if is_itb { n_cyl } else { 0 }];
+        let itb_mouth_refl = vec![0.0; if open_trumpets { n_cyl } else { 0 }];
 
         let throttle_bore = match intake.throttle {
             ThrottleLayout::Single { bore } => bore,
@@ -426,7 +486,7 @@ impl IntakeNetwork {
         } else {
             (intake.plenum_volume / plenum_len).max(1e-5) as f32
         };
-        let downstream_area = if is_itb {
+        let downstream_area = if open_trumpets {
             0.0
         } else {
             intake
@@ -446,6 +506,7 @@ impl IntakeNetwork {
             snorkel_pipe,
             single_mouth,
             itb_mouths,
+            collector: is_itb && !open_trumpets,
             runner_in_0,
             runner_to_plenum,
             plenum_scatter_in,
@@ -585,8 +646,9 @@ impl IntakeNetwork {
             }
             total_rad / (n_cyl as f32).sqrt().max(1.0)
         } else {
-            // Single throttle with plenum
-            // 1. Read runner outputs at valve and plenum boundaries
+            // One inlet: a plenum behind one throttle, or a collector ahead
+            // of one throttle per runner.
+            // 1. Read runner outputs at valve and far boundaries
             for i in 0..n_cyl {
                 let (p_at_valve, p_at_plenum) = self.runners[i].read_outputs();
                 let excit = if i < excitations.len() {
@@ -598,37 +660,24 @@ impl IntakeNetwork {
                 self.runner_to_plenum[i] = p_at_plenum;
             }
 
-            // 2. Read plenum cavity outputs
-            let (p_plenum_at_runners, p_plenum_at_exit) = match &mut self.plenum_pipe {
-                Some(p) => p.read_outputs(),
-                None => (0.0, 0.0),
+            // 2-4. Everything between the runners and the downstream ducts,
+            // which leaves the wave heading out into them.
+            let p_to_downstream = if self.collector {
+                let back = scatter_collector(
+                    &self.runner_to_plenum,
+                    &self.runners,
+                    throttle_area(self.throttle_bore, self.throttle),
+                    self.downstream_to_plenum,
+                    self.downstream_area,
+                    &mut self.plenum_scatter_out[..n_cyl],
+                );
+                for i in 0..n_cyl {
+                    self.runners[i].push_inputs(self.runner_in_0[i], self.plenum_scatter_out[i]);
+                }
+                back
+            } else {
+                self.step_plenum()
             };
-
-            // 3. Scatter at plenum junction: N runners + plenum cavity
-            if let Some(junc) = &self.plenum_junction {
-                for i in 0..n_cyl {
-                    self.plenum_scatter_in[i] = self.runner_to_plenum[i];
-                }
-                self.plenum_scatter_in[n_cyl] = p_plenum_at_runners;
-
-                junc.scatter(&self.plenum_scatter_in, &mut self.plenum_scatter_out);
-
-                for i in 0..n_cyl {
-                    let p_back_to_runner = self.plenum_scatter_out[i];
-                    self.runners[i].push_inputs(self.runner_in_0[i], p_back_to_runner);
-                }
-            }
-
-            // 4. Scatter through throttle restriction between plenum exit and downstream duct
-            let a_th = throttle_area(self.throttle_bore, self.throttle);
-            let (p_back_to_plenum, p_to_downstream) = scatter_throttle_restriction(
-                p_plenum_at_exit,
-                self.downstream_to_plenum,
-                self.plenum_area,
-                self.downstream_area,
-                a_th,
-            );
-            self.plenum_to_downstream = p_to_downstream;
 
             // 5. Downstream chain: filter -> airbox -> snorkel -> mouth.
             //
@@ -696,13 +745,51 @@ impl IntakeNetwork {
                 snorkel.push_inputs(into_snorkel, mouth_reflection);
             }
 
-            let p_into_plenum_0 = self.plenum_scatter_out[n_cyl];
-            if let Some(plenum) = &mut self.plenum_pipe {
-                plenum.push_inputs(p_into_plenum_0, p_back_to_plenum);
-            }
-
             radiated
         }
+    }
+
+    /// Steps the plenum and the one throttle behind it, pushing the runners,
+    /// and returns the wave leaving the throttle for the downstream ducts.
+    #[inline(always)]
+    fn step_plenum(&mut self) -> f32 {
+        let n_cyl = self.runners.len();
+        let (p_plenum_at_runners, p_plenum_at_exit) = match &mut self.plenum_pipe {
+            Some(p) => p.read_outputs(),
+            None => (0.0, 0.0),
+        };
+
+        // Scatter at plenum junction: N runners + plenum cavity
+        if let Some(junc) = &self.plenum_junction {
+            for i in 0..n_cyl {
+                self.plenum_scatter_in[i] = self.runner_to_plenum[i];
+            }
+            self.plenum_scatter_in[n_cyl] = p_plenum_at_runners;
+
+            junc.scatter(&self.plenum_scatter_in, &mut self.plenum_scatter_out);
+
+            for i in 0..n_cyl {
+                let p_back_to_runner = self.plenum_scatter_out[i];
+                self.runners[i].push_inputs(self.runner_in_0[i], p_back_to_runner);
+            }
+        }
+
+        // Scatter through throttle restriction between plenum exit and downstream duct
+        let a_th = throttle_area(self.throttle_bore, self.throttle);
+        let (p_back_to_plenum, p_to_downstream) = scatter_throttle_restriction(
+            p_plenum_at_exit,
+            self.downstream_to_plenum,
+            self.plenum_area,
+            self.downstream_area,
+            a_th,
+        );
+        self.plenum_to_downstream = p_to_downstream;
+
+        let p_into_plenum_0 = self.plenum_scatter_out[n_cyl];
+        if let Some(plenum) = &mut self.plenum_pipe {
+            plenum.push_inputs(p_into_plenum_0, p_back_to_plenum);
+        }
+        p_to_downstream
     }
 
     /// Whether an air filter element is fitted.
@@ -1212,12 +1299,100 @@ mod tests {
         );
     }
 
+    /// Eight stacks of the S65's size, in the open or in a box.
+    fn eight_bodies(boxed: bool) -> IntakeSystem {
+        use crate::physics::PipeSection;
+        IntakeSystem {
+            runners: vec![PipeSection::from_diameter(0.25, 0.048, 310.0); 8],
+            plenum_volume: 0.0,
+            throttle: ThrottleLayout::IndividualBodies { bore: 0.047 },
+            airbox: boxed.then(|| PipeSection::from_diameter(0.50, 0.143, 300.0)),
+            snorkel: boxed.then(|| PipeSection::from_diameter(0.40, 0.11, 300.0)),
+            trumpet_flanged: false,
+        }
+    }
+
+    /// Pascals at one metre with every runner driven alike at `hz`, which is
+    /// what a firing order does to an evenly firing V8.
+    fn radiated_at(system: &IntakeSystem, hz: f32) -> f32 {
+        let fs = 48_000.0;
+        let mut network = IntakeNetwork::new(system, 8, fs);
+        network.set_throttle(1.0);
+        let pascals = network.pascals(fs);
+        let out: Vec<f32> = (0..48_000)
+            .map(|n| {
+                let drive = (std::f32::consts::TAU * hz * n as f32 / fs).sin();
+                network.step(&[drive; 8]) * pascals
+            })
+            .collect();
+        magnitude_at(&out[24_000..], hz, fs)
+    }
+
+    /// A 0.25 m stack is three quarter waves long near 1 kHz. In the open its
+    /// mouth radiates that resonance; in a box the sound has to leave through
+    /// the box and its inlet duct, which pass far less of it.
+    #[test]
+    fn a_collector_lowers_what_leaves_at_the_runner_resonance() {
+        let (open, boxed) = (eight_bodies(false), eight_bodies(true));
+        let c = speed_of_sound(INTAKE_AIR_GAMMA, INTAKE_GAS_CONSTANT, 300.0);
+        let third = 3.0 * c / (4.0 * (0.25 + 0.61 * 0.024));
+        let band = |system: &IntakeSystem| {
+            (-10..=10)
+                .map(|k| radiated_at(system, third + 10.0 * k as f32).powi(2))
+                .sum::<f32>()
+                .sqrt()
+        };
+        let (o, b) = (band(&open), band(&boxed));
+        assert!(b < 0.5 * o, "at {third:.0} Hz: boxed {b}, open {o}");
+    }
+
+    #[test]
+    fn a_box_leaves_individual_bodies_one_inlet() {
+        let network = IntakeNetwork::new(&eight_bodies(true), 8, 48_000.0);
+        assert!(network.itb_mouths.is_empty());
+        assert!(network.single_mouth.is_some());
+        assert!(network.has_filter());
+    }
+
+    /// The collector stores no air and makes no sound: what the branches bring
+    /// in leaves again, and with the plates wide the pressure is common to all.
+    #[test]
+    fn a_collector_junction_conserves_flow_and_energy() {
+        let system = eight_bodies(true);
+        let network = IntakeNetwork::new(&system, 8, 48_000.0);
+        let box_area = system.airbox.expect("a box").area as f32;
+        let incoming = [1.0, -0.5, 0.25, 2.0, 0.0, -1.5, 0.75, 0.5];
+        for throttle in [1.0, 0.3, 0.0] {
+            let mut out = [0.0; 8];
+            let plate = throttle_area(0.047, throttle);
+            let back =
+                scatter_collector(&incoming, &network.runners, plate, 0.3, box_area, &mut out);
+            let area = network.runners[0].area();
+            let mut flow = box_area * (0.3 - back);
+            let mut energy_in = box_area * 0.3 * 0.3;
+            let mut energy_out = box_area * back * back;
+            for (i, o) in incoming.iter().zip(&out) {
+                flow += area * (i - o);
+                energy_in += area * i * i;
+                energy_out += area * o * o;
+            }
+            assert!(flow.abs() < 1e-6, "flow {flow} at {throttle}");
+            // A plate that is not wide open turns some of it to heat.
+            assert!(energy_out <= energy_in * (1.0 + 1e-5));
+            if throttle == 1.0 && plate >= area {
+                assert!((energy_out / energy_in - 1.0).abs() < 1e-5);
+            }
+        }
+    }
+
     /// Individual mouths add in pressure; one mouth is one monopole.
     #[test]
     fn individual_mouths_are_that_many_monopoles() {
         let fs = 48_000.0;
         let mut system = IntakeSystem::default_for_cylinders(4);
         system.throttle = ThrottleLayout::IndividualBodies { bore: 0.045 };
+        system.airbox = None;
+        system.snorkel = None;
         let network = IntakeNetwork::new(&system, 4, fs);
         let one = crate::audio::gas_path::mouth_pascals(network.itb_mouths[0].corner_hz(), fs);
         // Undone: the square root of the count that the output was divided by.
