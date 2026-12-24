@@ -15,7 +15,7 @@ use rust_engine_sim::session::Session;
 use rust_engine_sim::ui::spectrum::SpectrumAnalyzer;
 use rust_engine_sim::ui::telemetry::{AudioHealth, Command, SimEvent, Telemetry};
 
-use crate::{graphs, tach, throttle, Options};
+use crate::{controls, graphs, tach, throttle, Options};
 
 /// Redraw interval, so the engine is read about 30 times a second.
 const FRAME: Duration = Duration::from_millis(33);
@@ -230,7 +230,7 @@ impl eframe::App for Bench {
             });
         egui::Panel::right("readouts")
             .exact_size(280.0)
-            .show(ui, |ui| readouts(ui, telemetry));
+            .show(ui, |ui| readouts(ui, telemetry, &mut commands));
         let analyzer = &self.analyzer;
         egui::CentralPanel::default().show(ui, |ui| centre(ui, telemetry, analyzer));
 
@@ -288,7 +288,7 @@ fn centre(ui: &mut egui::Ui, telemetry: &Telemetry, analyzer: &SpectrumAnalyzer)
 }
 
 /// The column of numbers on the right, label left and value with unit right.
-fn readouts(ui: &mut egui::Ui, telemetry: &Telemetry) {
+fn readouts(ui: &mut egui::Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
     row(ui, "torque", format!("{:.1}", telemetry.torque), "N m");
     row(ui, "power", format!("{:.1}", telemetry.power_kw), "kW");
     row(
@@ -339,9 +339,15 @@ fn readouts(ui: &mut egui::Ui, telemetry: &Telemetry) {
         let boost_bar = telemetry.manifold_gauge_pa() / 100_000.0;
         row(ui, "boost", format!("{boost_bar:.2}"), "bar");
     }
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            controls::dyno(ui, telemetry, commands);
+        });
 }
 
-fn row(ui: &mut egui::Ui, label: &str, value: String, unit: &str) {
+pub(crate) fn row(ui: &mut egui::Ui, label: &str, value: String, unit: &str) {
     ui.horizontal(|ui| {
         ui.label(label);
         // Right to left: the unit goes in first so it sits at the far edge.
