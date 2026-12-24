@@ -27,6 +27,7 @@
 
 use std::f32::consts::PI;
 
+use crate::audio::car_body::CarBody;
 use crate::audio::filters::{DelayLine, OnePole};
 use crate::audio::ground::{SoftGround, GRASS_FLOW_RESISTIVITY};
 use crate::audio::listening::AcousticEnvironment;
@@ -618,15 +619,26 @@ pub struct AperturePositions {
     pub intake: [f64; 3],
     /// 3D position of engine block center of mass [m].
     pub block: [f64; 3],
+    /// The car's outline, where the engine file states one.
+    pub body: Option<CarBody>,
 }
 
 impl AperturePositions {
+    /// The body around these apertures: the stated one, else a typical car's
+    /// for where the engine sits. Open headers on a bench have none.
+    pub fn car_body(&self) -> Option<CarBody> {
+        self.body.or_else(|| {
+            (*self != Self::dyno_headers()).then(|| CarBody::for_engine_at(self.block))
+        })
+    }
+
     /// Standard front-engine single-exhaust layout (e.g. inline-4, inline-6).
     pub fn front_engine_single() -> Self {
         Self {
             tailpipes: vec![[0.35, -2.2, 0.35]],
             intake: [0.2, 1.3, 0.65],
             block: [0.0, 0.8, 0.5],
+            body: None,
         }
     }
 
@@ -636,6 +648,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.45, -2.4, 0.35], [0.45, -2.4, 0.35]],
             intake: [0.0, 1.4, 0.65],
             block: [0.0, 0.8, 0.5],
+            body: None,
         }
     }
 
@@ -645,6 +658,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.35, -2.1, 0.45], [0.35, -2.1, 0.45]],
             intake: [0.0, 0.25, 0.75],
             block: [0.0, -0.4, 0.45],
+            body: None,
         }
     }
 
@@ -654,6 +668,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.10, -2.10, 0.35], [0.10, -2.10, 0.35]],
             intake: [0.0, -1.20, 0.85],
             block: [0.0, -1.45, 0.45],
+            body: None,
         }
     }
 
@@ -663,6 +678,7 @@ impl AperturePositions {
             tailpipes: vec![[0.40, -2.0, 0.32]],
             intake: [-0.2, 1.1, 0.60],
             block: [0.0, 0.5, 0.40],
+            body: None,
         }
     }
 
@@ -672,6 +688,7 @@ impl AperturePositions {
             tailpipes: vec![[-0.50, 0.0, 0.40], [0.50, 0.0, 0.40]],
             intake: [0.0, 0.5, 0.60],
             block: [0.0, 0.0, 0.40],
+            body: None,
         }
     }
 }
