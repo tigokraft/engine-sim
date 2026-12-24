@@ -39,15 +39,17 @@ use crate::physics::gas_intake::GasIntake;
 /// nothing has measured that balance.
 pub const PASCALS_PER_UNIT: f32 = 20.0;
 
-/// Pascals at one metre per unit of the block's structural path.
+/// Pascals at one metre per unit of the block's structural path, which carries
+/// the shaking force, the mechanical rig and the starter.
 ///
 /// Set by one published level. Anderton, "I.C. engine combustion noise and
 /// methods for its reduction" (Proceedings of the Institute of Acoustics), has
 /// direct injection diesels averaging 100 dBA at 1 m at 2000 rev/min and full
 /// load, and petrol engines about 15 dBA below them, with 75 dBA the quietest
 /// measured. The catalogue's Inline-4 there gave 71.3 dBA at 1 Pa a unit, so
-/// this brings it to 85. One constant for every engine; the model's block
-/// still rises far less with speed than the paper's engines do.
+/// this brings it to 85. Combustion has since left this path for pressures in
+/// pascals (see [`crate::audio::gas_force`]), so what is left on it is no
+/// longer what was anchored.
 pub const BLOCK_PASCALS: f32 = 4.84;
 
 /// Pascals at [`REFERENCE_DISTANCE`] per unit of what a [`Mouth`] with its

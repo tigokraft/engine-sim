@@ -225,6 +225,16 @@ impl EnginePreset {
         if mechanical.float_rpm.is_none() {
             mechanical.float_rpm = Some(self.float_rpm as f32);
         }
+        // A steeper closing ramp lands its valve faster.
+        let valves = self.model.valves;
+        for (voice, event) in [
+            (&mut mechanical.intake_valve, valves.intake),
+            (&mut mechanical.exhaust_valve, valves.exhaust),
+        ] {
+            if let Some(voice) = voice {
+                voice.level *= event.ramp_rate() as f32;
+            }
+        }
         let mut config = SynthConfig::from_block(block, sample_rate)
             .with_induction(self.induction)
             .with_mechanical(mechanical);
@@ -495,8 +505,8 @@ impl EnginePreset {
             induction: Induction::NaturallyAspirated,
             forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
-                intake_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
-                exhaust_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
+                intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
+                exhaust_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
                 piston_slap: Some(ImpulsiveSpec::per_cylinder(0.40)),
                 timing_chain: Some(ImpulsiveSpec::order(19.0, 0.22)),
                 ..MechanicalSpec::default()
@@ -1534,8 +1544,8 @@ impl EnginePreset {
             forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(34.0, 0.32)),
-                intake_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
-                exhaust_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
+                intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
+                exhaust_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.20)),
                 ..MechanicalSpec::default()
             },
@@ -1607,8 +1617,8 @@ impl EnginePreset {
             forced_induction: Vec::new(),
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(32.0, 0.30)),
-                intake_valve: Some(ImpulsiveSpec::per_cylinder(0.60)),
-                exhaust_valve: Some(ImpulsiveSpec::per_cylinder(0.60)),
+                intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
+                exhaust_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.25)),
                 ..MechanicalSpec::default()
             },
@@ -1757,7 +1767,7 @@ impl EnginePreset {
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(38.0, 0.28)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.22)),
-                intake_valve: Some(ImpulsiveSpec::per_cylinder(0.55)),
+                intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
@@ -1833,7 +1843,7 @@ impl EnginePreset {
             mechanical: MechanicalSpec {
                 gear_whine: Some(ImpulsiveSpec::order(36.0, 0.30)),
                 timing_chain: Some(ImpulsiveSpec::order(24.0, 0.20)),
-                intake_valve: Some(ImpulsiveSpec::per_cylinder(0.50)),
+                intake_valve: Some(ImpulsiveSpec::per_cylinder(1.0)),
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {

@@ -763,9 +763,9 @@ pub struct MechanicalConfig {
     #[serde(default)]
     pub float_rpm: Option<f64>,
     #[serde(default)]
-    pub intake_valve: Option<ImpulsiveConfig>,
+    pub intake_valve: Option<ValveVoiceConfig>,
     #[serde(default)]
-    pub exhaust_valve: Option<ImpulsiveConfig>,
+    pub exhaust_valve: Option<ValveVoiceConfig>,
     #[serde(default)]
     pub piston_slap: Option<ImpulsiveConfig>,
     #[serde(default)]
@@ -807,6 +807,30 @@ impl ImpulsiveConfig {
             rate,
             level: self.level,
         }
+    }
+}
+
+/// A side's valves. How hard they seat comes from the cam, so there is no
+/// level to write.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ValveVoiceConfig {
+    pub timing: String, // "per_cylinder" or "crank_order"
+    pub order: f32,
+}
+
+impl ValveVoiceConfig {
+    pub fn from_spec(spec: &ImpulsiveSpec) -> Self {
+        let ImpulsiveConfig { timing, order, .. } = ImpulsiveConfig::from_spec(spec);
+        Self { timing, order }
+    }
+
+    pub fn to_spec(&self) -> ImpulsiveSpec {
+        ImpulsiveConfig {
+            timing: self.timing.clone(),
+            order: self.order,
+            level: 1.0,
+        }
+        .to_spec()
     }
 }
 
@@ -1146,12 +1170,12 @@ impl EngineConfig {
                 .mechanical
                 .intake_valve
                 .as_ref()
-                .map(ImpulsiveConfig::from_spec),
+                .map(ValveVoiceConfig::from_spec),
             exhaust_valve: preset
                 .mechanical
                 .exhaust_valve
                 .as_ref()
-                .map(ImpulsiveConfig::from_spec),
+                .map(ValveVoiceConfig::from_spec),
             piston_slap: preset
                 .mechanical
                 .piston_slap
@@ -1607,12 +1631,12 @@ impl EngineConfig {
                 .mechanical
                 .intake_valve
                 .as_ref()
-                .map(ImpulsiveConfig::to_spec),
+                .map(ValveVoiceConfig::to_spec),
             exhaust_valve: self
                 .mechanical
                 .exhaust_valve
                 .as_ref()
-                .map(ImpulsiveConfig::to_spec),
+                .map(ValveVoiceConfig::to_spec),
             piston_slap: self
                 .mechanical
                 .piston_slap

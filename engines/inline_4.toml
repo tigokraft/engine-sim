@@ -151,12 +151,10 @@ type = "NaturallyAspirated"
 [mechanical.intake_valve]
 timing = "per_cylinder"
 order = 0.0
-level = 0.5
 
 [mechanical.exhaust_valve]
 timing = "per_cylinder"
 order = 0.0
-level = 0.5
 
 [mechanical.piston_slap]
 timing = "per_cylinder"

@@ -18,6 +18,11 @@
 //!
 //! # What is modelled here
 //!
+//! Combustion, knock and valve seatings no longer pass through this bank: they
+//! are pressures and forces in SI units, radiated by
+//! [`crate::audio::gas_force`] and [`crate::audio::impacts`]. The bank carries
+//! what is still a normalised drive.
+//!
 //! A filterbank of six resonances standing for three physical members, driven
 //! in parallel and summed:
 //!
@@ -49,8 +54,7 @@
 //! structure is a mass. A constant-peak-gain bandpass is `omega` below its
 //! centre and `1/omega` above it, so a bandpass fed the *rate* of a force
 //! delivers exactly that shape: `omega * omega` on the way up and `omega / omega`
-//! on the way down. That is why combustion enters as `dP/dtheta` and not as `P`,
-//! and it is the same reason a block does not radiate the mean cylinder
+//! on the way down. It is also why a block does not radiate the mean cylinder
 //! pressure it spends its whole life holding.
 //!
 //! The other two sources arrive as forces rather than as rates — a lifter
@@ -409,39 +413,6 @@ impl StructuralSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Combustion drive
-// ---------------------------------------------------------------------------
-
-/// Cylinder pressure rise rate that maps to unit structural drive [Pa/s].
-///
-/// A petrol engine at normal load runs 2 to 4 bar per crank degree through the
-/// pressure rise, which at 3000 rpm is 4 to 8 GPa/s; a direct-injection diesel
-/// reaches several times that, and *that* is what its extra clatter is. 5 GPa/s
-/// therefore sits inside the petrol range with the steeper cases left free to
-/// run above unity, which is the right way round for a reference.
-pub const REFERENCE_PRESSURE_RATE: f32 = 5.0e9;
-
-/// Bore whose piston area normalises the combustion force rate [m].
-///
-/// What the block feels is `A dP/dt`, not `dP/dt`, so a big engine radiates more
-/// structure-borne noise from the same rise rate. Normalised on the bore of the
-/// block [`crate::audio::filters::BLOCK_REFERENCE_MASS`] describes, so the
-/// shipped V8 sits at unity.
-pub const REFERENCE_STRUCTURAL_BORE: f32 = 0.094;
-
-/// Structural drive from a cylinder pressure rise rate [-].
-///
-/// `pressure_rate` in Pascals per second and `bore` in metres, against the two
-/// references above. Linear in both, which is the claim the whole path rests on:
-/// at the same peak pressure, the steeper rise drives the structure harder,
-/// because what reaches the block is the rate and not the height.
-#[inline]
-pub fn combustion_drive(pressure_rate: f32, bore: f32) -> f32 {
-    let area_ratio = (bore / REFERENCE_STRUCTURAL_BORE).powi(2);
-    pressure_rate / REFERENCE_PRESSURE_RATE * area_ratio
-}
-
-// ---------------------------------------------------------------------------
 // Reciprocating shaking-force drive
 // ---------------------------------------------------------------------------
 
@@ -453,8 +424,8 @@ pub fn combustion_drive(pressure_rate: f32, bore: f32) -> f32 {
 /// cancellation is accounted for, and a few newtons at idle: this reference
 /// sits just above the redline figure, so that engine's own shake stays
 /// clearly under unity even at the top of its rev range, in the same spirit
-/// as [`REFERENCE_PRESSURE_RATE`] leaving the steeper cases free to run above
-/// it. Unlike that reference this one needs no separate bore-area term: bore
+/// that the steeper cases are left free to run above it. It needs no separate
+/// bore-area term: bore
 /// already sets [`crate::physics::cylinder::default_reciprocating_mass`], so
 /// a bigger cylinder already shakes harder before this constant is ever
 /// applied. A flat-plane engine, whose secondary forces do not cancel the way
@@ -465,9 +436,8 @@ pub const REFERENCE_SHAKING_FORCE: f32 = 10_000.0;
 
 /// Structural drive from a reciprocating shaking-force resultant [-].
 ///
-/// `force` in newtons, against the reference above. Linear, for the same
-/// reason [`combustion_drive`] is: the block cannot radiate a shake
-/// nonlinearly just because this crate normalised it.
+/// `force` in newtons, against the reference above. Linear: the block cannot
+/// radiate a shake nonlinearly just because this crate normalised it.
 #[inline]
 pub fn shaking_drive(force: f32) -> f32 {
     force / REFERENCE_SHAKING_FORCE
@@ -479,9 +449,8 @@ pub fn shaking_drive(force: f32) -> f32 {
 
 /// The block as a radiating structure: a modal filterbank with a residual.
 ///
-/// Input is a normalised structural force — combustion, mechanical impacts and
-/// knock all arrive here as one drive signal, because the block cannot tell them
-/// apart either. Output is mono: the block is one object radiating a four-metre
+/// Input is a normalised structural force — the shaking force, the mechanical
+/// rig and the starter arrive here as one drive signal. Output is mono: the block is one object radiating a four-metre
 /// wavelength at its lowest mode, so there is nothing to image.
 ///
 /// Retuned by nobody. Every frequency in it is geometry and mass, and neither
