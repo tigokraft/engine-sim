@@ -36,6 +36,9 @@
 //! The chamber is advanced explicitly, so it limits the substep to about
 //! `V / sum(A c)`: a very small volume makes the whole network slow.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use super::gas_crew::{relax, Crew, Shares};
 use super::gas_duct::{
     departing, hllc, mirrored_state, physical_flux, DuctError, End, Flux, Gas, GasDuct, Primitive,
     Settle, State, Still, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
@@ -175,6 +178,81 @@ pub struct GasNetwork {
     /// Flux integrated through each duct's ends over the running step.
     crossed: Vec<[Flux; 2]>,
     rejections: u64,
+    team: Team,
+}
+
+/// Something that joins duct ends.
+#[derive(Debug, Clone, Copy)]
+enum Coupler {
+    Joint(usize),
+    Junction(usize),
+    Valve(usize),
+}
+
+/// The leg whose flux a duct's coupled end takes.
+#[derive(Debug, Clone, Copy)]
+struct Source {
+    coupler: usize,
+    leg: usize,
+}
+
+/// How the work of a substep is shared out. Each duct has one thread, which
+/// keeps its cells in that core's cache; couplers are taken by whichever thread
+/// is free, since a valve costs much only while it is open. No two threads ever
+/// write the same thing, so the answer is the same bit for bit however many
+/// there are.
+#[derive(Debug, Default)]
+struct Team {
+    threads: usize,
+    crew: Option<Crew>,
+    /// Each thread's ducts.
+    ducts: Vec<Vec<usize>>,
+    /// Dearest first.
+    couplers: Vec<Coupler>,
+    /// For each duct end, where its coupled flux comes from.
+    ends: Vec<[Option<Source>; 2]>,
+    /// Stamped with the pass in which a duct's face states, or a coupler's
+    /// fluxes, were last made.
+    faces: Vec<AtomicU64>,
+    solved: Vec<AtomicU64>,
+    pass: u64,
+    /// The above no longer describes the network.
+    stale: bool,
+}
+
+/// A copy of a network steps on one thread until told otherwise: helpers are
+/// not shared.
+impl Clone for Team {
+    fn clone(&self) -> Self {
+        Self {
+            stale: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Deals `costs` out to `parts` hands, dearest first to the emptiest hand.
+fn deal(costs: &[usize], parts: usize) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..costs.len()).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(costs[i]), i));
+    let mut hands = vec![(0, Vec::new()); parts];
+    for i in order {
+        let hand = hands
+            .iter_mut()
+            .min_by_key(|(load, _)| *load)
+            .expect("a part to deal to");
+        hand.0 += costs[i];
+        hand.1.push(i);
+    }
+    hands.into_iter().map(|(_, hand)| hand).collect()
+}
+
+/// Runs `job` for every part, on the crew if there is one.
+fn each_part(crew: &mut Option<Crew>, job: &(dyn Fn(usize) + Sync)) {
+    match crew {
+        Some(crew) => crew.run(job),
+        None => job(0),
+    }
 }
 
 impl GasNetwork {
@@ -191,6 +269,11 @@ impl GasNetwork {
             elements: Elements::default(),
             crossed: Vec::new(),
             rejections: 0,
+            team: Team {
+                threads: 1,
+                stale: true,
+                ..Team::default()
+            },
         }
     }
 
@@ -201,6 +284,7 @@ impl GasNetwork {
     /// If the duct holds a different gas.
     pub fn add_duct(&mut self, duct: GasDuct) -> usize {
         assert_eq!(duct.gas(), self.gas, "one gas per network");
+        self.team.stale = true;
         self.ducts.push(duct);
         self.crossed.push([Flux::default(); 2]);
         self.ducts.len() - 1
@@ -363,7 +447,62 @@ impl GasNetwork {
         self.valves[id].mean
     }
 
+    /// Solves substeps on `threads` threads, this one among them, from the
+    /// next one on. It changes how long they take and nothing else. The
+    /// helpers busy-wait while the network is being stepped, so ask for no more
+    /// than the machine has cores to spare.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.team.threads = threads.max(1);
+        self.team.crew = None;
+        self.team.stale = true;
+    }
+
+    /// Shares the network out among the threads.
+    fn muster(&mut self) {
+        let threads = self.team.threads.max(1);
+        if threads > 1 && self.team.crew.is_none() {
+            self.team.crew = Some(Crew::new(threads));
+        }
+        let parts = self.team.crew.as_ref().map_or(1, Crew::threads);
+        let cells: Vec<usize> = self.ducts.iter().map(GasDuct::cells).collect();
+        self.team.ducts = deal(&cells, parts);
+
+        self.team.couplers = (0..self.junctions.len())
+            .map(Coupler::Junction)
+            .chain((0..self.valves.len()).map(Coupler::Valve))
+            .chain((0..self.joints.len()).map(Coupler::Joint))
+            .collect();
+
+        let mut ends = vec![[None; 2]; self.ducts.len()];
+        for (c, coupler) in self.team.couplers.iter().enumerate() {
+            let legs: &[Leg] = match *coupler {
+                Coupler::Joint(i) => &self.joints[i].legs,
+                Coupler::Junction(i) => &self.junctions[i].legs,
+                Coupler::Valve(i) => std::slice::from_ref(&self.valves[i].leg),
+            };
+            for (
+                leg,
+                &Leg {
+                    port: (id, end), ..
+                },
+            ) in legs.iter().enumerate()
+            {
+                ends[id][end as usize] = Some(Source { coupler: c, leg });
+            }
+        }
+        self.team.ends = ends;
+        self.team.faces = self.ducts.iter().map(|_| AtomicU64::new(0)).collect();
+        self.team.solved = self
+            .team
+            .couplers
+            .iter()
+            .map(|_| AtomicU64::new(0))
+            .collect();
+        self.team.stale = false;
+    }
+
     fn claim(&mut self, port: Port) -> Leg {
+        self.team.stale = true;
         let (id, end) = port;
         let duct = &mut self.ducts[id];
         assert!(!duct.is_coupled(end), "duct end is already connected");
@@ -527,38 +666,164 @@ impl GasNetwork {
         result.map(|()| used)
     }
 
+    /// One substep in two passes over the threads. In the first every duct
+    /// makes its face states, the couplers are solved as soon as the ducts
+    /// around them have, and each duct tries its update as soon as its ends
+    /// are solved. The second accepts it, once every duct has passed.
     fn try_substep(&mut self, h: f64) -> bool {
+        if self.team.stale {
+            self.muster();
+        }
         for duct in &mut self.ducts {
             duct.begin();
         }
         self.set_ghosts();
-        for duct in &mut self.ducts {
-            duct.reconstruct(h);
-        }
-        loop {
-            if !self.couple_ends(h) {
-                return false;
-            }
-            let mut dropped = false;
-            for duct in &mut self.ducts {
-                match duct.settle(h) {
-                    Settle::Clean => {}
-                    Settle::Dropped => dropped = true,
-                    Settle::Stuck => return false,
-                }
-            }
-            if !dropped {
-                break;
-            }
+        let mut outcome = self.pass(h, true);
+        // A cell that dropped to first order changes the faces around it, so
+        // everything joined is solved and tried again.
+        while outcome == Settle::Dropped {
             self.spread_fallbacks();
+            outcome = self.pass(h, false);
         }
-        for duct in &mut self.ducts {
-            duct.commit(h);
+        if outcome == Settle::Stuck {
+            return false;
+        }
+        {
+            let ducts = Shares::new(&mut self.ducts);
+            let shares = &self.team.ducts;
+            each_part(&mut self.team.crew, &|p| {
+                for &i in &shares[p] {
+                    // SAFETY: a duct is in one share only.
+                    unsafe { ducts.get(i) }.commit(h);
+                }
+            });
         }
         for junction in &mut self.junctions {
             junction.charge = junction.candidate;
         }
         true
+    }
+
+    /// Solves what joins the ducts and tries their update, after their face
+    /// states if `reconstruct`. [`Settle::Stuck`] if the substep has to be
+    /// shortened.
+    fn pass(&mut self, h: f64, reconstruct: bool) -> Settle {
+        self.team.pass += 1;
+        let gas = self.gas;
+        let team = &mut self.team;
+        let (pass, faces, solved) = (team.pass, &team.faces, &team.solved);
+        let (shares, couplers, ends) = (&team.ducts, &team.couplers, &team.ends);
+        let next = AtomicUsize::new(0);
+        let (dropped, stuck, broken) = (
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        );
+        let ducts = Shares::new(&mut self.ducts);
+        let joints = Shares::new(&mut self.joints);
+        let junctions = Shares::new(&mut self.junctions);
+        let valves = Shares::new(&mut self.valves);
+        // Waits for another thread's stamp.
+        let await_stamp = |stamp: &AtomicU64| {
+            let mut spins = 0;
+            while stamp.load(Ordering::Acquire) != pass {
+                assert!(!broken.load(Ordering::Relaxed), "a gas thread died");
+                relax(&mut spins);
+            }
+        };
+        each_part(&mut team.crew, &|p| {
+            let _guard = Broken(&broken);
+            for &i in &shares[p] {
+                if reconstruct {
+                    // SAFETY: a duct is in one share only, and nothing reads
+                    // it before its stamp.
+                    unsafe { ducts.get(i) }.reconstruct(h);
+                }
+                faces[i].store(pass, Ordering::Release);
+            }
+            loop {
+                let c = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&coupler) = couplers.get(c) else {
+                    break;
+                };
+                // The ducts at this coupler's ends, to be read once stamped.
+                // SAFETY (all three): each duct read is past its stamp and is
+                // not written again until this coupler's own stamp; each
+                // coupler is taken by one thread.
+                let read = |leg: &Leg| {
+                    await_stamp(&faces[leg.port.0]);
+                    unsafe { ducts.read(leg.port.0) }.end_inside(leg.port.1)
+                };
+                match coupler {
+                    Coupler::Joint(i) => {
+                        let joint = unsafe { joints.get(i) };
+                        for leg in &mut joint.legs {
+                            leg.inside = read(leg);
+                        }
+                        solve_joint(&gas, joint);
+                    }
+                    Coupler::Junction(i) => {
+                        let junction = unsafe { junctions.get(i) };
+                        for leg in &mut junction.legs {
+                            leg.inside = read(leg);
+                        }
+                        if !solve_junction(&gas, junction, h) {
+                            stuck.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    Coupler::Valve(i) => {
+                        let valve = unsafe { valves.get(i) };
+                        valve.leg.inside = read(&valve.leg);
+                        solve_valve(&gas, valve);
+                    }
+                }
+                solved[c].store(pass, Ordering::Release);
+            }
+            for &i in &shares[p] {
+                for source in ends[i].iter().flatten() {
+                    await_stamp(&solved[source.coupler]);
+                }
+                // SAFETY: its couplers are done reading it, and it is in one
+                // share only.
+                let duct = unsafe { ducts.get(i) };
+                for (end, source) in [End::Left, End::Right].into_iter().zip(ends[i]) {
+                    let Some(Source { coupler, leg }) = source else {
+                        continue;
+                    };
+                    // Whether the face's waves must fit the substep.
+                    // SAFETY: a solved coupler is not written again.
+                    let (leg, checked) = unsafe {
+                        match couplers[coupler] {
+                            Coupler::Joint(j) => {
+                                let joint = joints.read(j);
+                                (&joint.legs[leg], !joint.equal_areas)
+                            }
+                            Coupler::Junction(j) => (&junctions.read(j).legs[leg], true),
+                            Coupler::Valve(v) => {
+                                let valve = valves.read(v);
+                                (&valve.leg, valve.effective_area > 0.0)
+                            }
+                        }
+                    };
+                    duct.set_coupled_flux(end, leg.flux, leg.face);
+                    if checked && h > duct.end_wave_dt(end) {
+                        stuck.store(true, Ordering::Relaxed);
+                    }
+                }
+                match duct.settle(h) {
+                    Settle::Clean => {}
+                    Settle::Dropped => dropped.store(true, Ordering::Relaxed),
+                    Settle::Stuck => stuck.store(true, Ordering::Relaxed),
+                }
+            }
+        });
+        if stuck.into_inner() {
+            Settle::Stuck
+        } else if dropped.into_inner() {
+            Settle::Dropped
+        } else {
+            Settle::Clean
+        }
     }
 
     /// First order on one side of a coupling means first order on all of it,
@@ -644,75 +909,58 @@ impl GasNetwork {
             self.ducts[id].set_ghost(end, ghost);
         }
     }
+}
 
-    /// Solves everything that joins duct ends, from the half-step face states.
-    /// False if a face has waves too fast for a substep of `h`.
-    fn couple_ends(&mut self, h: f64) -> bool {
-        let gas = self.gas;
-        for joint in &mut self.joints {
-            for leg in &mut joint.legs {
-                leg.inside = self.ducts[leg.port.0].end_inside(leg.port.1);
-            }
-            if joint.equal_areas {
-                shared_face(&mut joint.legs);
-            } else {
-                solve_node(&gas, &mut joint.legs, &mut joint.pressure, &mut joint.slope);
-            }
-            for leg in &joint.legs {
-                let duct = &mut self.ducts[leg.port.0];
-                duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
-                if !joint.equal_areas && h > duct.end_wave_dt(leg.port.1) {
-                    return false;
-                }
-            }
+/// Tells the threads waiting on this one's stamps if it dies.
+struct Broken<'a>(&'a AtomicBool);
+
+impl Drop for Broken<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
         }
-        for junction in &mut self.junctions {
-            let reservoir = junction.reservoir(&gas);
-            let still = Still::new(&gas, reservoir);
-            let mut charge = junction.charge;
-            for leg in &mut junction.legs {
-                let duct = &mut self.ducts[leg.port.0];
-                leg.inside = duct.end_inside(leg.port.1);
-                let out = departing(&gas, &leg.inside, reservoir.pressure, leg.outward);
-                leg.solve(&gas, &still, out);
-                duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
-                if h > duct.end_wave_dt(leg.port.1) {
-                    return false;
-                }
-                charge.mass += h * leg.arriving();
-                charge.energy += h * leg.outward * leg.flux.energy;
-                charge.burned += h * leg.outward * leg.flux.burned;
-            }
-            // Gas still, if its energy is that of some positive temperature.
-            let physical = charge.mass > 0.0
-                && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned)
-                && charge.energy
-                    > charge.mass * gas.internal_energy(1.0, charge.burned / charge.mass);
-            if !physical {
-                return false;
-            }
-            junction.candidate = charge;
-        }
-        for valve in &mut self.valves {
-            let leg = &mut valve.leg;
-            let duct = &mut self.ducts[leg.port.0];
-            leg.inside = duct.end_inside(leg.port.1);
-            (leg.flux, leg.face) = valve_end_near(
-                &gas,
-                &leg.inside,
-                &valve.cylinder,
-                valve.effective_area,
-                leg.area,
-                leg.outward,
-                (&mut valve.pressure, &mut valve.slope),
-            );
-            duct.set_coupled_flux(leg.port.1, leg.flux, leg.face);
-            if valve.effective_area > 0.0 && h > duct.end_wave_dt(leg.port.1) {
-                return false;
-            }
-        }
-        true
     }
+}
+
+/// A joint's flux, from the face states its legs hold.
+fn solve_joint(gas: &Gas, joint: &mut Joint) {
+    if joint.equal_areas {
+        shared_face(&mut joint.legs);
+    } else {
+        solve_node(gas, &mut joint.legs, &mut joint.pressure, &mut joint.slope);
+    }
+}
+
+/// False if the chamber would not be left holding gas.
+fn solve_junction(gas: &Gas, junction: &mut Junction, h: f64) -> bool {
+    let reservoir = junction.reservoir(gas);
+    let still = Still::new(gas, reservoir);
+    let mut charge = junction.charge;
+    for leg in &mut junction.legs {
+        let out = departing(gas, &leg.inside, reservoir.pressure, leg.outward);
+        leg.solve(gas, &still, out);
+        charge.mass += h * leg.arriving();
+        charge.energy += h * leg.outward * leg.flux.energy;
+        charge.burned += h * leg.outward * leg.flux.burned;
+    }
+    junction.candidate = charge;
+    // Gas still, if its energy is that of some positive temperature.
+    charge.mass > 0.0
+        && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned)
+        && charge.energy > charge.mass * gas.internal_energy(1.0, charge.burned / charge.mass)
+}
+
+fn solve_valve(gas: &Gas, valve: &mut Valve) {
+    let leg = &mut valve.leg;
+    (leg.flux, leg.face) = valve_end_near(
+        gas,
+        &leg.inside,
+        &valve.cylinder,
+        valve.effective_area,
+        leg.area,
+        leg.outward,
+        (&mut valve.pressure, &mut valve.slope),
+    );
 }
 
 fn accumulate_flow(sum: &mut ValveFlow, flow: ValveFlow, weight: f64) {

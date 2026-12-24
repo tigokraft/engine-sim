@@ -31,10 +31,11 @@ pub const STARTER_TORQUE_PER_LITRE: f64 = 40.0;
 
 /// Margin a starter is sized over the compression it must cross [-].
 ///
-/// The other half of the rule. A motor that can only just hold the engine
-/// against its worst compression never gets past it; fifteen per cent over is
-/// what turns "holds" into "turns".
-pub const STARTER_HUMP_MARGIN: f64 = 1.15;
+/// The other half of the rule. The compression it is sized against is the one
+/// logged in a motored cycle, and the first one met from rest is deeper: the
+/// manifold of a stopped engine is full of air, about a fifth more than the
+/// log holds. The rest of the margin is what turns "holds" into "turns".
+pub const STARTER_HUMP_MARGIN: f64 = 1.4;
 
 /// Crank angle a compression stroke is resisted over [rad].
 ///
@@ -233,6 +234,8 @@ pub struct Starter {
     pub engaged: bool,
     /// How long the engine has been continuously outrunning the pinion [s].
     pub overrun_time: f64,
+    /// Whether the engine has fired since the starter went in.
+    pub caught: bool,
 }
 
 impl Default for Starter {
@@ -243,6 +246,7 @@ impl Default for Starter {
             whine_order: STARTER_WHINE_ORDER,
             engaged: false,
             overrun_time: 0.0,
+            caught: false,
         }
     }
 }
@@ -251,40 +255,58 @@ impl Default for Starter {
 // Idle governor
 // ---------------------------------------------------------------------------
 
-/// Proportional gain on speed error [bypass travel per rev/min].
+/// Proportional gain on speed error [valve travel per rev/min].
 ///
-/// A hundred rpm low opens four thousandths of the bypass' travel, which
-/// sounds like nothing until you notice how steep the other side of the loop
-/// is: near idle a percent more bypass area is worth several hundred rpm, so
-/// this is already most of the gain the loop can carry. Tuned on the stock
-/// cam — a governor is calibrated on the engine it ships with. It is the
-/// default [`IdleGovernor`] falls back to; a preset with more cam overlap or
-/// less flywheel to damp it gets its own gains via [`IdleGovernor::tuned`]
-/// instead of inheriting this one unexamined. See
-/// [`crate::bench::EnginePreset::idle_governor`].
-pub const IDLE_GOVERNOR_PROPORTIONAL: f64 = 4.0e-5;
+/// Quoted for [`IDLE_GOVERNOR_REFERENCE_INERTIA`]; an engine is fitted with it
+/// scaled by [`IdleGovernor::for_engine`]. It is deliberately soft: the fast
+/// half of holding an idle is spark, and the air path only has to find the
+/// opening.
+pub const IDLE_GOVERNOR_PROPORTIONAL: f64 = 1.2e-5;
 
-/// Integral gain on speed error [bypass travel per rev/min per second].
+/// Flywheel per swept volume the gains above are quoted at [kg m^2 / m^3].
 ///
-/// Three times the proportional gain, which is a reset time of a third of a
-/// second — the usual figure for a production idle loop. It is what removes
-/// the droop a purely proportional governor has to live with, so the engine
-/// idles at the speed it is asked for rather than a little under it. It is
-/// also what lets the loop wind *past* that speed, which is the half of this
-/// that matters here: an integrator plus a lag is the whole recipe for
-/// overshoot, and overshoot is the whole recipe for a lope.
-pub const IDLE_GOVERNOR_INTEGRAL: f64 = 1.2e-4;
+/// A valve sized to the engine makes torque in proportion to its swept volume,
+/// so the speed a given travel is worth goes as `displacement / inertia` and
+/// the gain that closes the loop equally fast goes the other way round.
+pub const IDLE_GOVERNOR_REFERENCE_INERTIA: f64 = 6.0;
 
-/// Time constant of the bypass actuator and the air path behind it [s].
+/// Where a warm idle sits on the valve, before the integrator has learnt it [-].
+pub const IDLE_FEED_FORWARD: f64 = 0.5 / crate::physics::engine_block::IDLE_AIR_MARGIN;
+
+/// Speed over the target past which the integrator is frozen [-].
 ///
-/// A stepper valve takes a tenth of a second to move, the manifold behind it
-/// takes another to fill, and the cylinder that fills from it does not make
-/// torque until it has finished a compression and an expansion stroke. All
-/// three are the same lag as far as the loop is concerned and this is their
-/// sum. **It is not a smoothing filter and must not be tuned like one**: it
-/// is the phase lag that decides whether the governor settles or hunts, and
-/// removing it removes the lope.
-pub const IDLE_ACTUATOR_LAG: f64 = 0.18;
+/// An engine up here is coming down from the pedal, not idling, and what it
+/// does says nothing about how much air the idle needs.
+pub const IDLE_CLOSED_LOOP_LIMIT: f64 = 2.0;
+
+/// Largest overspeed the integrator is shown, as a fraction of the target [-].
+///
+/// Anti-windup for the way down: a fall from high speed is transient, and the
+/// valve should still be open when the engine arrives.
+pub const IDLE_OVERSPEED_LIMIT: f64 = 0.3;
+
+/// Idle spark correction for a speed error as large as the target [deg].
+///
+/// Spark is the fast half of an idle controller: it moves torque on the very
+/// next firing, long before air can get through the manifold.
+pub const IDLE_SPARK_GAIN: f64 = 40.0;
+
+/// Most the idle controller takes out of or adds to idle advance [deg].
+pub const IDLE_SPARK_AUTHORITY: (f64, f64) = (12.0, 12.0);
+
+/// Integral gain on speed error [valve travel per rev/min per second].
+///
+/// A third of the proportional gain, a reset time of three seconds: slow
+/// enough to stay behind the manifold filling and the two strokes between air
+/// going in and torque coming out, which a faster integrator overshoots into a
+/// hunt.
+pub const IDLE_GOVERNOR_INTEGRAL: f64 = 4.0e-6;
+
+/// Time constant of the idle valve [s].
+///
+/// A stepper takes about a tenth of a second to move. The manifold filling and
+/// the cylinder's own delay are not in here: the block solves those.
+pub const IDLE_ACTUATOR_LAG: f64 = 0.10;
 
 /// A PI idle governor on an air bypass, with an actuator that lags.
 ///
@@ -300,9 +322,8 @@ pub const IDLE_ACTUATOR_LAG: f64 = 0.18;
 /// is a lope, and it is why an engine with a cam too big for its idle hunts
 /// while a stock one does not.
 ///
-/// It is deliberately allowed to fail to converge. Clamping the error, or
-/// slugging the actuator until it cannot overshoot, would make every engine
-/// idle like a stock one, which is the bug this replaced.
+/// It is a controller and not a clamp: with too much gain for the manifold it
+/// is feeding, it hunts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IdleGovernor {
     /// Proportional gain [bypass travel per rev/min].
@@ -317,6 +338,10 @@ pub struct IdleGovernor {
     /// than it has travel for does not idle. That is a correct outcome and the
     /// clamp is how it happens.
     pub authority: f64,
+    /// Opening held with no speed error and nothing learnt [-].
+    pub feed_forward: f64,
+    /// Whether the driver is on the pedal, which freezes what has been learnt.
+    pub held: bool,
     /// Accumulated speed error [rev/min s].
     pub error_integral: f64,
     /// Where the controller is asking the valve to be [-].
@@ -332,6 +357,8 @@ impl Default for IdleGovernor {
             integral: IDLE_GOVERNOR_INTEGRAL,
             actuator_lag: IDLE_ACTUATOR_LAG,
             authority: 1.0,
+            feed_forward: 0.0,
+            held: false,
             error_integral: 0.0,
             command: 0.0,
             position: 0.0,
@@ -340,6 +367,20 @@ impl Default for IdleGovernor {
 }
 
 impl IdleGovernor {
+    /// This calibration fitted to an engine of a given flywheel [kg m^2] and
+    /// swept volume [m^3], with its valve already at a warm idle's opening.
+    pub fn for_engine(self, inertia: f64, displacement: f64) -> Self {
+        let scale = inertia / displacement.max(1e-6) / IDLE_GOVERNOR_REFERENCE_INERTIA;
+        Self {
+            proportional: self.proportional * scale,
+            integral: self.integral * scale,
+            feed_forward: IDLE_FEED_FORWARD,
+            command: IDLE_FEED_FORWARD,
+            position: IDLE_FEED_FORWARD,
+            ..self
+        }
+    }
+
     /// Builds a governor from its own gains rather than the stock ones.
     ///
     /// A real idle loop is calibrated on the engine it ships with, not
@@ -404,6 +445,7 @@ impl Starter {
     pub fn engage(&mut self) {
         self.engaged = true;
         self.overrun_time = 0.0;
+        self.caught = false;
     }
 
     /// Throws the pinion out once the engine is plainly running on its own.
@@ -463,16 +505,24 @@ impl IdleGovernor {
             return self.position;
         }
         let error = target_rpm - rpm;
-        let proposed = self.error_integral + error * dt;
-        let unclamped = self.proportional * error + self.integral * proposed;
-        // Conditional integration: only accumulate if doing so would not drive
-        // the command further past a limit it has already reached.
-        if (unclamped > 0.0 || proposed > self.error_integral)
-            && (unclamped < self.authority || proposed < self.error_integral)
-        {
-            self.error_integral = proposed;
-        }
-        self.command = (self.proportional * error + self.integral * self.error_integral)
+        let learning = !self.held && rpm < target_rpm * IDLE_CLOSED_LOOP_LIMIT;
+        let trim = if learning {
+            let proposed = self.error_integral + error.max(-IDLE_OVERSPEED_LIMIT * target_rpm) * dt;
+            let unclamped =
+                self.feed_forward + self.proportional * error + self.integral * proposed;
+            // Conditional integration: only accumulate if doing so would not
+            // drive the command further past a limit it has already reached.
+            if (unclamped > 0.0 || proposed > self.error_integral)
+                && (unclamped < self.authority || proposed < self.error_integral)
+            {
+                self.error_integral = proposed;
+            }
+            self.proportional * error
+        } else {
+            // Held at the learnt opening: the dashpot.
+            0.0
+        };
+        self.command = (self.feed_forward + trim + self.integral * self.error_integral)
             .clamp(0.0, self.authority);
 
         // First-order lag towards the command. Exponential rather than a fixed
@@ -482,11 +532,11 @@ impl IdleGovernor {
         self.position
     }
 
-    /// Resets the controller to a shut valve and no history.
+    /// Resets the controller to its feed-forward opening and no history.
     pub fn reset(&mut self) {
         self.error_integral = 0.0;
-        self.command = 0.0;
-        self.position = 0.0;
+        self.command = self.feed_forward;
+        self.position = self.feed_forward;
     }
 }
 
@@ -646,6 +696,8 @@ pub struct EngineControlUnit {
     pub dfco_rpm_threshold: f64,
     /// Recovery engine speed below which DFCO disengages to maintain idle [rev/min].
     pub dfco_recover_threshold: f64,
+    /// Speed the idle spark control is holding [rev/min], or `0` for none.
+    pub idle_target_rpm: f64,
     /// Closed-throttle threshold under which pedal is considered lifted [-].
     pub dfco_throttle_threshold: f64,
     /// Current state of DFCO.
@@ -769,6 +821,7 @@ impl EngineControlUnit {
             dfco_enabled: true,
             dfco_rpm_threshold: 1_400.0,
             dfco_recover_threshold: 1_200.0,
+            idle_target_rpm: 0.0,
             dfco_throttle_threshold: 0.03,
             dfco_active: false,
             dfco_tip_in: false,
@@ -870,6 +923,16 @@ impl EngineControlUnit {
         self.anti_lag
             && throttle <= self.dfco_throttle_threshold
             && rpm >= self.anti_lag_rpm_threshold
+    }
+
+    /// Tells the ECU the speed the engine is meant to idle at [rev/min].
+    ///
+    /// Fuel cut is placed above it, with enough hysteresis that the fuel comes
+    /// back while there is still speed to catch the engine with.
+    pub fn set_idle_target(&mut self, rpm: f64) {
+        self.idle_target_rpm = rpm;
+        self.dfco_rpm_threshold = rpm * 1.5 + 500.0;
+        self.dfco_recover_threshold = rpm * 1.25 + 300.0;
     }
 
     /// Returns the operational health of cylinder `i`.
@@ -1082,6 +1145,19 @@ impl EngineControlUnit {
             return -self.anti_lag_retard;
         }
 
+        // At idle the load reading is noise and spark is a control input.
+        let idle = self.idle_target_rpm;
+        if idle > 0.0
+            && !self.cranking
+            && throttle <= self.dfco_throttle_threshold
+            && rpm < self.dfco_rpm_threshold
+        {
+            let correction = (IDLE_SPARK_GAIN * (idle - rpm) / idle)
+                .clamp(-IDLE_SPARK_AUTHORITY.0, IDLE_SPARK_AUTHORITY.1);
+            let total = self.idle_advance + correction - self.knock_retard + self.spark_trim;
+            return total.clamp(-10.0, self.max_advance);
+        }
+
         let rpm_frac = ((rpm - 800.0) / 5_200.0).clamp(0.0, 1.0);
         let speed_advance =
             self.idle_advance + rpm_frac * (self.base_spark_advance - self.idle_advance);
@@ -1109,17 +1185,22 @@ impl EngineControlUnit {
         wrap_cycle(deg(360.0 - advance))
     }
 
-    /// Updates closed-loop knock retard from cycle knock status.
+    /// Updates closed-loop knock retard from the engine cycles that knocked.
     ///
-    /// When autoignition is detected (knock integral >= 1.0), timing is
-    /// stepped back immediately by `knock_step` degrees (fast retard to suppress knock).
-    /// Once the engine is operating cleanly without knock, timing slowly advances
-    /// back towards the base map at `knock_decay` degrees per second.
-    pub fn update_knock_retard(&mut self, knocked: bool, dt: f64) {
-        if knocked {
-            self.knock_retard = (self.knock_retard + self.knock_step).min(self.max_knock_retard);
-        } else if self.knock_retard > 0.0 && dt > 0.0 {
+    /// Timing steps back by `knock_step` degrees for each cycle that
+    /// autoignited (knock integral >= 1.0), and creeps back towards the base
+    /// map at `knock_decay` degrees per second the whole time. `knocked_cycles`
+    /// is how many such cycles there were in `dt`; a `bool` does for a caller
+    /// that looks once a cycle. Counting cycles and not calls, and recovering
+    /// by the second, keeps the loop independent of how often it is called.
+    pub fn update_knock_retard(&mut self, knocked_cycles: impl Into<u32>, dt: f64) {
+        if dt > 0.0 {
             self.knock_retard = (self.knock_retard - self.knock_decay * dt).max(0.0);
+        }
+        let cycles: u32 = knocked_cycles.into();
+        if cycles > 0 {
+            let stepped = self.knock_retard + f64::from(cycles) * self.knock_step;
+            self.knock_retard = stepped.min(self.max_knock_retard);
         }
     }
 

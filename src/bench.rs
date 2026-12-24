@@ -31,10 +31,10 @@ use crate::audio::{
     SnapshotSource, SynthConfig, WastegateVoicing,
 };
 use crate::environment::Environment;
+use crate::physics::compressor::FrameSize;
 use crate::physics::control::{IdleGovernor, IdleHunt, LimiterCut, LimiterMode, Starter};
 use crate::physics::cylinder::{default_float_rpm, deg, CylinderGeometry};
-use crate::physics::engine_block::{EngineBlock, FiringOrder};
-use crate::physics::compressor::FrameSize;
+use crate::physics::engine_block::{idle_valve_area, EngineBlock, FiringOrder};
 use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
@@ -50,6 +50,9 @@ use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, ClutchState, Gearbox, RoadLoad};
 
 /// Speed below which the engine has stalled [rev/min].
+///
+/// A firing engine is not let below it. One that is not firing has no such
+/// floor, and slows until it stops.
 pub const STALL_RPM: f64 = 400.0;
 
 /// Fractional lift in the idle target on a stone-cold engine [-].
@@ -196,6 +199,7 @@ impl EnginePreset {
         block.set_block_mass(self.block_mass);
         block.rebuild_exhaust_banks();
         block.rebuild_intake_throttle();
+        block.idle_valve_area = idle_valve_area(self.displacement(), self.idle, &environment);
         block.ecu.redline = self.redline;
         block.ecu.anti_lag = self.anti_lag;
         block.ecu.limiter_mode = self.limiter_mode;
@@ -2058,7 +2062,9 @@ impl Driveline {
             throttle: 0.0,
             throttle_target: 0.0,
             manual_cut: false,
-            idle_governor: preset.idle_governor,
+            idle_governor: preset
+                .idle_governor
+                .for_engine(preset.inertia, preset.displacement()),
             idle_hunt: IdleHunt::default(),
             redline: preset.redline,
             idle: preset.idle,
@@ -2110,6 +2116,31 @@ impl Driveline {
         );
         driveline.starter.engage();
         driveline
+    }
+
+    /// The key going back to START on an engine that has stopped.
+    ///
+    /// Does nothing to an engine that is firing, or one still turning faster
+    /// than the motor would drive it. Otherwise the ring, the starter and the
+    /// idle valve are set up as [`Driveline::cranking`] sets them up, and
+    /// everything else is left as it was: temperatures, trims, cylinder health
+    /// and whatever is cutting fuel or spark. An engine with no fuel is turned
+    /// over and does not catch.
+    pub fn start_engine(&mut self, preset: &EnginePreset, block: &mut EngineBlock) {
+        if self.starter.engaged || block.is_firing() || self.rpm >= self.starter.free_speed {
+            return;
+        }
+        let fresh = Self::cranking(preset, block);
+        self.starter = fresh.starter;
+        // The governor has spent the stall winding its valve open against a
+        // speed it could not reach.
+        self.idle_governor = fresh.idle_governor;
+        self.idle_hunt.reset();
+    }
+
+    /// Whether the engine has stopped with nothing turning it.
+    pub fn is_stalled(&self) -> bool {
+        !self.starter.engaged && self.rpm < 1.0
     }
 
     /// Speed the seed cycle in [`EngineBlock::prime_ring`] is solved at [rev/min].
@@ -2194,6 +2225,15 @@ impl Driveline {
         };
     }
 
+    /// Lowest speed the crank can fall to this frame [rad/s].
+    fn speed_floor(block: &EngineBlock) -> f64 {
+        if block.is_firing() {
+            STALL_RPM * PI / 30.0
+        } else {
+            0.0
+        }
+    }
+
     /// Advances the flywheel one frame from the block's solved torque.
     pub fn update(&mut self, block: &mut EngineBlock, dt: f64) {
         // A meshed starter overrides every loading mode: there is no dyno
@@ -2224,8 +2264,10 @@ impl Driveline {
                 // which is the only reason the loop through reversion and
                 // burn completeness closes at all. See [`IdleGovernor`].
                 let target = self.idle_target(block);
+                self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
                 let bypass = self.idle_governor.update(target, self.rpm, dt);
                 block.idle_bypass = bypass;
+                block.ecu.set_idle_target(target);
                 // Only meaningful while the governor is the thing holding the
                 // speed. A driver on the pedal swings the engine far harder
                 // than any lope, and calling that a limit cycle would be a
@@ -2269,7 +2311,7 @@ impl Driveline {
                             a + b * omega + c * omega * omega + (1.0 - effective) * self.pumping;
 
                         let alpha = (drive - load) / self.inertia.max(1e-3);
-                        let omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                        let omega = (omega + alpha * dt).max(Self::speed_floor(block));
                         self.rpm = omega * 30.0 / PI;
                     }
                     Some(ratio) => self.update_in_gear(block, dt, ratio, effective),
@@ -2277,6 +2319,7 @@ impl Driveline {
             }
             DynoMode::RpmHold { target_rpm } => {
                 block.ecu.motoring = false;
+                block.ecu.idle_target_rpm = 0.0;
                 let slew = 1.0 - (-dt / 0.12).exp();
                 self.throttle += (self.throttle_target - self.throttle) * slew;
 
@@ -2307,7 +2350,7 @@ impl Driveline {
 
                 let total_load = natural_load + absorber;
                 let alpha = (drive - total_load) / self.inertia.max(1e-3);
-                let new_omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                let new_omega = (omega + alpha * dt).max(Self::speed_floor(block));
                 self.rpm = new_omega * 30.0 / PI;
             }
             DynoMode::SweepPull {
@@ -2315,6 +2358,7 @@ impl Driveline {
                 rate_rpm_s,
             } => {
                 block.ecu.motoring = false;
+                block.ecu.idle_target_rpm = 0.0;
                 self.dyno_hold_integral = 0.0;
 
                 if self.active_pull.is_none() {
@@ -2343,7 +2387,7 @@ impl Driveline {
                     // Dyno drive assist ensures the engine reaches test speed even if
                     // cold, stalled, or running aggressive race ports at low speed.
                     let alpha = ((drive - natural_load) / self.inertia.max(1e-3)).max(50.0);
-                    let new_omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
+                    let new_omega = (omega + alpha * dt).max(Self::speed_floor(block));
                     self.rpm = new_omega * 30.0 / PI;
                     self.dyno_absorber_torque = 0.0;
                 } else {
@@ -2429,6 +2473,9 @@ impl Driveline {
     /// slowed, and the crank therefore lurches over each compression at a rate
     /// set by the firing interval. Nothing in here knows that is a sound.
     fn crank(&mut self, block: &mut EngineBlock, dt: f64) {
+        // The idle valve is opened for the catch, further on a cold engine.
+        block.idle_bypass = (self.idle_governor.position * (1.0 + block.thermal.cold_fraction()))
+            .min(self.idle_governor.authority);
         let omega = self.rpm * PI / 30.0;
         let gas = block.instantaneous_indicated_torque();
         let friction = block.friction.torque(
@@ -2444,7 +2491,18 @@ impl Driveline {
         let omega = (omega + net / self.inertia.max(1e-3) * dt).max(0.0);
         self.rpm = omega * 30.0 / PI;
         self.torque = gas;
-        self.starter.update(self.rpm, dt);
+        // Compression ripple alone can carry the crank past the motor's free
+        // speed, and an overrun fuel cut can drop firing for a moment, so once
+        // the engine has fired the starter keeps judging it. Before that, a
+        // cranked engine that is not firing resets the overrun timer instead.
+        if block.is_firing() {
+            self.starter.caught = true;
+        }
+        if self.starter.caught {
+            self.starter.update(self.rpm, dt);
+        } else {
+            self.starter.overrun_time = 0.0;
+        }
     }
 
     /// Advances engine and driven-side speed one frame with a gear engaged.
@@ -2474,7 +2532,9 @@ impl Driveline {
         // twice for one pedal position. Takes effect on the block's next
         // `update`, same one-frame lag as every other quantity read here off
         // last cycle's ring.
-        block.throttle = effective;
+        // The idle valve reaches the cylinder through `idle_bypass`, so the
+        // plate is the driver's alone.
+        block.throttle = self.throttle;
 
         self.torque = block.mean_brake_torque(self.rpm);
         let drive = if self.is_cutting(block) {
@@ -2527,7 +2587,7 @@ impl Driveline {
                 )
             };
 
-        let new_engine_omega = (engine_omega + alpha_engine * dt).max(STALL_RPM * PI / 30.0);
+        let new_engine_omega = (engine_omega + alpha_engine * dt).max(Self::speed_floor(block));
         self.rpm = new_engine_omega * 30.0 / PI;
         self.vehicle_omega = (self.vehicle_omega + alpha_vehicle * dt).max(0.0);
     }

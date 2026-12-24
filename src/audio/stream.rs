@@ -65,6 +65,8 @@ use cpal::{
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::audio::dsp::{EngineSnapshot, EngineSynth, SynthConfig};
+use crate::audio::gas_live::{self, GasFeed, GasStats, LiveOptions};
+use crate::physics::engine_block::EngineBlock;
 
 /// The sample rate the engine is designed around [Hz].
 pub const PREFERRED_SAMPLE_RATE: u32 = 48_000;
@@ -356,6 +358,8 @@ pub struct EngineAudio {
     scope: Option<AudioScope>,
     dropped: u64,
     playing: bool,
+    /// Dropped after the stream, which stops the solver once nothing reads it.
+    gas: Option<GasFeed>,
 }
 
 impl EngineAudio {
@@ -369,7 +373,23 @@ impl EngineAudio {
     }
 
     /// Opens the default output device with explicit settings.
-    pub fn start_with(mut config: SynthConfig, settings: AudioSettings) -> Result<Self> {
+    pub fn start_with(config: SynthConfig, settings: AudioSettings) -> Result<Self> {
+        Self::open(config, settings, None)
+    }
+
+    /// Opens the default output device with the exhaust of `block` solved as a
+    /// gas on threads of its own, the waveguide standing in whenever that does
+    /// not keep up. It must be followed with [`Self::update_gas`] every physics
+    /// frame. See [`gas_live`](crate::audio::gas_live).
+    pub fn start_with_gas(config: SynthConfig, block: &EngineBlock) -> Result<Self> {
+        Self::open(config, AudioSettings::default(), Some(block))
+    }
+
+    fn open(
+        mut config: SynthConfig,
+        settings: AudioSettings,
+        block: Option<&EngineBlock>,
+    ) -> Result<Self> {
         // Refused here as an error, before the synth is asked to build a place
         // that cannot exist.
         config.listening.listener(&config.aperture_positions)?;
@@ -401,7 +421,7 @@ impl EngineAudio {
         // it. Retry once letting the backend choose rather than failing to make
         // any sound at all. The queue is rebuilt each attempt because the
         // callback takes ownership of the consumer end.
-        let (stream, producer, scope) = loop {
+        let (stream, producer, scope, gas) = loop {
             let (producer, consumer) = RingBuffer::<EngineSnapshot>::new(SNAPSHOT_QUEUE_CAPACITY);
             let (scope_producer, scope_consumer) = RingBuffer::<f32>::new(SCOPE_CAPACITY);
             let stream_config = StreamConfig {
@@ -409,7 +429,14 @@ impl EngineAudio {
                 sample_rate: supported.sample_rate(),
                 buffer_size,
             };
-            let synth = EngineSynth::new(config.clone());
+            let mut synth = EngineSynth::new(config.clone());
+            // An exhaust with no live solver is simply the waveguide's.
+            let gas = block.and_then(|block| {
+                let options = LiveOptions::default();
+                let (feed, tap) = gas_live::start(block, config.sample_rate, &options).ok()?;
+                synth.set_live_gas(tap);
+                Some(feed)
+            });
 
             match build_stream(
                 &device,
@@ -419,7 +446,7 @@ impl EngineAudio {
                 scope_producer,
                 stats.clone(),
             ) {
-                Ok(stream) => break (stream, producer, scope_consumer),
+                Ok(stream) => break (stream, producer, scope_consumer, gas),
                 Err(error) if matches!(buffer_size, BufferSize::Fixed(_)) => {
                     buffer_size = BufferSize::Default;
                     let _ = error;
@@ -455,6 +482,7 @@ impl EngineAudio {
             }),
             dropped: 0,
             playing: settings.autostart,
+            gas,
         })
     }
 
@@ -497,6 +525,18 @@ impl EngineAudio {
                 false
             }
         }
+    }
+
+    /// Hands the gas solver the block's state, if one is running.
+    pub fn update_gas(&mut self, block: &EngineBlock, rpm: f64, exhaust_cutout: bool) {
+        if let Some(gas) = &mut self.gas {
+            gas.update(block, rpm, exhaust_cutout);
+        }
+    }
+
+    /// The gas solver's state, if one is running.
+    pub fn gas_stats(&self) -> Option<&Arc<GasStats>> {
+        self.gas.as_ref().map(GasFeed::stats)
     }
 
     /// Starts or resumes playback.

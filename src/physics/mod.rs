@@ -7,6 +7,7 @@
 //! - [`thermodynamics`] — Wiebe/Woschni/valve derivatives and the RK4 solver.
 //! - [`engine_block`] — the 720-cell phase ring, firing order, friction and
 //!   manifolds that turn one cylinder into a whole engine.
+//! - [`gas_crew`] — the threads a gas network's substeps are shared among.
 //! - [`gas_duct`] — one-dimensional compressible flow in a variable-area duct;
 //!   not yet wired into the engine.
 //! - [`gas_elements`] — what silencing hardware does inside those ducts.
@@ -22,6 +23,7 @@ pub mod compressor;
 pub mod control;
 pub mod cylinder;
 pub mod engine_block;
+pub mod gas_crew;
 pub mod gas_duct;
 pub mod gas_elements;
 pub mod gas_exhaust;
@@ -31,6 +33,7 @@ pub mod gas_outlet;
 pub mod gas_valve;
 pub mod intake;
 pub mod plumbing;
+pub mod scatter;
 pub mod rotor;
 pub mod thermal;
 pub mod thermodynamics;

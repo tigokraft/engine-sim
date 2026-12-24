@@ -59,7 +59,7 @@ use crate::bench::{DynoMode, EnginePreset};
 use crate::physics::control::{LimiterCut, LimiterMode};
 use crate::physics::engine_block::ManifoldMode;
 use crate::ui::spectrum::SpectrumAnalyzer;
-use crate::ui::telemetry::{Command, Telemetry};
+use crate::ui::telemetry::{Command, GasHealth, Telemetry};
 
 /// Top of the tachometer [rev/min]. Every preset's redline sits below it.
 pub const GAUGE_MAX_RPM: f64 = 9_000.0;
@@ -478,7 +478,9 @@ impl Dashboard {
                 Some(Command::Throttle(-THROTTLE_STEP))
             }
             KeyCode::Char(' ') => Some(Command::ToggleCut),
+            KeyCode::Char('e') | KeyCode::Char('E') => Some(Command::StartEngine),
             KeyCode::Char('m') | KeyCode::Char('M') => Some(Command::ToggleMute),
+            KeyCode::Char('g') | KeyCode::Char('G') => Some(Command::ToggleExhaust),
             KeyCode::Char('v') | KeyCode::Char('V') => {
                 self.cycle_layout_mode();
                 None
@@ -634,6 +636,12 @@ impl Dashboard {
             Span::styled("  ·  ", Style::default().fg(FRAME_COLOR)),
             Span::styled(t.preset_note.clone(), Style::default().fg(INK).italic()),
         ];
+
+        // Next to the name rather than with the other badges, which a narrow
+        // terminal cuts off: this one says what to do about it.
+        if t.stalled {
+            spans.insert(2, badge(" STALLED: E TO START ", Color::Black, HOT));
+        }
 
         // Only the states that are unusual get a badge. A dashboard where
         // everything is lit all the time is a dashboard nobody reads.
@@ -1909,6 +1917,7 @@ impl Dashboard {
                         FRAME_COLOR
                     }),
                 )),
+                exhaust_line(t.audio.gas),
             ])
             .wrap(Wrap { trim: true }),
             stats,
@@ -1927,9 +1936,11 @@ impl Dashboard {
         };
         let mut spans = Vec::new();
         spans.extend(key("↑/W ↓/S", "pedal"));
+        spans.extend(key("E", "start"));
         spans.extend(key("V", "layout"));
         spans.extend(key("TAB", "pane"));
         spans.extend(key("F1-F5", "views"));
+        spans.extend(key("G", "exhaust"));
         spans.extend(key("P", "pull"));
         spans.extend(key("H", "hold"));
         spans.extend(key("+/-", "rpm"));
@@ -2021,6 +2032,24 @@ fn too_small(area: Rect) -> Paragraph<'static> {
         TextLine::from(Span::styled("Q to quit", Style::default().fg(FRAME_COLOR))),
     ])
     .alignment(Alignment::Center)
+}
+
+/// Which exhaust is being heard, and how the gas solver is keeping up.
+fn exhaust_line(gas: Option<GasHealth>) -> TextLine<'static> {
+    let (text, color) = match gas {
+        None => ("exhaust waveguide".to_string(), FRAME_COLOR),
+        Some(gas) if !gas.wanted => ("exhaust waveguide (G: gas)".to_string(), INK),
+        Some(gas) => (
+            format!(
+                "exhaust {} · {:.1}x · {} late",
+                if gas.playing { "gas" } else { "waveguide" },
+                gas.speed,
+                gas.underruns
+            ),
+            if gas.playing { INK } else { WARN },
+        ),
+    };
+    TextLine::from(Span::styled(text, Style::default().fg(color)))
 }
 
 /// Firing frequency: `f = (rpm / 120) * n` for a four-stroke [Hz].

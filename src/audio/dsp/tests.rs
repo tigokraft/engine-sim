@@ -500,17 +500,19 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     // cycle to cycle, so the firing order is not a line: its energy is
     // smeared across a couple of hertz, and a probe sitting on exactly
     // 160 Hz samples one point of that and swings by a quarter on burn
-    // changes far too small to hear. The band is +/- one cycle rate,
-    // which is the spacing of the sidebands the variation puts there.
+    // changes far too small to hear. The band stops at a quarter of the
+    // cycle rate either side: a whole cycle rate away are orders 3.5 and
+    // 4.5, which a dead cylinder raises severalfold (0.0006 to 0.0025 at
+    // 4.5), so a band reaching them measures the lope instead of the loss.
     let f_firing = 8.0 * f_cycle; // 160.0 Hz (order 4.0)
     let firing_band = |buf: &[f32]| -> f32 {
         let mut total = 0.0;
         let mut n = 0;
-        let mut offset = -f_cycle;
-        while offset <= f_cycle + 1e-3 {
+        let mut offset = -0.25 * f_cycle;
+        while offset <= 0.25 * f_cycle + 1e-3 {
             total += magnitude_at(buf, f_firing + offset, FS);
             n += 1;
-            offset += 0.5 * f_cycle;
+            offset += 0.125 * f_cycle;
         }
         total / n as f32
     };
@@ -518,8 +520,9 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     let dead_firing = firing_band(&dead_buf[frames..]);
 
     // A single dead cylinder shows as a missing order component and a lope at the cycle rate
+    // Seven cylinders of eight leave 0.875 of the line.
     assert!(
-        dead_firing < healthy_firing,
+        dead_firing < 0.9 * healthy_firing,
         "dead cylinder must show missing firing order component: dead {dead_firing:.4} < healthy {healthy_firing:.4}"
     );
     assert!(
@@ -723,13 +726,7 @@ fn a_repeated_cycle_settles_to_itself_in_every_table() {
     type Read = fn(&CyclePlayer, f32, f32) -> f32;
     type Truth = fn(&CycleTables, f32) -> f32;
     // Each at a phase where the synthetic cycle is well clear of the default.
-    let fields: [(&str, f32, Read, Truth); 5] = [
-        (
-            "intake slope",
-            0.34,
-            CyclePlayer::intake_slope_at,
-            CycleTables::intake_slope_at,
-        ),
+    let fields: [(&str, f32, Read, Truth); 4] = [
         (
             "exhaust valve area",
             0.16,
@@ -856,60 +853,6 @@ fn starvation_keeps_the_engine_running() {
     assert!(
         low < 0.05 * amplitude && high > 0.5 * amplitude,
         "starved playback stopped swinging: {low} to {high}"
-    );
-}
-
-#[test]
-fn the_induction_derivative_is_not_a_staircase() {
-    // The water hammer at valve closing is driven by `dmdot/dt`. Taking
-    // that by differencing the *interpolated* flow sample to sample
-    // differentiates a piecewise-linear signal, and the result is constant
-    // between table points and steps at every one of them. A staircase is a
-    // train of discontinuities at `CYCLE_TABLE` times the cycle rate — 3.2
-    // kHz at 3000 rpm — and it lands most of its energy in the band the
-    // induction note occupies.
-    //
-    // Differencing the table and interpolating that instead keeps the
-    // derivative inside the bandwidth the table carries, which is what this
-    // measures: the excitation's energy above the table's own Nyquist,
-    // against its energy below.
-    let snapshot = loaded_snapshot();
-    let tables = CycleTables::from_snapshot(&snapshot);
-    let cycle_hz = snapshot.rpm / 120.0;
-    let table_nyquist = 0.5 * CYCLE_TABLE as f32 * cycle_hz;
-
-    // Play the slope back the way the synth does, for one whole cycle.
-    let samples = (FS / cycle_hz) as usize;
-    let slope: Vec<f32> = (0..samples)
-        .map(|i| tables.intake_slope_at(i as f32 / samples as f32) * cycle_hz)
-        .collect();
-
-    let band = |lo: f32, hi: f32| {
-        let mut total = 0.0f64;
-        let mut hz = lo;
-        while hz < hi {
-            let m = {
-                let (mut re, mut im) = (0.0f64, 0.0f64);
-                for (n, &x) in slope.iter().enumerate() {
-                    let phase = TAU * hz * n as f32 / FS;
-                    re += x as f64 * phase.cos() as f64;
-                    im -= x as f64 * phase.sin() as f64;
-                }
-                (re * re + im * im).sqrt() / slope.len() as f64
-            };
-            total += m * m;
-            hz += cycle_hz;
-        }
-        total.sqrt()
-    };
-
-    let inside = band(cycle_hz, table_nyquist);
-    let outside = band(table_nyquist, 4.0 * table_nyquist);
-    let leak_db = 20.0 * (outside / inside.max(1e-30)).log10();
-    assert!(
-        leak_db < -20.0,
-        "the induction derivative put {leak_db:.1} dB above the table's own \
-         Nyquist, which is a staircase and not a rate"
     );
 }
 
@@ -1585,11 +1528,9 @@ fn combustion_variation_draws_match_the_requested_sigma() {
     let spacing = 1.0 / 8.0;
 
     let n = 40_000;
-    let mut amplitudes = Vec::with_capacity(n);
     let mut phases = Vec::with_capacity(n);
     for _ in 0..n {
         synth.reroll_variation(0, depth);
-        amplitudes.push(synth.variation[0].amplitude_scale);
         phases.push(synth.variation[0].phase_offset);
     }
 
@@ -1599,21 +1540,9 @@ fn combustion_variation_draws_match_the_requested_sigma() {
         let var = v.iter().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / n;
         (mean as f32, var.sqrt() as f32)
     };
-
-    // Amplitude: unbiased around nominal, with the requested spread (reduced
-    // to the stochastic remainder, half the total depth). The tolerance on
-    // the mean is three standard errors of the estimator itself, sigma/sqrt(n).
-    let amplitude_sigma = 0.5 * depth;
-    let standard_error = amplitude_sigma / (n as f32).sqrt();
-    let (mean, sigma) = stats(&amplitudes);
-    assert!(
-        (mean - 1.0).abs() < 3.0 * standard_error,
-        "amplitude draw is biased: {mean}"
-    );
-    assert!(
-        (sigma - amplitude_sigma).abs() < 0.004,
-        "amplitude sigma {sigma}, want {amplitude_sigma}"
-    );
+    // The tolerance on the mean is three standard errors of the estimator
+    // itself, sigma/sqrt(n).
+    let standard_error = depth / (n as f32).sqrt();
 
     // Phase: sigma is the depth as a fraction of the firing interval, so at
     // 8 % on a V8 it is 8 % of 45 crank degrees — about 3.6 degrees.
@@ -1629,15 +1558,11 @@ fn combustion_variation_draws_match_the_requested_sigma() {
     );
 
     // Nothing ever escapes the guard rails.
-    assert!(amplitudes.iter().all(|a| (1.0 - CCV_MAX_AMPLITUDE_EXCURSION
-        ..=1.0 + CCV_MAX_AMPLITUDE_EXCURSION)
-        .contains(a)));
     let bound = CCV_MAX_PHASE_FRACTION * spacing;
     assert!(phases.iter().all(|p| p.abs() <= bound));
 
     // Zero depth is the nominal cycle, exactly.
     synth.reroll_variation(0, 0.0);
-    assert_eq!(synth.variation[0].amplitude_scale, 1.0);
     assert_eq!(synth.variation[0].phase_offset, 0.0);
 }
 
@@ -2872,7 +2797,14 @@ fn a_cold_engine_carries_a_louder_mechanical_floor() {
         render(&mut synth, 48_000);
         rms(&render(&mut synth, 48_000))
     };
-    let cold_floor = floor(&cold);
+    // The floor also carries the combustion rise ringing the block, and a
+    // cold charge burns slower: with friction taken out of both, the cold
+    // snapshot renders at a sixth of the warm one (0.00024 against 0.0014),
+    // which hides what the oil does. So the burn is held at the warm one and
+    // only the friction is the cold engine's.
+    let mut cold_oil = hot;
+    cold_oil.friction_mep = cold.friction_mep;
+    let cold_floor = floor(&cold_oil);
     let hot_floor = floor(&hot);
     assert!(
         cold_floor > 1.10 * hot_floor,
@@ -3513,4 +3445,23 @@ fn wastegate_chatter_appears_only_while_the_gate_is_actually_moving() {
 #[test]
 fn zzz_print_snapshot_size() {
     eprintln!("size = {}", std::mem::size_of::<EngineSnapshot>());
+}
+
+/// Trumpets stand over their own cylinders: a bank's are a bore spacing apart
+/// along the crank, and no two of an engine's are at one point.
+#[test]
+fn every_open_trumpet_has_its_own_place() {
+    let preset = crate::bench::EnginePreset::flat_plane_v8();
+    let block = preset.block(crate::environment::Environment::default());
+    let config = preset.synth_config(&block, 48_000.0);
+    let places = trumpet_positions(&config);
+    assert_eq!(places.len(), 8);
+    for (i, a) in places.iter().enumerate() {
+        for b in &places[..i] {
+            let gap = (a[0] - b[0]).hypot(a[1] - b[1]);
+            assert!(gap > 0.9 * preset.bore_spacing, "{a:?} and {b:?}");
+        }
+    }
+    let synth = EngineSynth::new(config);
+    assert_eq!(synth.propagation.other_intake_paths.len(), 7);
 }

@@ -636,8 +636,17 @@ fn cranking_speed_ripples_on_compression_and_never_settles() {
             "{} stalled the starter on its own compression",
             preset.name
         );
+        // Twelve compressions overlap so closely that they nearly cancel: the
+        // V12 ripples 2.7 % of its speed, and 2.6 % at a 0.1 degree substep,
+        // against 6 % for the V10 and 15 % for a V8. A torque averaged over
+        // the cycle would still leave it flat.
+        let least = if preset.firing.len() >= 12 {
+            0.015
+        } else {
+            0.04
+        };
         assert!(
-            hi - lo > 0.04 * mean,
+            hi - lo > least * mean,
             "{} cranked at a flat {mean:.0} rpm: {lo:.0}..{hi:.0}",
             preset.name
         );
@@ -994,26 +1003,32 @@ fn a_big_overlap_cam_fails_to_settle_at_idle() {
          {lopey_overlap:.0} deg"
     );
 
-    // The stock cam settles: the governor finds the speed and holds it.
-    assert_eq!(
-        stock_hunt.period, 0.0,
-        "a stock cam must settle, not hunt: {:.2} s at {:.0} rpm peak to peak",
-        stock_hunt.period, stock_hunt.amplitude
-    );
+    // The stock cam holds its target. It cannot hold still: no two firings
+    // are alike, so the trace always wanders and the hunt detector always has
+    // something to time. What settled means here is that every frame of it
+    // stays close to the speed asked for.
+    let target = EnginePreset::cross_plane_v8().idle;
+    let off = stock_rpms
+        .iter()
+        .map(|r| (r - target).abs())
+        .fold(0.0, f64::max);
     assert!(
-        swing(&stock_rpms) < 15.0,
-        "a settled idle must hold its speed: {:.1} rpm peak to peak",
-        swing(&stock_rpms)
+        off < 0.1 * target,
+        "a stock cam must hold its idle: {off:.0} rpm off {target:.0}, \
+         hunting {:.2} Hz",
+        stock_hunt.hunt_hz()
     );
 
-    // The big cam does not. Same target, same gains, and it hunts instead.
+    // The big cam does not. Same target, same gains, and it swings several
+    // times as far. Over ten scatter seeds the ratio ran from 2.5 to 3.2,
+    // and the stock cam against itself across those seeds never past 1.4.
     assert!(
         lopey_hunt.period > 0.0,
         "a big overlap cam must enter a limit cycle at the same idle target"
     );
     assert!(
-        swing(&lopey_rpms) > 4.0 * swing(&stock_rpms),
-        "the lope must be a different thing from the stock idle's ripple, not a \
+        swing(&lopey_rpms) > 2.0 * swing(&stock_rpms),
+        "the lope must be a different thing from the stock idle's scatter, not a \
          louder one: {:.1} rpm against {:.1}",
         swing(&lopey_rpms),
         swing(&stock_rpms)
@@ -1077,11 +1092,6 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
         (rpms, driveline.idle_hunt)
     };
 
-    let swing = |rpms: &[f64]| -> f64 {
-        let hi = rpms.iter().cloned().fold(f64::MIN, f64::max);
-        let lo = rpms.iter().cloned().fold(f64::MAX, f64::min);
-        hi - lo
-    };
     let mean = |rpms: &[f64]| rpms.iter().sum::<f64>() / rpms.len() as f64;
 
     let (side_rpms, _side_hunt) = idle(crate::physics::rotor::side_port(), 30.0);
@@ -1095,6 +1105,13 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
         mean(&side_rpms)
     );
 
+    // The spread about the mean, which one stray cycle cannot set the way it
+    // sets the extremes.
+    let spread = |rpms: &[f64]| {
+        let m = mean(rpms);
+        (rpms.iter().map(|r| (r - m).powi(2)).sum::<f64>() / rpms.len() as f64).sqrt()
+    };
+
     // The peripheral port does not settle at that idle. This preset's
     // reversion model does not merely hunt for it — see
     // `crate::physics::rotor::peripheral_port`'s own doc comment — it
@@ -1103,15 +1120,19 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
     // "does not settle"; a collapse to the stall floor is accepted
     // alongside a wide limit cycle because both are the same failure,
     // not two different ones.
+    //
+    // Combustion scatter gives the side port a floor of its own. Over ten
+    // scatter seeds the peripheral port's spread was 2.1 to 2.5 times the
+    // side port's, and one port against itself never past 1.2.
     let not_settled = peripheral_rpms.iter().all(|&r| r <= STALL_RPM + 1.0)
-        || swing(&peripheral_rpms) > 4.0 * swing(&side_rpms);
+        || spread(&peripheral_rpms) > 1.6 * spread(&side_rpms);
     assert!(
         not_settled,
-        "a peripheral port must not hold the idle a side port does: side swings {:.1} rpm \
-         around {:.0}, peripheral swings {:.1} rpm around {:.0}",
-        swing(&side_rpms),
+        "a peripheral port must not hold the idle a side port does: side spreads {:.1} rpm \
+         around {:.0}, peripheral spreads {:.1} rpm around {:.0}",
+        spread(&side_rpms),
         mean(&side_rpms),
-        swing(&peripheral_rpms),
+        spread(&peripheral_rpms),
         mean(&peripheral_rpms)
     );
 }
@@ -1169,7 +1190,7 @@ fn a_cold_engine_idles_above_a_warm_one_and_converges() {
 
     let mut block = preset.block(Environment::default());
     block.cold_start();
-    let mut driveline = Driveline::new(&preset);
+    let mut driveline = Driveline::cranking(&preset, &mut block);
 
     // Ten seconds of a cold start: the governor is holding a fast idle.
     let idle_for = |block: &mut EngineBlock, driveline: &mut Driveline, seconds: f64| {
@@ -1801,12 +1822,19 @@ fn the_diesel_pressure_trace_spikes_before_it_humps() {
     let preset = EnginePreset::turbo_diesel_four();
     let (trace, ignition) = combustion_overpressure(&preset, rpm);
     let slope = |k: usize| trace[k] - trace[k - 1];
+    // Only while the valves are shut. The motored line is the polytrope from
+    // intake closing, so outside that window the overpressure is not
+    // combustion, and its steepest step there (3.2 bar/deg) is above the
+    // single-stage burn's own 2.3.
+    let closed = preset.model.valves.intake.close_angle().to_degrees().ceil() as usize + 1
+        ..preset.model.valves.exhaust.open_angle.to_degrees() as usize;
 
     // The spike: the steepest pressure rise of the whole cycle lands within
     // a few degrees of the angle the Arrhenius integral picked, not at the
     // injector opening and not at top dead centre by coincidence.
     let (spike_at, spike_rate) =
-        (1..PHASE_CELLS)
+        closed
+            .clone()
             .map(|k| (k as f64, slope(k)))
             .fold(
                 (0.0, f64::MIN),
@@ -1856,7 +1884,7 @@ fn the_diesel_pressure_trace_spikes_before_it_humps() {
         ..diesel
     });
     let (flat, _) = combustion_overpressure(&single_stage, rpm);
-    let flat_rate = (1..PHASE_CELLS)
+    let flat_rate = closed
         .map(|k| flat[k] - flat[k - 1])
         .fold(f64::MIN, f64::max);
     // The margin used to be at least 2x; `docs/TURBO_PLAN.md`'s TB6 gave
@@ -2216,6 +2244,67 @@ fn gt3_cup_collection_contains_valid_race_engines() {
     assert_eq!(cup_997.redline, 8_500.0);
 }
 
+/// Runs a driveline for `seconds` and returns the speeds over the last five.
+fn last_five_seconds(driveline: &mut Driveline, block: &mut EngineBlock, seconds: f64) -> Vec<f64> {
+    let dt = 1.0 / 480.0;
+    let frames = (seconds / dt) as usize;
+    let mut rpms = Vec::new();
+    for frame in 0..frames {
+        driveline.update(block, dt);
+        block.update(dt, driveline.rpm);
+        if frame as f64 * dt >= seconds - 5.0 {
+            rpms.push(driveline.rpm);
+        }
+    }
+    rpms
+}
+
+#[test]
+fn a_warm_engine_idles_on_its_target() {
+    // A big plenum and individual bodies: the two air paths that hunted.
+    for preset in [
+        EnginePreset::cross_plane_v8(),
+        EnginePreset::ferrari_458_gt3(),
+    ] {
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::new(&preset);
+        let rpms = last_five_seconds(&mut driveline, &mut block, 30.0);
+        let mean = rpms.iter().sum::<f64>() / rpms.len() as f64;
+        let low = rpms.iter().cloned().fold(f64::MAX, f64::min);
+        let high = rpms.iter().cloned().fold(f64::MIN, f64::max);
+        assert!(
+            (mean / preset.idle - 1.0).abs() < 0.05,
+            "{} idles at {mean:.0} against {:.0}",
+            preset.name,
+            preset.idle
+        );
+        assert!(
+            high - low < 0.10 * preset.idle,
+            "{} hunts between {low:.0} and {high:.0}",
+            preset.name
+        );
+    }
+}
+
+#[test]
+fn a_big_single_starts_from_cold() {
+    let preset = EnginePreset::big_single();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 3) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    assert!(!driveline.starter.engaged, "never caught");
+    assert!(
+        driveline.rpm > preset.idle,
+        "caught and fell to {:.0} rpm",
+        driveline.rpm
+    );
+}
+
 /// An engine file that names no valve count has one valve of each kind, and
 /// saving it names none; a named count survives the round trip.
 #[test]
@@ -2242,7 +2331,160 @@ fn the_bmw_s65_file_is_the_engine_bmw_describes() {
     assert_eq!(preset.model.valves.intake.count, 2);
     assert_eq!(preset.model.valves.exhaust.count, 2);
     let gaps = preset.firing.bank_gaps(0);
-    assert!(gaps.iter().any(|gap| (gap - gaps[0]).abs() > 1.0), "{gaps:?}");
+    assert!(
+        gaps.iter().any(|gap| (gap - gaps[0]).abs() > 1.0),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn an_unfuelled_engine_coasts_to_rest_once_the_starter_is_off() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    block.ecu.limiter_cut_type = LimiterCut::Fuel;
+    block.ecu.redline = 1.0;
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..480 {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    driveline.starter.engaged = false;
+    for _ in 0..(480 * 10) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(
+        driveline.rpm < 1.0,
+        "an engine with no fuel was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn an_unfuelled_engine_never_catches_and_keeps_its_starter_engaged() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    block.ecu.limiter_cut_type = LimiterCut::Fuel;
+    block.ecu.redline = 1.0;
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(
+        !driveline.starter.caught,
+        "an engine with no fuel was caught"
+    );
+    assert!(
+        driveline.starter.engaged,
+        "the starter was released with no fuel"
+    );
+}
+
+#[test]
+fn a_fuelled_engine_starts_and_releases_its_starter() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(!driveline.starter.engaged, "the starter never released");
+    assert!(block.is_firing(), "released an engine that is not firing");
+    assert!(
+        driveline.rpm > STALL_RPM,
+        "started and then fell to {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn a_stalled_engine_restarts_from_warm() {
+    let dt = 1.0 / 480.0;
+    for preset in EnginePreset::catalogue() {
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::cranking(&preset, &mut block);
+        let run = |driveline: &mut Driveline, block: &mut EngineBlock, seconds: f64| {
+            for _ in 0..(seconds / dt) as usize {
+                driveline.update(block, dt);
+                block.update(dt, driveline.rpm);
+            }
+        };
+        run(&mut driveline, &mut block, 5.0);
+
+        block.ecu.nudge_spark_trim(-2.0);
+        let healthy = block.ecu.clone();
+        block.ecu.limiter_mode = LimiterMode::HardCut;
+        block.ecu.limiter_cut_type = LimiterCut::Fuel;
+        block.ecu.redline = 1.0;
+        run(&mut driveline, &mut block, 10.0);
+        assert!(driveline.rpm < 1.0, "{} never stalled", preset.name);
+        block.ecu = healthy;
+
+        let oil = block.thermal.oil_temperature();
+        let trim = block.ecu.spark_trim;
+        driveline.start_engine(&preset, &mut block);
+        assert!(driveline.starter.engaged, "{} did not crank", preset.name);
+        assert_eq!(block.thermal.oil_temperature(), oil, "{}", preset.name);
+        assert_eq!(block.ecu.spark_trim, trim, "{}", preset.name);
+
+        run(&mut driveline, &mut block, 5.0);
+        assert!(
+            !driveline.starter.engaged && driveline.rpm > STALL_RPM,
+            "{} did not restart: {:.0} rpm",
+            preset.name,
+            driveline.rpm
+        );
+    }
+}
+
+#[test]
+fn the_start_key_does_nothing_to_a_running_engine() {
+    let preset = EnginePreset::inline_four();
+    let mut block = preset.block(Environment::default());
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    let rpm = driveline.rpm;
+
+    driveline.start_engine(&preset, &mut block);
+
+    assert!(!driveline.starter.engaged, "meshed with a running engine");
+    assert_eq!(driveline.rpm, rpm);
+}
+
+/// BMW puts one air collector over the S65's eight throttle bodies, so no stack
+/// of it opens on the outside air and one inlet is all a listener can hear.
+#[test]
+fn the_bmw_s65_breathes_through_one_air_collector() {
+    let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    let collector = preset.intake.airbox.expect("an air collector");
+    let inlet = preset.intake.snorkel.expect("an inlet duct");
+    assert!(
+        collector.area > inlet.area,
+        "the box is wider than its inlet"
+    );
+    let litres = collector.area * collector.length * 1e3;
+    let swept = preset.model.geometry.displacement() * preset.firing.len() as f64 * 1e3;
+    assert!(litres > swept, "{litres} l of box for {swept} l of engine");
 }
 
 /// Secondary pipes are kept by an engine file, not dropped on loading it.

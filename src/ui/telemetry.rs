@@ -42,6 +42,8 @@ pub enum Command {
     SelectPreset(usize),
     /// Toggle audio mute by pausing the output stream.
     ToggleMute,
+    /// Choose between the gas exhaust and the waveguide.
+    ToggleExhaust,
     /// Shut down: stop the stream, then the thread.
     Quit,
     /// Set dyno loading mode directly.
@@ -64,6 +66,8 @@ pub enum Command {
     CycleLimiterCut,
     /// Toggle cylinder health for cylinder index.
     ToggleCylinder(usize),
+    /// Put the starter back on an engine that has stopped.
+    StartEngine,
 }
 
 /// Something that happened to the simulation which the dashboard should show.
@@ -238,6 +242,21 @@ pub struct AudioHealth {
     pub errors: u64,
     /// Whether the device has gone away.
     pub disconnected: bool,
+    /// The live gas exhaust, if one is running.
+    pub gas: Option<GasHealth>,
+}
+
+/// The live gas exhaust, as far as the dashboard needs to know.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GasHealth {
+    /// The user has asked for it.
+    pub wanted: bool,
+    /// It is what is being heard, rather than the waveguide.
+    pub playing: bool,
+    /// Solver speed against real time, zero until measured.
+    pub speed: f32,
+    /// Times it has fallen behind playback.
+    pub underruns: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +285,8 @@ pub struct Telemetry {
 
     /// Crankshaft speed [rev/min].
     pub rpm: f64,
+    /// Stopped with the starter out, so the start key is what it needs.
+    pub stalled: bool,
     /// Throttle actually applied [-].
     pub throttle: f64,
     /// Where the pedal is being asked to go [-].
@@ -423,6 +444,7 @@ impl Default for Telemetry {
             banks: 0,
             redline: 7_000.0,
             rpm: 0.0,
+            stalled: false,
             throttle: 0.0,
             throttle_target: 0.0,
             manual_cut: false,

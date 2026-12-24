@@ -277,6 +277,15 @@ impl WiebeProfile {
 // Knock: Livengood-Wu autoignition integral
 // ---------------------------------------------------------------------------
 
+/// Fraction of the fresh charge burnt at which no end gas is left to
+/// autoignite [-].
+///
+/// A modelling convention, not a measured limit, and not checked against a
+/// published source: 0.95 is taken as the end of the burn. It has to be below
+/// one, because a Wiebe curve approaches complete combustion and never gets
+/// there, and the integral would otherwise run on to exhaust valve opening.
+const END_GAS_SPENT: f64 = 0.95;
+
 /// Livengood-Wu autoignition accumulator.
 ///
 /// ```text
@@ -1616,6 +1625,24 @@ impl CycleLatch {
         self.pressure * (self.volume / volume.max(1e-12)).powf(self.gamma)
     }
 
+    /// Share of a step, over which the burnt fraction went from `from` to
+    /// `to`, that still had end gas to autoignite [-].
+    ///
+    /// The residual is burnt gas already, so [`END_GAS_SPENT`] is of the fresh
+    /// charge alone. A step that reaches it counts only the part before it,
+    /// taking the burn as linear across one step: all or nothing would leave
+    /// the integral hanging on where the substeps happen to fall.
+    fn end_gas_share(&self, from: f64, to: f64) -> f64 {
+        let spent = self.dilution + (1.0 - self.dilution) * END_GAS_SPENT;
+        if to <= spent {
+            1.0
+        } else if from >= spent {
+            0.0
+        } else {
+            (spent - from) / (to - from)
+        }
+    }
+
     /// Unburned end-gas temperature at the current pressure [K].
     ///
     /// The end gas is compressed isentropically by the flame ahead of it, so it
@@ -1624,6 +1651,22 @@ impl CycleLatch {
     pub fn end_gas_temperature(&self, pressure: f64) -> f64 {
         let exponent = (self.gamma - 1.0) / self.gamma;
         self.temperature * (pressure.max(1.0) / self.pressure.max(1.0)).powf(exponent)
+    }
+
+    /// [`Self::end_gas_temperature`] with the specific heats the cylinder
+    /// compresses by, which fall as the gas heats:
+    /// `d(ln T) = (R/c_p) d(ln P)`, integrated from IVC in midpoint steps. In
+    /// logarithms the steps are exact for a constant `c_p`, so their error is
+    /// only what `c_p` changes by across one.
+    pub fn knock_end_gas_temperature(&self, pressure: f64, mixture: &GasMixture) -> f64 {
+        const STEPS: usize = 4;
+        let x = self.dilution;
+        let step = (pressure.max(1.0) / self.pressure.max(1.0)).ln() / STEPS as f64;
+        let exponent = |t: f64| mixture.r(x) / mixture.cp(t, x);
+        (0..STEPS).fold(self.temperature, |t, _| {
+            let middle = t * (0.5 * step * exponent(t)).exp();
+            t * (step * exponent(middle)).exp()
+        })
     }
 }
 
@@ -1974,12 +2017,11 @@ impl CylinderModel {
         // --- autoignition -----------------------------------------------------
         // Only the unburned pocket can autoignite, and only while the cylinder
         // is sealed: once the exhaust cracks open the end gas is gone.
-        let dknock = if cyl.burned_fraction < 0.999
-            && st.latch.fuel_mass > 0.0
-            && !self.valves.in_gas_exchange(theta)
-        {
-            self.knock
-                .dknock_dt(pressure, st.latch.end_gas_temperature(pressure))
+        let dknock = if st.latch.fuel_mass > 0.0 && !self.valves.in_gas_exchange(theta) {
+            self.knock.dknock_dt(
+                pressure,
+                st.latch.knock_end_gas_temperature(pressure, mixture),
+            )
         } else {
             0.0
         };
@@ -2814,7 +2856,10 @@ impl Rk4Solver {
         );
         out.cylinder.mass += weight(k1.dmass, k2.dmass, k3.dmass, k4.dmass);
         out.cylinder.burned_fraction += weight(k1.dburned, k2.dburned, k3.dburned, k4.dburned);
-        out.knock_integral += weight(k1.dknock, k2.dknock, k3.dknock, k4.dknock);
+        out.knock_integral += st
+            .latch
+            .end_gas_share(st.cylinder.burned_fraction, out.cylinder.burned_fraction)
+            * weight(k1.dknock, k2.dknock, k3.dknock, k4.dknock);
 
         out.cylinder.sanitize();
         out.knock_integral = out.knock_integral.max(0.0);

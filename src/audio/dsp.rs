@@ -54,7 +54,8 @@
 //! reason why:
 //!
 //! - A fixed firing table produces an impulse train periodic to the sample,
-//!   which no machine is. [`CycleVariation`] jitters amplitude and phase.
+//!   which no machine is. [`CycleVariation`] jitters the phase; how hard each
+//!   cycle fires is the physics' own scatter, read off each blowdown pressure.
 //! - A lossless waveguide excited a handful of times a second flanges rather
 //!   than resonates. Nothing closes it down by schedule any more: the wall loss
 //!   follows `alpha(f)`, the mouth sheds vorticity into its own jet, and the
@@ -90,6 +91,7 @@ use std::f32::consts::TAU;
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
+use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
@@ -149,8 +151,8 @@ pub const REFERENCE_INTAKE_FLOW: f32 = 0.20;
 
 /// Reference acoustic pressure scale for intake network excitations [Pa].
 ///
-/// Induction rarefactions (-c * mdot / A) and valve-closing water hammer pulses
-/// range from 10 to 40 kPa; 50 kPa normalises radiated mouth pressure to unity.
+/// Induction rarefactions (-c * mdot / A) range from 10 to 40 kPa; 50 kPa
+/// normalises radiated mouth pressure to unity.
 pub const REFERENCE_INTAKE_PRESSURE: f32 = 5.0e4;
 
 /// Friction mean effective pressure that maps to a full mechanical noise floor [Pa].
@@ -906,8 +908,7 @@ pub struct SynthConfig {
     pub exhaust_valve_count: u32,
     /// Standard deviation of cycle-to-cycle variation at the threshold speed [-].
     ///
-    /// See [`CCV_THRESHOLD_RPM`]. Applied to both the blowdown amplitude and the
-    /// firing phase.
+    /// See [`CCV_THRESHOLD_RPM`]. Applied to the firing phase.
     pub combustion_variation_min: f64,
     /// Standard deviation of cycle-to-cycle variation at idle and below [-].
     pub combustion_variation_max: f64,
@@ -1378,20 +1379,6 @@ struct CycleTables {
     /// puts its energy where a stiff lump of iron will answer, while the same
     /// force arriving slowly does not. Combustion noise is this table.
     pressure_slope: [f32; CYCLE_TABLE],
-    /// Rate of change of intake port flow per unit of cycle [kg/s].
-    ///
-    /// `dmdot/dtheta` in the cycle's own units, the exact counterpart of
-    /// [`Self::pressure_slope`] and for the same reason: the water hammer at
-    /// valve closing is driven by how fast the column is stopped, and taking
-    /// that rate by differencing the *interpolated* flow sample to sample
-    /// differentiates a piecewise-linear signal. The result is a staircase —
-    /// constant between table points and stepping at every one of them — and a
-    /// staircase is a train of discontinuities at `CYCLE_TABLE` times the cycle
-    /// rate, which is 3.2 kHz at 3000 rpm and lands most of its energy in the
-    /// band the induction note is supposed to occupy. Differencing the table
-    /// and interpolating *that* keeps the derivative inside the bandwidth the
-    /// table actually carries.
-    intake_slope: [f32; CYCLE_TABLE],
     /// Effective exhaust valve flow area over the cycle [m^2].
     ///
     /// Not an excitation: a boundary condition. This is what the head of a
@@ -1418,7 +1405,6 @@ impl Default for CycleTables {
             launch_flux: 0.0,
             intake: [0.0; CYCLE_TABLE],
             pressure_slope: [0.0; CYCLE_TABLE],
-            intake_slope: [0.0; CYCLE_TABLE],
             exhaust_valve_area: [0.0; CYCLE_TABLE],
             intake_valve_area: [0.0; CYCLE_TABLE],
             exhaust_flow: [0.0; CYCLE_TABLE],
@@ -1466,14 +1452,6 @@ impl CycleTables {
             *slope = 0.5 * (next - previous) * CYCLE_TABLE as f32;
         }
 
-        // Central difference on the induction trace, wrapping like the cycle.
-        let mut intake_slope = [0.0f32; CYCLE_TABLE];
-        for (k, slope) in intake_slope.iter_mut().enumerate() {
-            let next = snapshot.intake_port_flow[(k + 1) % CYCLE_TABLE];
-            let previous = snapshot.intake_port_flow[(k + CYCLE_TABLE - 1) % CYCLE_TABLE];
-            *slope = 0.5 * (next - previous) * CYCLE_TABLE as f32;
-        }
-
         Self {
             exhaust,
             launch_flux: crate::audio::filters::speed_of_sound(
@@ -1483,7 +1461,6 @@ impl CycleTables {
             ) * peak_flow,
             intake: snapshot.intake_port_flow,
             pressure_slope,
-            intake_slope,
             exhaust_valve_area: snapshot.exhaust_valve_area,
             intake_valve_area: snapshot.intake_valve_area,
             exhaust_flow: snapshot.exhaust_port_flow,
@@ -1503,7 +1480,6 @@ impl CycleTables {
             launch_flux,
             intake,
             pressure_slope,
-            intake_slope,
             exhaust_valve_area,
             intake_valve_area,
             exhaust_flow,
@@ -1513,7 +1489,6 @@ impl CycleTables {
             (&mut self.exhaust, exhaust),
             (&mut self.intake, intake),
             (&mut self.pressure_slope, pressure_slope),
-            (&mut self.intake_slope, intake_slope),
             (&mut self.exhaust_valve_area, exhaust_valve_area),
             (&mut self.intake_valve_area, intake_valve_area),
             (&mut self.exhaust_flow, exhaust_flow),
@@ -1559,12 +1534,6 @@ impl CycleTables {
     #[inline(always)]
     fn pressure_slope_at(&self, phase: f32) -> f32 {
         Self::read(&self.pressure_slope, phase)
-    }
-
-    /// Intake port flow slope at a cycle phase measured from EVO [kg/s/cycle].
-    #[inline(always)]
-    fn intake_slope_at(&self, phase: f32) -> f32 {
-        Self::read(&self.intake_slope, phase)
     }
 
     /// Effective exhaust valve area at a cycle phase measured from EVO [m^2].
@@ -1677,14 +1646,6 @@ impl CyclePlayer {
         a + (b - a) * blend
     }
 
-    /// Intake port flow slope at a cycle phase measured from EVO [kg/s/cycle].
-    #[inline(always)]
-    fn intake_slope_at(&self, phase: f32, blend: f32) -> f32 {
-        let a = self.previous.intake_slope_at(phase);
-        let b = self.current.intake_slope_at(phase);
-        a + (b - a) * blend
-    }
-
     /// Effective exhaust valve area at a cycle phase measured from EVO [m^2].
     #[inline(always)]
     fn exhaust_valve_area_at(&self, phase: f32, blend: f32) -> f32 {
@@ -1758,14 +1719,13 @@ impl CyclePlayer {
 /// physical object makes, and the ear is extremely good at hearing it: the
 /// spectrum is a perfect harmonic comb with no skirt on any partial, which is
 /// the signature of a synthesiser rather than a machine. Jittering the timing
-/// broadens each partial; jittering the amplitude puts a slow wander on the
-/// envelope. Together they are the lope.
+/// broadens each partial. The wander in the envelope is not drawn here: the
+/// physics varies each cylinder's work per cycle and it arrives in the
+/// blowdown pressure the snapshot carries.
 ///
 /// The draw is bounded, not truly Gaussian — see [`Noise::next_gaussian`].
 #[derive(Debug, Clone, Copy)]
 struct CycleVariation {
-    /// Multiplier on this cylinder's next blowdown amplitude [-].
-    amplitude_scale: f32,
     /// Signed offset on the phase this cylinder reads the cycle at [-].
     ///
     /// Zero-mean, in cycle fraction. A slower burn peaks later and is still at
@@ -1776,12 +1736,9 @@ struct CycleVariation {
 }
 
 impl Default for CycleVariation {
-    /// The nominal cycle: full amplitude, dead on the firing table.
+    /// The nominal cycle: dead on the firing table.
     fn default() -> Self {
-        Self {
-            amplitude_scale: 1.0,
-            phase_offset: 0.0,
-        }
+        Self { phase_offset: 0.0 }
     }
 }
 
@@ -1800,9 +1757,6 @@ impl Default for CycleVariation {
 /// schedule to delay any more, so the retard has gone and only the variation —
 /// which is the audible half, and the only stochastic one — is left.
 const CCV_MAX_PHASE_FRACTION: f32 = 0.3;
-
-/// Widest amplitude excursion allowed, as a fraction of nominal [-].
-const CCV_MAX_AMPLITUDE_EXCURSION: f32 = 0.75;
 
 // ---------------------------------------------------------------------------
 // Mechanical noise floor
@@ -3433,6 +3387,8 @@ pub struct EngineSynth {
     launch_primed: bool,
     intake_network: IntakeNetwork,
     intake_excitations: Vec<f32>,
+    /// What each intake mouth radiates this sample.
+    intake_mouths: Vec<f32>,
     /// What the block's structural path is multiplied by on the way into the
     /// mix.
     block_gain: f32,
@@ -3468,6 +3424,13 @@ pub struct EngineSynth {
     tailpipe_pressures: Vec<f32>,
     /// The gas solver's exhaust, which then plays instead of the waveguide's.
     gas: Option<GasPath>,
+    /// The same solved on another thread as the engine runs, crossfaded with
+    /// the waveguide's.
+    live: Slot,
+    /// The intake's gain in pascals, for when a live gas exhaust plays.
+    live_intake: f32,
+    /// What backfire and anti-lag put into each bank's pipe this sample [Pa].
+    pops: [f32; MAX_BANKS],
 
     /// Master-cycle phase over 720 crank degrees, as a fraction of [`PHASE_ONE`].
     ///
@@ -3512,7 +3475,7 @@ pub struct EngineSynth {
     /// Allocated once at construction — the only heap the synth owns besides the
     /// delay lines, and like them it is never resized.
     variation: Vec<CycleVariation>,
-    /// Gaussian sigma currently applied to amplitude and phase [-].
+    /// Gaussian sigma currently applied to the firing phase [-].
     ///
     /// Recomputed at the control rate and read by the firing path, so a firing
     /// never has to work out the schedule for itself.
@@ -3540,6 +3503,32 @@ pub struct EngineSynth {
     combustion_scale: f32,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
+}
+
+/// Where each cylinder's open trumpet is [m], about the intake position.
+///
+/// Along the crank they are one bore spacing apart, in the order of the
+/// cylinders on their bank. Across it no engine here says, so neighbouring
+/// banks are taken a bore spacing apart too.
+fn trumpet_positions(config: &SynthConfig) -> Vec<[f64; 3]> {
+    let spacing = config.structure.bore_spacing;
+    let [x, y, z] = config.aperture_positions.intake;
+    let centred = |k: usize, n: usize| (k as f64 - (n as f64 - 1.0) / 2.0) * spacing;
+    let banks = config.bank_count.max(1);
+    config
+        .cylinders
+        .iter()
+        .enumerate()
+        .map(|(i, tap)| {
+            let along = config.cylinders[..i].iter().filter(|c| c.bank == tap.bank);
+            let of = config.cylinders.iter().filter(|c| c.bank == tap.bank);
+            [
+                x + centred(tap.bank.min(banks - 1), banks),
+                y - centred(along.count(), of.count()),
+                z,
+            ]
+        })
+        .collect()
 }
 
 impl EngineSynth {
@@ -3632,6 +3621,23 @@ impl EngineSynth {
             })
             .max(1e-4) as f32;
 
+        let intake_network = IntakeNetwork::new(&config.intake, config.cylinders.len(), fs);
+        // Open trumpets are as many sources, each where its cylinder is.
+        let mut intake_mouths: Vec<Aperture> = Vec::new();
+        if intake_network.mouths().len() > 1 {
+            for (i, at) in trumpet_positions(&config).into_iter().enumerate() {
+                let runners = &config.intake.runners;
+                let area = runners
+                    .get(i % runners.len().max(1))
+                    .map_or(0.0, |r| r.area);
+                intake_mouths.push(Aperture::new(
+                    [at[0] as f32, at[1] as f32, at[2] as f32],
+                    area.max(1e-4) as f32,
+                    [0.0, 1.0, 0.0],
+                ));
+            }
+        }
+
         // The block is a structural body radiating omnidirectionally as a monopole
         // (ka <= 1 across the audible range), so its effective aperture area has
         // corner frequency well above Nyquist.
@@ -3674,12 +3680,19 @@ impl EngineSynth {
             [0.0, 0.0, 1.0],
         );
 
+        let intake_aperture = match intake_mouths.first() {
+            Some(&first) => first,
+            None => intake_aperture,
+        };
+        let other_mouths = intake_mouths.split_off(intake_mouths.len().min(1));
+
         let listener = config
             .listening
             .listener(&config.aperture_positions)
             .unwrap_or_else(|error| panic!("{error}"));
         let propagation =
             PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
+                .with_intake_mouths(other_mouths)
                 .with_environment(config.listening.environment);
 
         let mut synth = Self {
@@ -3699,7 +3712,8 @@ impl EngineSynth {
             launch_primed: false,
             block_gain: 1.0,
             intake_gain: None,
-            intake_network: IntakeNetwork::new(&config.intake, config.cylinders.len(), fs),
+            intake_mouths: vec![0.0; intake_network.mouths().len()],
+            intake_network,
             intake_excitations: vec![0.0; n_cyl],
             exhaust_valve_areas: vec![0.0; n_cyl],
             intake_valve_areas: vec![0.0; n_cyl],
@@ -3718,6 +3732,9 @@ impl EngineSynth {
             propagation,
             tailpipe_pressures: vec![0.0; config.bank_count],
             gas: None,
+            live: Slot::default(),
+            live_intake: 0.0,
+            pops: [0.0; MAX_BANKS],
             variation: vec![CycleVariation::default(); config.cylinders.len()],
             variation_depth: 0.0,
             phase_fixed: 0,
@@ -3927,7 +3944,7 @@ impl EngineSynth {
         (lo + (hi - lo) * t).max(0.0)
     }
 
-    /// Draws cylinder `index`'s amplitude and phase for its *next* firing.
+    /// Draws cylinder `index`'s phase for its *next* firing.
     ///
     /// Called immediately after that cylinder fires, which is the one moment in
     /// the cycle when moving its trigger phase is provably safe: the crank is
@@ -3944,16 +3961,8 @@ impl EngineSynth {
             return;
         }
         let spacing = 1.0 / self.config.cylinders.len().max(1) as f32;
-        // The thermodynamic solver carries per-cylinder blowdown pressure,
-        // so deterministic cylinder differences are physical. The synthetic
-        // amplitude variation is reduced to the genuinely stochastic remainder.
-        let amplitude = 1.0 + (0.5 * depth) * self.noise.next_gaussian();
         let phase = depth * spacing * self.noise.next_gaussian();
         self.variation[index] = CycleVariation {
-            amplitude_scale: amplitude.clamp(
-                1.0 - CCV_MAX_AMPLITUDE_EXCURSION,
-                1.0 + CCV_MAX_AMPLITUDE_EXCURSION,
-            ),
             phase_offset: phase.clamp(
                 -CCV_MAX_PHASE_FRACTION * spacing,
                 CCV_MAX_PHASE_FRACTION * spacing,
@@ -3991,8 +4000,6 @@ impl EngineSynth {
         self.network.set_turbine_shaft_rpm(self.snapshot.turbo_rpm);
         self.variation_depth = self.variation_depth_at(rpm);
         if let Some(gas) = &mut self.gas {
-            // Half the depth, as `reroll_variation` draws the amplitude.
-            gas.set_variation(0.5 * self.variation_depth);
             gas.tune();
         }
         self.mechanical
@@ -4312,9 +4319,7 @@ impl EngineSynth {
             // third of pulse and not the four and a half bar of
             // [`REFERENCE_BLOWDOWN`] across the valve.
             let amplitude = if alive {
-                (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0)
-                    * launch
-                    * variation.amplitude_scale
+                (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0) * launch
             } else {
                 0.0
             };
@@ -4325,7 +4330,7 @@ impl EngineSynth {
             // reason: a cycle whose flame took longer to develop reaches the
             // block late as well as reaching the port late.
             if alive {
-                rise += self.cycle.pressure_slope_at(combustion, blend) * variation.amplitude_scale;
+                rise += self.cycle.pressure_slope_at(combustion, blend);
             }
             // Reciprocating inertia force, at the bare cylinder phase rather
             // than `combustion`'s: the piston does not wait for the flame to
@@ -4421,27 +4426,19 @@ impl EngineSynth {
             let flow = self.cycle.intake_at(cylinder, blend);
             self.intake_port_flows[index] = flow as f64;
 
-            // Per cycle from the table, times cycles per second: `dmdot/dt`.
-            let d_flow_dt = self.cycle.intake_slope_at(cylinder, blend) * cycle_hz;
-
-            let (runner_len, runner_area) = if !self.config.intake.runners.is_empty() {
-                let r = &self.config.intake.runners[index % self.config.intake.runners.len()];
-                (r.length as f32, r.area as f32)
+            let runners = &self.config.intake.runners;
+            let runner_area = if runners.is_empty() {
+                self.config.intake.runner_area() as f32
             } else {
-                (
-                    self.config.intake.runner_length() as f32,
-                    self.config.intake.runner_area() as f32,
-                )
+                runners[index % runners.len()].area as f32
             };
             let p_rarefaction =
                 crate::audio::intake_voice::induction_rarefaction_pa(flow, runner_area, c_intake);
-            let p_slam =
-                crate::audio::intake_voice::valve_slam_pa(d_flow_dt, runner_len, runner_area);
             let flow_ratio = (flow / REFERENCE_INTAKE_FLOW).clamp(0.0, 1.6);
             let p_orifice = 1_000.0
                 * crate::audio::intake_voice::dipole_orifice_amplitude(flow_ratio)
                 * self.noise.next_bipolar();
-            self.intake_excitations[index] = p_rarefaction + p_slam + p_orifice;
+            self.intake_excitations[index] = p_rarefaction + p_orifice;
         }
         (rise, shake)
     }
@@ -4475,6 +4472,14 @@ impl EngineSynth {
             }
         } else {
             self.step_waveguide(exhaust_level);
+            if let Some(live) = &mut self.live.0 {
+                live.set_crank(self.phase_fixed as f32 / PHASE_ONE);
+                live.mix(&mut self.tailpipe_pressures, exhaust_level, &self.pops);
+                let share = live.pascals();
+                let level = self.config.intake_level as f32;
+                self.block_gain = 1.0 + share * (BLOCK_PASCALS - 1.0);
+                self.intake_gain = Some(level + share * (self.live_intake - level));
+            }
         }
 
         let turbo = match self.config.turbo {
@@ -4497,8 +4502,7 @@ impl EngineSynth {
             Some(voicing) => self.wastegate.process(&mut self.noise) * voicing.level,
             None => 0.0,
         };
-        let intake_rad =
-            self.intake_network.step(&self.intake_excitations) / REFERENCE_INTAKE_PRESSURE;
+        self.intake_network.step(&self.intake_excitations);
         // Combustion, reciprocating inertia, the mechanical rig and knock all
         // arrive at the block as one force, because the block cannot tell them
         // apart: a lifter landing on a valve, a flame front arriving at the
@@ -4518,11 +4522,18 @@ impl EngineSynth {
             + blow_off
             + wastegate
             + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
-        let intake_rad = intake_rad * self.intake_gain.unwrap_or(self.config.intake_level as f32);
+        let intake_gain = self.intake_gain.unwrap_or(self.config.intake_level as f32);
+        for (out, &mouth) in self
+            .intake_mouths
+            .iter_mut()
+            .zip(self.intake_network.mouths())
+        {
+            *out = mouth / REFERENCE_INTAKE_PRESSURE * intake_gain;
+        }
 
-        let (left, right) = self
-            .propagation
-            .step(&self.tailpipe_pressures, intake_rad, block_rad);
+        let (left, right) =
+            self.propagation
+                .step_mouths(&self.tailpipe_pressures, &self.intake_mouths, block_rad);
 
         let gain = self.config.master_gain as f32 * self.fade_in.next_value();
         let mut out = [left, right];
@@ -4538,7 +4549,9 @@ impl EngineSynth {
     #[inline(always)]
     fn step_waveguide(&mut self, exhaust_level: f32) {
         let launch = self.launch.value();
+        self.pops = [0.0; MAX_BANKS];
         for (bank, pools) in self.backfire_pulses.iter_mut().enumerate() {
+            let mut popped = 0.0;
             for (pool, &node) in pools.iter_mut().zip(BACKFIRE_NODE_ORDER.iter()) {
                 // Into the same pascals the cylinders' own excitations arrive in.
                 let value = pool.process(&mut self.noise) * launch;
@@ -4547,8 +4560,12 @@ impl EngineSynth {
                     _ => bank,
                 };
                 self.network.inject(node, index, value);
+                popped += value;
             }
             let antilag = self.antilag_pulses[bank].process(&mut self.noise) * launch;
+            if let Some(pop) = self.pops.get_mut(bank) {
+                *pop = popped + antilag;
+            }
             self.network
                 .inject(InjectionNode::Port, self.bank_first_cylinder[bank], antilag);
         }
@@ -4580,6 +4597,18 @@ impl EngineSynth {
         self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
     }
 
+    /// Plays a gas exhaust solved on another thread whenever it keeps up.
+    ///
+    /// The block and the intake move to pascals beside it once it has first
+    /// been heard, and stay there: the waveguide is then levelled to the gas,
+    /// so a fallback changes neither. A machine that never gets that far keeps
+    /// the configuration's levels.
+    pub fn set_live_gas(&mut self, tap: GasTap) {
+        let pascals = self.intake_network.pascals(self.config.sample_rate);
+        self.live_intake = REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT;
+        self.live = Slot(Some(tap));
+    }
+
     /// Hands the gas exhaust the block's state, if one is fitted.
     pub fn update_gas_exhaust(&mut self, block: &EngineBlock) {
         if let Some(gas) = &mut self.gas {
@@ -4602,6 +4631,9 @@ impl EngineSynth {
         let channels = channels.max(1);
         let frames = output.len() / channels;
         let mut done = 0;
+        if let Some(live) = &mut self.live.0 {
+            live.begin(frames);
+        }
 
         while done < frames {
             if self.control_countdown == 0 {

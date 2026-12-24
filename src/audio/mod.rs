@@ -9,6 +9,7 @@
 //!
 //! - [`dsp`] — the synthesis voice, and the [`dsp::EngineSnapshot`] contract
 //!   between the two threads.
+//! - [`gas_live`] — the gas solver's exhaust on a thread of its own.
 //! - [`filters`] — biquads, delay lines and the gas-dynamic formulas that tune
 //!   them.
 //! - [`radiation`] — what an open end does: reflect, lengthen, and radiate.
@@ -61,6 +62,7 @@
 
 pub mod dsp;
 pub mod filters;
+pub mod gas_live;
 pub mod gas_path;
 pub mod ground;
 pub mod intake_voice;

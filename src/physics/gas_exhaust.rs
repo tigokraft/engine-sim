@@ -109,6 +109,10 @@ pub struct GasExhaust {
     period: f64,
     outlets: Vec<OutletResampler>,
     queues: Vec<VecDeque<f64>>,
+    /// The same for the volume each mouth passes, and the latest sample of it.
+    volume_outlets: Vec<OutletResampler>,
+    volume_queues: Vec<VecDeque<f64>>,
+    volume: Vec<f64>,
 }
 
 impl GasExhaust {
@@ -169,6 +173,9 @@ impl GasExhaust {
             jets,
             jet_noise: true,
             period: 1.0 / sample_rate,
+            volume_outlets: outlets.clone(),
+            volume_queues: vec![VecDeque::with_capacity(64); outlets.len()],
+            volume: vec![0.0; outlets.len()],
             outlets,
             queues,
         };
@@ -205,6 +212,17 @@ impl GasExhaust {
         self.ducts.network.set_flow_noise(on);
     }
 
+    /// Solves on `threads` threads; see
+    /// [`GasNetwork::set_threads`](super::gas_junction::GasNetwork::set_threads).
+    pub fn set_threads(&mut self, threads: usize) {
+        self.ducts.network.set_threads(threads);
+    }
+
+    /// Where the master crank is in its cycle, `0..1`.
+    pub fn crank_phase(&self) -> f64 {
+        self.crank / CYCLE_ANGLE
+    }
+
     /// Number of tailpipes: one a bank, or a shared muffler's outlets.
     pub fn mouths(&self) -> usize {
         self.ducts.tailpipes.len()
@@ -236,6 +254,12 @@ impl GasExhaust {
         self.time
     }
 
+    /// Volume each second through a mouth over the sample [`Self::next_sample`]
+    /// last wrote [m^3/s], positive outward.
+    pub fn volume_flow(&self, bank: usize) -> f64 {
+        self.volume[bank]
+    }
+
     /// Runs the gas until the next output sample is complete and writes each
     /// mouth's mass flow into `mass_flow` [kg/s], positive outward.
     pub fn next_sample(&mut self, mass_flow: &mut [f64]) -> Result<(), DuctError> {
@@ -243,6 +267,9 @@ impl GasExhaust {
             self.substep()?;
         }
         for (out, queue) in mass_flow.iter_mut().zip(&mut self.queues) {
+            *out = queue.pop_front().unwrap_or(0.0);
+        }
+        for (out, queue) in self.volume.iter_mut().zip(&mut self.volume_queues) {
             *out = queue.pop_front().unwrap_or(0.0);
         }
         Ok(())
@@ -401,8 +428,15 @@ impl GasExhaust {
 
         for (bank, &tail) in self.ducts.tailpipes.iter().enumerate() {
             let mass = self.ducts.network.end_flux((tail, End::Right)).mass;
+            // Divided by the face's own density in the same substep: where hot
+            // gas meets cold at the mouth the mass flow jumps and the velocity
+            // does not.
+            let face = self.ducts.network.duct(tail).end_state(End::Right);
+            let volume = mass / face.density;
             let queue = &mut self.queues[bank];
             self.outlets[bank].push(h, mass, |x| queue.push_back(x));
+            let queue = &mut self.volume_queues[bank];
+            self.volume_outlets[bank].push(h, volume, |x| queue.push_back(x));
         }
         Ok(())
     }

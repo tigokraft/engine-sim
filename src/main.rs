@@ -7,6 +7,7 @@
 //! ```text
 //!   Up / W, Down / S   throttle, 0-100 %
 //!   SPACE              ignition cut — 2-step launch control, pops on the way out
+//!   E                  starter, for an engine that has stopped
 //!   1 - 6              inline-4, cross-plane V8, flat-plane V8, V10, V12, 2-rotor
 //!   M                  mute
 //!   Q / Esc            quit
@@ -57,7 +58,7 @@ use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::engine_block::{EngineBlock, PHASE_CELLS};
 use rust_engine_sim::physics::LimiterCut;
 use rust_engine_sim::ui::telemetry::{
-    AudioHealth, Command, CurveTrace, SharedTelemetry, SimEvent, Telemetry,
+    AudioHealth, Command, CurveTrace, GasHealth, SharedTelemetry, SimEvent, Telemetry,
 };
 use rust_engine_sim::ui::terminal::{Dashboard, TerminalSession};
 
@@ -255,7 +256,7 @@ impl Rig {
         // negotiates and rebuilds the synth for it, so the engine is always
         // tuned to the rate it will actually be played at.
         let config = preset.synth_config(&block, 48_000.0);
-        let audio = match EngineAudio::start(config) {
+        let audio = match EngineAudio::start_with_gas(config, &block) {
             Ok(mut audio) => {
                 let info = Box::new(audio.info().clone());
                 match audio.take_scope() {
@@ -297,6 +298,13 @@ impl Rig {
     }
 }
 
+/// Tells the rig's gas solver whether it is wanted.
+fn set_exhaust(rig: &Rig, gas_wanted: bool) {
+    if let Some(gas) = rig.audio.as_ref().and_then(EngineAudio::gas_stats) {
+        gas.set_enabled(gas_wanted);
+    }
+}
+
 /// Runs the engine until told to stop. Returns the closing summary.
 fn simulation_thread(
     telemetry: SharedTelemetry,
@@ -308,6 +316,7 @@ fn simulation_thread(
 
     let mut rig = Rig::new(0, environment, &events);
     let mut muted = false;
+    let mut gas_wanted = true;
 
     let dt = 1.0 / SIM_HZ;
     let step = Duration::from_secs_f64(dt);
@@ -333,11 +342,18 @@ fn simulation_thread(
                     // stutter with the auto-repeat delay or never release.
                     rig.driveline.manual_cut = !rig.driveline.manual_cut;
                 }
+                Ok(Command::StartEngine) => {
+                    rig.driveline.start_engine(&rig.preset, &mut rig.block);
+                }
                 Ok(Command::ToggleMute) => {
                     muted = !muted;
                     if let Some(audio) = rig.audio.as_mut() {
                         let _ = if muted { audio.pause() } else { audio.play() };
                     }
+                }
+                Ok(Command::ToggleExhaust) => {
+                    gas_wanted = !gas_wanted;
+                    set_exhaust(&rig, gas_wanted);
                 }
                 Ok(Command::SelectPreset(index)) => {
                     if index != rig.index {
@@ -346,6 +362,7 @@ fn simulation_thread(
                         // backends will not open a second stream otherwise.
                         rig.audio = None;
                         rig = Rig::new(index, environment, &events);
+                        set_exhaust(&rig, gas_wanted);
                         if muted {
                             if let Some(audio) = rig.audio.as_mut() {
                                 let _ = audio.pause();
@@ -410,6 +427,7 @@ fn simulation_thread(
         // after unmuting.
         if !muted {
             if let Some(audio) = rig.audio.as_mut() {
+                audio.update_gas(&rig.block, rig.driveline.rpm, controls.exhaust_cutout);
                 audio.push(snapshot);
             }
         }
@@ -508,6 +526,7 @@ fn publish(
     shared.redline = driveline.redline;
 
     shared.rpm = driveline.rpm;
+    shared.stalled = driveline.is_stalled();
     shared.throttle = driveline.throttle;
     shared.throttle_target = driveline.throttle_target;
     shared.manual_cut = driveline.manual_cut;
@@ -591,6 +610,12 @@ fn publish(
                 dropped: audio.dropped_snapshots(),
                 errors: stats.errors(),
                 disconnected: stats.disconnected(),
+                gas: audio.gas_stats().map(|gas| GasHealth {
+                    wanted: gas.enabled(),
+                    playing: gas.playing(),
+                    speed: gas.speed(),
+                    underruns: gas.underruns(),
+                }),
             }
         }
         None => AudioHealth::default(),
