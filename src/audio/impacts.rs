@@ -27,8 +27,6 @@
 
 use crate::audio::filters::{Biquad, BiquadCoeffs, Noise};
 use crate::audio::structure::StructuralSpec;
-use crate::physics::cylinder::CYCLE_ANGLE;
-use crate::physics::thermodynamics::{ValveEvent, ValveTrain};
 use std::f64::consts::{PI, TAU};
 
 /// Lift per cam degree on the closing ramp [m]. An estimate: production ramps
@@ -89,10 +87,13 @@ pub fn contact_time(mass: f64) -> f64 {
 /// One valve: when it closes and how hard it lands.
 #[derive(Debug, Clone)]
 struct SeatedValve {
+    /// Intake 0, exhaust 1.
+    side: usize,
     /// Master-cycle phase of its mean closing, `0..1`.
     at: f32,
-    /// Phase still to turn before it next seats.
-    remaining: f32,
+    /// Phase still to turn before it next seats. In `f64`, so that it does
+    /// not drift from the crank over a long run.
+    remaining: f64,
     /// This cycle's offset from `at`.
     jitter: f32,
     /// Impulse per unit of nominal seating speed: `m (1 + e)` with the
@@ -103,10 +104,21 @@ struct SeatedValve {
     noise: Noise,
 }
 
+/// The valves of one side of one cylinder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ValveSize {
+    /// Head diameter of one valve [m].
+    pub diameter: f64,
+    /// Number of valves.
+    pub count: u32,
+}
+
 /// The seating impacts of every valve of an engine, as one force on the
 /// casting.
 #[derive(Debug, Clone)]
 pub struct ValveImpacts {
+    /// Closing of each side after exhaust valve opening [cycle].
+    closing: [f32; 2],
     valves: Vec<SeatedValve>,
     /// Force still to be delivered, one entry a sample [N].
     pending: Vec<f32>,
@@ -118,28 +130,53 @@ pub struct ValveImpacts {
 
 impl ValveImpacts {
     /// Builds the valves of an engine whose cylinders reach exhaust valve
-    /// opening at the master-cycle phases `evo_phases`. The seed of each valve
+    /// opening at the master-cycle phases `evo_phases`, for the sides fitted. The seed of each valve
     /// is its place in that list, so a run repeats.
-    pub fn new(sample_rate: f32, train: &ValveTrain, evo_phases: &[f32]) -> Self {
+    /// `sizes` and `closing` are intake then exhaust; a side with no size is
+    /// not fitted, and `closing` is in cycles after exhaust valve opening.
+    pub fn new(
+        sample_rate: f32,
+        sizes: [Option<ValveSize>; 2],
+        closing: [f32; 2],
+        evo_phases: &[f32],
+    ) -> Self {
         let mut valves = Vec::new();
         let mut longest = 1.0f32;
         for (cylinder, &evo) in evo_phases.iter().enumerate() {
-            for (side, event) in [&train.intake, &train.exhaust].into_iter().enumerate() {
-                let after_evo = wrap(event.close_angle() - train.exhaust.open_angle) / CYCLE_ANGLE;
-                for index in 0..event.count.max(1) {
+            for (side, size) in sizes.iter().enumerate() {
+                let Some(size) = size else { continue };
+                for index in 0..size.count.max(1) {
                     let seed = 1 + (cylinder as u32 * 2 + side as u32) * 16 + index;
-                    let valve = SeatedValve::new(sample_rate, event, evo + after_evo as f32, seed);
+                    let nominal = evo + closing[side];
+                    let valve = SeatedValve::new(sample_rate, side, size.diameter, nominal, seed);
                     longest = longest.max(valve.contact);
                     valves.push(valve);
                 }
             }
         }
         Self {
+            closing,
             valves,
             pending: vec![0.0; longest.ceil() as usize + 2],
             head: 0,
             sample_rate,
             speed_factor: 1.0,
+        }
+    }
+
+    /// Moves each side's closing to where the cam now puts it.
+    pub fn set_closing(&mut self, closing: [f32; 2]) {
+        for (side, (&new, old)) in closing.iter().zip(&mut self.closing).enumerate() {
+            // The short way round the cycle.
+            let moved = (new - *old + 0.5).rem_euclid(1.0) - 0.5;
+            if moved == 0.0 {
+                continue;
+            }
+            *old = new;
+            for valve in self.valves.iter_mut().filter(|v| v.side == side) {
+                valve.at = (valve.at + moved).rem_euclid(1.0);
+                valve.remaining += f64::from(moved);
+            }
         }
     }
 
@@ -151,7 +188,7 @@ impl ValveImpacts {
     /// Turns the crank by `increment` of a cycle, at `cycle_hz`, and returns
     /// the seating force on the casting over this sample [N].
     #[inline]
-    pub fn step(&mut self, increment: f32, cycle_hz: f32) -> f32 {
+    pub fn step(&mut self, increment: f64, cycle_hz: f32) -> f32 {
         if increment > 0.0 && increment < 0.5 {
             let speed = seating_speed(f64::from(cycle_hz)) as f32 * self.speed_factor;
             let length = self.pending.len();
@@ -161,7 +198,7 @@ impl ValveImpacts {
                     continue;
                 }
                 // Samples since contact began.
-                let late = (-valve.remaining / increment).clamp(0.0, 1.0);
+                let late = (-valve.remaining / increment).clamp(0.0, 1.0) as f32;
                 let spread = 1.0 + SPEED_CYCLE_SPREAD * valve.noise.next_gaussian();
                 let impulse = valve.momentum * speed * spread.max(0.0);
                 // A half-sine of area `J` peaks at `J pi / (2 tau)`.
@@ -175,7 +212,7 @@ impl ValveImpacts {
                     k = (k + 1) % length;
                 }
                 let jitter = cycle_jitter(&mut valve.noise);
-                valve.remaining += 1.0 + jitter - valve.jitter;
+                valve.remaining += 1.0 + f64::from(jitter - valve.jitter);
                 valve.jitter = jitter;
             }
         }
@@ -187,7 +224,7 @@ impl ValveImpacts {
     /// Stops the force in flight and puts the crank back at phase zero.
     pub fn reset(&mut self) {
         for valve in &mut self.valves {
-            valve.remaining = valve.at;
+            valve.remaining = f64::from(valve.at);
             valve.jitter = 0.0;
         }
         self.pending.fill(0.0);
@@ -196,20 +233,21 @@ impl ValveImpacts {
 }
 
 impl SeatedValve {
-    fn new(sample_rate: f32, event: &ValveEvent, nominal: f32, seed: u32) -> Self {
+    fn new(sample_rate: f32, side: usize, diameter: f64, nominal: f32, seed: u32) -> Self {
         let mut noise = Noise::new(seed.wrapping_mul(0x9E37_79B9));
         // A first few words out of xorshift follow the seed.
         for _ in 0..8 {
             noise.next_u32();
         }
-        let mass = moving_mass(event.diameter, STEEL_DENSITY);
+        let mass = moving_mass(diameter, STEEL_DENSITY);
         let build = (1.0 + SPEED_BUILD_SPREAD * noise.next_gaussian()).max(0.0);
         // Cam angle to a fraction of the cycle, which is one cam turn.
         let offset = (ANGLE_BUILD_SPREAD / TAU) as f32 * noise.next_gaussian();
         let at = (nominal + offset).rem_euclid(1.0);
         Self {
+            side,
             at,
-            remaining: at,
+            remaining: f64::from(at),
             jitter: 0.0,
             momentum: (mass * (1.0 + RESTITUTION)) as f32 * build,
             contact: (contact_time(mass) as f32 * sample_rate).max(1.0),
@@ -220,10 +258,6 @@ impl SeatedValve {
 
 fn cycle_jitter(noise: &mut Noise) -> f32 {
     (ANGLE_CYCLE_SPREAD / TAU) as f32 * noise.next_gaussian()
-}
-
-fn wrap(angle: f64) -> f64 {
-    angle.rem_euclid(CYCLE_ANGLE)
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +530,15 @@ mod tests {
     use crate::analysis::orders::fft;
 
     const FS: f32 = 48_000.0;
+    const SIZE: ValveSize = ValveSize {
+        diameter: 0.035,
+        count: 2,
+    };
+    const CLOSING: [f32; 2] = [440.0 / 720.0, 240.0 / 720.0];
+
+    fn impacts(phases: &[f32]) -> ValveImpacts {
+        ValveImpacts::new(FS, [Some(SIZE); 2], CLOSING, phases)
+    }
 
     #[test]
     fn an_s65_intake_valve_moves_about_75_grams() {
@@ -515,15 +558,14 @@ mod tests {
 
     #[test]
     fn each_valve_delivers_its_momentum_once_a_cycle() {
-        let train = ValveTrain::default();
-        let mut impacts = ValveImpacts::new(FS, &train, &[0.0, 0.25, 0.5, 0.75]);
-        assert_eq!(impacts.valves.len(), 8 * train.intake.count.max(1) as usize);
+        let mut impacts = impacts(&[0.0, 0.25, 0.5, 0.75]);
+        assert_eq!(impacts.valves.len(), 16);
         let cycle_hz = 25.0f32;
         let cycles = 200;
         let samples = (cycles as f32 * FS / cycle_hz) as usize;
         let mut total = 0.0f64;
         for _ in 0..samples {
-            total += f64::from(impacts.step(cycle_hz / FS, cycle_hz)) / f64::from(FS);
+            total += f64::from(impacts.step(f64::from(cycle_hz / FS), cycle_hz)) / f64::from(FS);
         }
         let speed = seating_speed(f64::from(cycle_hz));
         let each: f64 = impacts.valves.iter().map(|v| f64::from(v.momentum)).sum();
@@ -533,13 +575,12 @@ mod tests {
 
     #[test]
     fn a_run_repeats_and_no_two_valves_are_alike() {
-        let train = ValveTrain::default();
-        let mut a = ValveImpacts::new(FS, &train, &[0.0]);
+        let mut a = impacts(&[0.0]);
         let mut b = a.clone();
         for _ in 0..20_000 {
             assert_eq!(
-                a.step(50.0 / FS, 50.0).to_bits(),
-                b.step(50.0 / FS, 50.0).to_bits()
+                a.step(50.0 / 48_000.0, 50.0).to_bits(),
+                b.step(50.0 / 48_000.0, 50.0).to_bits()
             );
         }
         let momenta: Vec<f32> = a.valves.iter().map(|v| v.momentum).collect();

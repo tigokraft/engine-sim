@@ -88,6 +88,7 @@ pub use stream::{
 };
 pub use structure::StructuralSpec;
 
+use crate::audio::impacts::ValveSize;
 use crate::physics::compressor::MapRegion;
 use crate::physics::cylinder::{wrap_cycle, CYCLE_ANGLE};
 use crate::physics::engine_block::EngineBlock;
@@ -532,6 +533,9 @@ impl SnapshotSource {
             peak_cylinder_pressure,
             indicated_torque: mean_indicated_torque as f32,
             inertia: self.inertia as f32,
+            valve_closing_phase: [valves.intake, valves.exhaust].map(|v| {
+                ((v.close_angle() - self.evo_angle).rem_euclid(CYCLE_ANGLE) / CYCLE_ANGLE) as f32
+            }),
             cylinder_pressure,
             exhaust_port_flow,
             intake_port_flow,
@@ -587,6 +591,12 @@ impl SynthConfig {
                 cylinders_per_bank,
             ),
             reciprocating: block.model.geometry,
+            valve_sizes: [block.model.valves.intake, block.model.valves.exhaust].map(|v| {
+                ValveSize {
+                    diameter: v.diameter,
+                    count: v.count,
+                }
+            }),
             exhaust_valve_count: block.model.valves.exhaust.count,
             ..uniform
         }

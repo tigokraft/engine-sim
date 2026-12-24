@@ -225,19 +225,6 @@ impl EnginePreset {
         if mechanical.float_rpm.is_none() {
             mechanical.float_rpm = Some(self.float_rpm as f32);
         }
-        // Valvetrain noise is the valve landing, and what a valve lands with
-        // is the velocity the closing flank gave it. That is exactly
-        // [`ValveEvent::ramp_rate`], so the seating impulse scales with it and
-        // nothing else has to be said per engine: a solid roller is loud
-        // because of its lobe, not because a preset says it is. A stock cam
-        // rates 1 and leaves every level exactly where it was.
-        let valves = &block.model.valves;
-        if let Some(spec) = mechanical.intake_valve.as_mut() {
-            spec.level *= valves.intake.ramp_rate() as f32;
-        }
-        if let Some(spec) = mechanical.exhaust_valve.as_mut() {
-            spec.level *= valves.exhaust.ramp_rate() as f32;
-        }
         let mut config = SynthConfig::from_block(block, sample_rate)
             .with_induction(self.induction)
             .with_mechanical(mechanical);
