@@ -4,7 +4,7 @@
 //! show the engine's full speed range.
 
 use eframe::egui::{self, Align2, Color32, FontId};
-use egui_plot::{AxisHints, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine};
+use egui_plot::{AxisHints, Corner, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine};
 use rust_engine_sim::ui::spectrum::{SpectrumAnalyzer, FLOOR_DB};
 use rust_engine_sim::ui::telemetry::Telemetry;
 
@@ -14,8 +14,8 @@ const TORQUE: Color32 = Color32::from_rgb(235, 160, 60);
 const POWER: Color32 = Color32::from_rgb(90, 170, 230);
 /// Alpha of the live curve when a pull is drawn over it.
 const FAINT: u8 = 70;
-/// Headroom above the highest value on each scale.
-const HEADROOM: f64 = 1.1;
+/// Headroom above the highest torque, so the legend in the top band never sits on a curve.
+const HEADROOM: f64 = 1.6;
 
 /// Draws torque [N m] and power [kW] against speed [rev/min] from 0 to redline.
 ///
@@ -29,22 +29,23 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
     };
     let pull = telemetry.last_pull.as_ref();
     let pull_points = || pull.into_iter().flat_map(|run| run.points.iter());
-    let torque_top = top_value(
+    let torque_max = max_value(
         telemetry
             .curve
             .points()
             .map(|p| p.torque)
             .chain(pull_points().map(|p| p.torque)),
     );
-    let power_top = top_value(
+    let power_max = max_value(
         telemetry
             .curve
             .points()
             .map(|p| p.power)
             .chain(pull_points().map(|p| p.power_kw)),
     );
-    // Scale that puts the highest power level at the highest torque level.
-    let scale = torque_top / power_top;
+    // Peak power lands on the peak torque line; the axis top is HEADROOM above it.
+    let scale = torque_max / power_max;
+    let torque_top = torque_max * HEADROOM;
 
     let faint = |colour: Color32| {
         if pull.is_some() {
@@ -62,14 +63,16 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
     ];
 
     Plot::new("torque_power")
-        .legend(Legend::default())
+        .legend(Legend::default().position(Corner::LeftTop))
         .allow_drag(false)
         .allow_zoom(false)
         .allow_scroll(false)
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false)
+        .custom_x_axes(vec![AxisHints::new_x()
+            .label("speed [rev/min]")
+            .label_spacing(40.0..=100.0)])
         .custom_y_axes(axes)
-        .x_axis_label("speed [rev/min]")
         .include_x(0.0)
         .include_x(redline)
         .include_y(0.0)
@@ -125,13 +128,13 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
         });
 }
 
-/// The axis top for a set of values: the highest one with headroom, and 1 when there are none.
-fn top_value(values: impl Iterator<Item = f64>) -> f64 {
+/// The highest finite value, or 1 when there is none above zero, so a scale always exists.
+fn max_value(values: impl Iterator<Item = f64>) -> f64 {
     let highest = values
         .filter(|value| value.is_finite())
         .fold(0.0_f64, f64::max);
     if highest > 0.0 {
-        highest * HEADROOM
+        highest
     } else {
         1.0
     }
