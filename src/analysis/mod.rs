@@ -37,6 +37,7 @@
 pub mod compare;
 pub mod cycles;
 pub mod orders;
+pub mod reference;
 pub mod render;
 pub mod scan;
 pub mod script;
