@@ -1,17 +1,28 @@
 //! The test bench window: engine picker and buttons, rev counter, pedal and readouts.
 
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Key, Layout, RichText};
+use anyhow::Context;
+use eframe::egui::{self, Align, ColorImage, Key, Layout, RichText};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::vehicle::Gear;
 use rust_engine_sim::session::Session;
 use rust_engine_sim::ui::telemetry::{Command, SimEvent, Telemetry};
 
-use crate::{tach, throttle};
+use crate::{tach, throttle, Options};
 
 /// Redraw interval, so the engine is read about 30 times a second.
 const FRAME: Duration = Duration::from_millis(33);
+
+/// A picture of the window requested on the command line.
+struct Shot {
+    path: PathBuf,
+    after: Duration,
+    started: Option<Instant>,
+    requested: bool,
+}
 
 /// The window. Owns the running session; closing the window stops it.
 pub struct Bench {
@@ -24,22 +35,36 @@ pub struct Bench {
     /// Last pedal position sent to the engine.
     sent: f64,
     hold: bool,
+    shot: Option<Shot>,
+    /// Set when the picture could not be saved; read after the window closes.
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl Bench {
-    pub fn new(session: Session) -> Self {
+    pub fn new(session: Session, options: Options, failure: Arc<Mutex<Option<String>>>) -> Self {
         let presets = EnginePreset::catalogue()
             .iter()
             .map(|preset| preset.name)
             .collect();
+        let after = Duration::from_secs_f64(options.after);
+        let shot = options.screenshot.map(|path| Shot {
+            path,
+            after,
+            started: None,
+            requested: false,
+        });
+        // A pinned pedal for the picture: held, so the keyboard ramp leaves it alone.
+        let pinned = options.throttle;
         Self {
             session,
             presets,
             telemetry: Telemetry::default(),
             audio_status: "audio: starting".to_string(),
-            pedal: 0.0,
+            pedal: pinned.unwrap_or(0.0),
             sent: 0.0,
-            hold: false,
+            hold: pinned.is_some(),
+            shot,
+            failure,
         }
     }
 
@@ -58,6 +83,35 @@ impl Bench {
         }
     }
 
+    /// Asks for the picture once its delay has passed, and saves it when it arrives.
+    fn picture(&mut self, ui: &egui::Ui) {
+        let Some(shot) = self.shot.as_mut() else {
+            return;
+        };
+        let ctx = ui.ctx();
+        let arrived = ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
+                _ => None,
+            })
+        });
+        if let Some(image) = arrived {
+            if let Err(error) = save(&image, &shot.path) {
+                if let Ok(mut slot) = self.failure.lock() {
+                    *slot = Some(format!("{error:#}"));
+                }
+            }
+            self.shot = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let started = *shot.started.get_or_insert_with(Instant::now);
+        if !shot.requested && started.elapsed() >= shot.after {
+            shot.requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+    }
+
     fn send_pedal(&mut self) {
         if self.pedal != self.sent {
             self.send(Command::SetThrottle(self.pedal));
@@ -70,6 +124,7 @@ impl eframe::App for Bench {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.session.read_telemetry(&mut self.telemetry);
+        self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
         let (pedal_key, start, cut, mute, exhaust, pull) = ui.input(|i| {
             (
@@ -230,4 +285,14 @@ fn gear_text(gear: Gear) -> String {
         Gear::Neutral => "N".to_string(),
         Gear::Engaged(number) => number.to_string(),
     }
+}
+
+/// Writes the window's picture as a PNG.
+fn save(image: &ColorImage, path: &Path) -> anyhow::Result<()> {
+    let [width, height] = image.size;
+    let picture = image::RgbaImage::from_raw(width as u32, height as u32, image.as_raw().to_vec())
+        .context("the screenshot does not match its size")?;
+    picture
+        .save_with_format(path, image::ImageFormat::Png)
+        .with_context(|| format!("could not write {}", path.display()))
 }
