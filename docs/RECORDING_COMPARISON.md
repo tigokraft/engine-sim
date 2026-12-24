@@ -108,3 +108,46 @@ synthetic pulse trains, but on real idles taken to be fours it answered 2 and 3.
 
 No measure here shows throttle position. A loud, rising engine is not evidence
 of full throttle.
+
+## Results against the S65 idle
+
+`idle.wav` of the S65 recordings, 20 to 40 s, about 790 rpm, heard beside, at
+the tailpipe, from the chase and trackside positions on asphalt, with `--na`
+and the block at throttle 0.06. Octaves are shares of 31.5 Hz to 8 kHz [dB];
+a range is over the four places.
+
+Comparisons made before 24 December 2026 solved the block wide open whatever
+`--throttle` said: at 790 rpm the cylinder reached exhaust opening at about
+614 kPa instead of 140 kPa. Do not compare them with these.
+
+Flat-plane V8, the recording's own crank:
+
+| Hz | recording | waveguide | gas, 20 mm |
+|---|---|---|---|
+| 63 | -9.1 | -3.2..-2.5 | -8.8..-6.8 |
+| 125 | -4.2 | -3.9..-3.1 | -1.5..-1.1 |
+| 250 | -8.2 | -21.8..-17.5 | -18.4..-9.1 |
+| 500 | -7.8 | -28.6..-21.7 | -27.9..-14.8 |
+| 1000 | -8.5 | -41.9..-24.5 | -47.1..-23.9 |
+| 2000 | -15.5 | -40.4..-30.8 | -40.3..-28.8 |
+| 4000 | -20.8 | -38.0..-30.0 | -45.8..-32.3 |
+| 8000 | -37.5 | -39.8..-34.2 | -50.0..-40.1 |
+
+Cross-plane V8. The waveguide column is from beside alone: the other three
+renders could not be followed at their speed.
+
+| Hz | recording | waveguide | gas, 20 mm |
+|---|---|---|---|
+| 63 | -9.1 | -8.3 | -11.0..-5.9 |
+| 125 | -4.2 | -3.5 | -4.1..-3.2 |
+| 250 | -8.2 | -9.4 | -7.7..-3.2 |
+| 500 | -7.8 | -17.2 | -17.7..-12.9 |
+| 1000 | -8.5 | -23.8 | -30.6..-20.2 |
+| 2000 | -15.5 | -33.9 | -31.5..-24.3 |
+| 4000 | -20.8 | -39.5 | -36.6..-31.0 |
+| 8000 | -37.5 | -41.4 | -45.0..-40.9 |
+
+The gas columns include the valve and mouth jet noise, which moved no band by
+more than 0.2 dB. From 500 Hz up both sources are well short of the recording,
+and the valve jet as the control-valve standard sizes it does not close that.
+
