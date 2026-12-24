@@ -346,6 +346,8 @@ pub struct IntakeNetwork {
     plenum_area: f32,
     /// Downstream duct cross-sectional area [m^2].
     downstream_area: f32,
+    /// Inlet duct cross-sectional area [m^2].
+    snorkel_area: f32,
     /// Throttle arrangement and geometry.
     layout: ThrottleLayout,
 }
@@ -520,6 +522,7 @@ impl IntakeNetwork {
             throttle_bore,
             plenum_area,
             downstream_area,
+            snorkel_area: intake.snorkel.map_or(0.0, |s| s.area as f32),
             layout: intake.throttle,
         }
     }
@@ -697,6 +700,22 @@ impl IntakeNetwork {
                 None => (0.0, 0.0),
             };
 
+            // Where the box meets its inlet duct the area steps, and the step
+            // returns most of what arrives: it is what keeps a box's sound in
+            // the box. Scattering with no plate in the way is that step.
+            let (back_into_box, into_inlet) =
+                if self.airbox_pipe.is_some() && self.snorkel_pipe.is_some() {
+                    scatter_throttle_restriction(
+                        box_down,
+                        snorkel_up,
+                        self.downstream_area,
+                        self.snorkel_area,
+                        self.downstream_area.min(self.snorkel_area),
+                    )
+                } else {
+                    (snorkel_up, box_down)
+                };
+
             // The mouth is fed by whatever duct is last in the chain, and with
             // no ducts at all by the throttle itself.
             let to_mouth = if self.snorkel_pipe.is_some() {
@@ -713,7 +732,7 @@ impl IntakeNetwork {
 
             // Walking back up: what waits on the far side of each interface.
             let past_airbox = if self.snorkel_pipe.is_some() {
-                snorkel_up
+                back_into_box
             } else {
                 mouth_reflection
             };
@@ -738,7 +757,7 @@ impl IntakeNetwork {
             }
             if let Some(snorkel) = &mut self.snorkel_pipe {
                 let into_snorkel = if self.airbox_pipe.is_some() {
-                    box_down
+                    into_inlet
                 } else {
                     into_airbox
                 };
@@ -1383,6 +1402,39 @@ mod tests {
                 assert!((energy_out / energy_in - 1.0).abs() < 1e-5);
             }
         }
+    }
+
+    /// The first wave to reach the mouth has crossed the collector and then the
+    /// step into the inlet duct, each passing `2 A1 / (A1 + A2)` of it. Two
+    /// boxes of one length and different widths must differ by exactly that.
+    #[test]
+    fn the_box_passes_into_its_inlet_duct_what_the_area_step_allows() {
+        let fs = 48_000.0;
+        // Peak of the first arrival, before any echo can join it: the shortest
+        // one is a runner's length there and back.
+        let first_arrival = |diameter: f64| {
+            let mut system = eight_bodies(true);
+            system.airbox = Some(crate::physics::PipeSection::from_diameter(
+                0.50, diameter, 300.0,
+            ));
+            let mut network = IntakeNetwork::new(&system, 8, fs);
+            network.set_throttle(1.0);
+            let out: Vec<f32> = (0..220)
+                .map(|n| network.step(&[if n == 0 { 1.0 } else { 0.0 }; 8]))
+                .collect();
+            out.iter().fold(0.0f32, |peak, x| peak.max(x.abs()))
+        };
+        let expected = |diameter: f32| {
+            let area = |d: f32| std::f32::consts::PI * 0.25 * d * d;
+            let (runners, boxed, inlet) = (8.0 * area(0.048), area(diameter), area(0.11));
+            (2.0 * runners / (runners + boxed)) * (2.0 * boxed / (boxed + inlet))
+        };
+        let measured = first_arrival(0.143) / first_arrival(0.25);
+        let analytic = expected(0.143) / expected(0.25);
+        assert!(
+            (measured / analytic - 1.0).abs() < 0.05,
+            "measured {measured}, analytic {analytic}"
+        );
     }
 
     /// Individual mouths add in pressure; one mouth is one monopole.
