@@ -233,6 +233,28 @@ mod engine {
         out
     }
 
+    /// What leaves a hot pipe pushes aside its own volume of the air outside,
+    /// which is far more than the same mass of that air would fill.
+    #[test]
+    fn hot_exhaust_leaves_with_more_volume_than_its_mass_of_ambient_air() {
+        let mut block = warmed(5_000.0);
+        block.throttle = 1.0;
+        let ambient = block.environment.air_density();
+        let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+        exhaust.set_cycle_hz(5_000.0 / 120.0);
+        let mut flow = vec![0.0; exhaust.mouths()];
+        let (mut mass, mut volume) = (0.0, 0.0);
+        for n in 0..12_000 {
+            exhaust.next_sample(&mut flow).unwrap();
+            if n >= 6_000 {
+                mass += flow[0];
+                volume += exhaust.volume_flow(0);
+            }
+        }
+        let ratio = volume / (mass / ambient);
+        assert!(mass > 0.0 && ratio > 1.5, "volume ratio {ratio:.2}");
+    }
+
     #[test]
     fn output_does_not_depend_on_the_thread_count() {
         let block = warmed(3_000.0);
