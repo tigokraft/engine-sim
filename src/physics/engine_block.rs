@@ -38,11 +38,11 @@ use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveD
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 use crate::physics::scatter::{imep_cov, CombustionScatter, BACKFLOW_BURNED_SHARE};
 use crate::physics::thermal::{EngineThermal, OilViscosity};
-use crate::physics::thermodynamics::PortFlows as ValveFlows;
 use crate::physics::thermodynamics::crossed;
+use crate::physics::thermodynamics::PortFlows as ValveFlows;
 use crate::physics::thermodynamics::{
     CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan, StepReport,
-    ThermoState, STOICH_AFR,
+    ThermoFlows, ThermoState, STOICH_AFR,
 };
 
 /// One cell per crank degree over the full four-stroke cycle.
@@ -1432,6 +1432,36 @@ pub struct BlockOutput {
     pub step: StepReport,
 }
 
+/// One ring entry from the solver's state.
+fn phase_sample(
+    model: &CylinderModel,
+    st: &ThermoState,
+    flows: &ThermoFlows,
+    ports_mean: ValveFlows,
+) -> PhaseSample {
+    PhaseSample {
+        pressure: model.pressure(st),
+        temperature: st.cylinder.temperature,
+        mass: st.cylinder.mass,
+        volume: model.geometry.safe_volume(st.cylinder.theta),
+        dvolume_dtheta: model.geometry.dvolume_dtheta(st.cylinder.theta),
+        burned_fraction: st.cylinder.burned_fraction,
+        knock_integral: st.knock_integral,
+        intake_flow: ports_mean.intake,
+        exhaust_flow: ports_mean.exhaust,
+        heat_release: flows.heat_release,
+        wall_loss: flows.wall_loss,
+    }
+}
+
+/// A second cylinder solved beside the master with no heat release, standing
+/// for every disabled cylinder.
+#[derive(Debug, Clone)]
+pub struct Motored {
+    state: ThermoState,
+    ring: PhaseRing,
+}
+
 /// A complete multi-cylinder engine: master cylinder, phase ring, manifolds.
 #[derive(Debug, Clone)]
 pub struct EngineBlock {
@@ -1480,6 +1510,11 @@ pub struct EngineBlock {
     /// the throttle body's leak area. Zero is a shut bypass, which is a stall
     /// on any engine whose plate is shut as well.
     pub idle_bypass: f64,
+    /// The driver's ignition cut. A compression-ignition engine, having no
+    /// spark to cut, loses its fuel instead.
+    pub ignition_cut: bool,
+    /// Present only while some cylinder is disabled.
+    motored: Option<Box<Motored>>,
     /// How each cylinder's current cycle differs from the solved one.
     pub scatter: CombustionScatter,
     /// Flow area of the idle valve at full travel [m^2], see [`idle_valve_area`].
@@ -1591,6 +1626,8 @@ impl EngineBlock {
             thermal,
             throttle: 1.0,
             idle_bypass: 0.0,
+            ignition_cut: false,
+            motored: None,
             scatter: CombustionScatter::default(),
             idle_valve_area: idle_valve_area(
                 model.geometry.displacement() * firing.len() as f64,
@@ -1737,9 +1774,54 @@ impl EngineBlock {
         PhaseRing::phase_index(self.master.cylinder.theta - offset)
     }
 
-    /// The master's current phase sample, read straight out of the ring.
+    /// Whether cylinder `i` can still burn.
+    pub fn is_cylinder_live(&self, cylinder: usize) -> bool {
+        self.ecu.cylinder_combustion_factor(cylinder) > 0.0
+    }
+
+    /// The logged cycle cylinder `i` follows: the master's, or the motored
+    /// one if it is disabled.
+    pub fn ring_of(&self, cylinder: usize) -> &PhaseRing {
+        match &self.motored {
+            Some(motored) if !self.is_cylinder_live(cylinder) => &motored.ring,
+            _ => &self.ring,
+        }
+    }
+
+    /// Mean over the cylinders of a quantity of each one's logged cycle.
+    pub fn cylinder_mean(&self, of: impl Fn(&PhaseRing) -> f64) -> f64 {
+        let n = self.firing.len().max(1);
+        let dead = (0..self.firing.len())
+            .filter(|&i| !self.is_cylinder_live(i))
+            .count();
+        let live = of(&self.ring);
+        match &self.motored {
+            Some(motored) if dead > 0 => {
+                (live * (n - dead) as f64 + of(&motored.ring) * dead as f64) / n as f64
+            }
+            _ => live,
+        }
+    }
+
+    /// The phase sample of cylinder `i` at the crank's present angle.
     pub fn sample_of(&self, cylinder: usize) -> PhaseSample {
-        self.ring.cell(self.phase_index_of(cylinder) - 1)
+        self.ring_of(cylinder)
+            .cell(self.phase_index_of(cylinder) - 1)
+    }
+
+    /// Starts or drops the motored cylinder as cylinders are disabled.
+    fn sync_motored(&mut self) {
+        let wanted = (0..self.firing.len()).any(|i| !self.is_cylinder_live(i));
+        if !wanted {
+            self.motored = None;
+        } else if self.motored.is_none() {
+            let mut state = self.master;
+            state.latch.fuel_mass = 0.0;
+            self.motored = Some(Box::new(Motored {
+                state,
+                ring: self.ring.clone(),
+            }));
+        }
     }
 
     /// Returns the operational health of cylinder `i`.
@@ -1754,19 +1836,19 @@ impl EngineBlock {
 
     /// Exhaust valve opening cylinder pressure for cylinder `i` [Pa].
     ///
-    /// Reads the master cylinder trace at the exhaust valve opening angle, or
+    /// Reads the cylinder's logged cycle at the exhaust valve opening angle, or
     /// returns an override if one has been set for testing cylinder-to-cylinder
-    /// scatter. When a cylinder is dead (no spark or no fuel), it produces
-    /// manifold pressure at EVO rather than a combustion blowdown pulse.
+    /// scatter. A disabled cylinder reads the motored cycle, and manifold
+    /// pressure until an update has solved one.
     pub fn cylinder_evo_pressure(&self, cylinder: usize) -> f64 {
         if let Some(Some(p)) = self.evo_overrides.get(cylinder) {
             return *p;
         }
-        let factor = self.ecu.cylinder_combustion_factor(cylinder) as f64;
-        let fired_p = self
-            .ring
-            .sample(self.model.valves.exhaust.open_angle)
-            .pressure;
+        let at = self.model.valves.exhaust.open_angle;
+        let live = self.is_cylinder_live(cylinder);
+        if !live && self.motored.is_some() {
+            return self.ring_of(cylinder).sample(at).pressure;
+        }
         let bank_idx = self
             .firing
             .cylinders
@@ -1776,8 +1858,11 @@ impl EngineBlock {
             .exhaust_banks
             .get(bank_idx)
             .map_or(self.environment.pressure, |b| b.port_pressure());
+        if !live {
+            return manifold_p;
+        }
         let burn = 1.0 + self.scatter.deviation(cylinder);
-        manifold_p + factor * burn * (fired_p - manifold_p)
+        manifold_p + burn * (self.ring.sample(at).pressure - manifold_p)
     }
 
     /// Alias for [`cylinder_evo_pressure`].
@@ -1835,7 +1920,12 @@ impl EngineBlock {
         // go that starts the engine — the engine catches under the starter and
         // the starter notices afterwards.
         let no_sync = self.ecu.cranking && rpm.abs() < crate::physics::control::CRANK_SYNC_RPM;
-        self.model.fuel_cut = dfco || limiter == LimiterCut::Fuel || no_sync || self.ecu.motoring;
+        let spark_cut = self.ignition_cut || limiter == LimiterCut::Spark;
+        self.model.fuel_cut = dfco
+            || limiter == LimiterCut::Fuel
+            || no_sync
+            || self.ecu.motoring
+            || (spark_cut && !self.model.combustion.is_spark_ignited());
         let cold = self.thermal.cold_fraction();
         // Both spark topologies wet a port and both can misfire lean; a
         // compression-ignition engine injects straight into the cylinder and
@@ -1871,7 +1961,7 @@ impl EngineBlock {
             // with the rest of the charge — see [`CylinderModel::misfire`].
             self.ecu.misfiring =
                 !self.model.fuel_cut && effective > crate::physics::control::LEAN_MISFIRE_AFR;
-            self.model.misfire = self.ecu.misfiring;
+            self.model.misfire = self.ecu.misfiring || spark_cut;
             self.model.air_fuel_ratio = effective;
             effective
         } else {
@@ -1883,6 +1973,7 @@ impl EngineBlock {
             self.model.air_fuel_ratio
         };
         self.model.gas = GasProperties::for_fuel(self.model.fuel(), afr);
+        self.sync_motored();
         // Spark timing is the ECU's on an engine that has a coil. A diesel has
         // none: its heat release starts where the Arrhenius integral says, and
         // the latch solves that per cycle. See [`HeatRelease`].
@@ -1980,19 +2071,7 @@ impl EngineBlock {
                 |st, previous_theta, ports_mean| {
                     let flows = model.flows(st, omega, &ports);
                     let theta = st.cylinder.theta;
-                    let sample = PhaseSample {
-                        pressure: model.pressure(st),
-                        temperature: st.cylinder.temperature,
-                        mass: st.cylinder.mass,
-                        volume: model.geometry.safe_volume(theta),
-                        dvolume_dtheta: model.geometry.dvolume_dtheta(theta),
-                        burned_fraction: st.cylinder.burned_fraction,
-                        knock_integral: st.knock_integral,
-                        intake_flow: ports_mean.intake,
-                        exhaust_flow: ports_mean.exhaust,
-                        heat_release: flows.heat_release,
-                        wall_loss: flows.wall_loss,
-                    };
+                    let sample = phase_sample(model, st, &flows, ports_mean);
                     let travelled = (theta - previous_theta).rem_euclid(CYCLE_ANGLE);
                     if crossed(previous_theta, travelled, model.valves.intake.close_angle()) {
                         *knock_counted = false;
@@ -2009,7 +2088,36 @@ impl EngineBlock {
                 },
             );
 
-            self.update_manifolds(step.plan.dt, rpm, from, step.advanced, own);
+            // The disabled cylinders' cycle: the same step from the same crank
+            // angle, with the charge never lit.
+            let mut motored_own = own;
+            if let Some(motored) = &mut self.motored {
+                motored_own = PortFlows::default();
+                let misfire = self.model.misfire;
+                self.model.misfire = true;
+                let model = &self.model;
+                let Motored { state, ring } = &mut **motored;
+                self.solver.step_frame(
+                    model,
+                    state,
+                    omega,
+                    dt,
+                    &ports,
+                    &self.environment,
+                    |st, previous_theta, ports_mean| {
+                        let flows = model.flows(st, omega, &ports);
+                        let theta = st.cylinder.theta;
+                        let sample = phase_sample(model, st, &flows, ports_mean);
+                        let travelled = (theta - previous_theta).rem_euclid(CYCLE_ANGLE);
+                        motored_own.add_step(ports_mean, st.cylinder.temperature, travelled / take);
+                        ring.record_step(previous_theta, theta, sample);
+                        ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
+                    },
+                );
+                self.model.misfire = misfire;
+            }
+
+            self.update_manifolds(step.plan.dt, rpm, from, step.advanced, own, motored_own);
             self.draw_scatter(rpm, from, step.advanced);
 
             report.plan.substeps += step.plan.substeps;
@@ -2109,6 +2217,7 @@ impl EngineBlock {
             .get(cylinder)
             .map_or(0.0, |c| c.firing_offset);
         let plenum = self.intake.pressure();
+        let ring = self.ring_of(cylinder);
         let mut flows = PortFlows::default();
 
         let start = wrap_cycle(from - offset).to_degrees();
@@ -2122,7 +2231,7 @@ impl EngineBlock {
         while (cell as f64) < end {
             let weight = ((cell + 1) as f64).min(end) - (cell as f64).max(start);
             let weight = weight / span;
-            let sample = self.ring.cell(cell);
+            let sample = ring.cell(cell);
             cell += 1;
             if weight <= 0.0 {
                 continue;
@@ -2135,7 +2244,7 @@ impl EngineBlock {
                 flows.exhaust_enthalpy += out * sample.temperature;
             }
 
-            let then = self.ring.intake_pressure(cell - 1).unwrap_or(plenum);
+            let then = ring.intake_pressure(cell - 1).unwrap_or(plenum);
             if sample.intake_flow >= 0.0 {
                 flows.intake_forward += sample.intake_flow * (plenum / then) * weight;
             } else {
@@ -2160,7 +2269,8 @@ impl EngineBlock {
         // them any more. Only a turning crank puts heat into the block.
         let turning = self.omega != 0.0;
         let chamber_heat = if turning {
-            self.ring.cycle_mean(|s| s.wall_loss).max(0.0)
+            self.cylinder_mean(|ring| ring.cycle_mean(|s| s.wall_loss))
+                .max(0.0)
         } else {
             0.0
         };
@@ -2184,7 +2294,7 @@ impl EngineBlock {
         // outward port flux over the logged cycle, and the temperature it leaves
         // the port at. Both are the solver's, not a nominal.
         let port_flow = if turning {
-            self.ring.cycle_mean(|s| (-s.exhaust_flow).max(0.0))
+            self.cylinder_mean(|ring| ring.cycle_mean(|s| (-s.exhaust_flow).max(0.0)))
         } else {
             0.0
         };
@@ -2260,7 +2370,15 @@ impl EngineBlock {
     }
 
     /// Pushes the summed per-bank fluxes into the manifolds.
-    fn update_manifolds(&mut self, dt: f64, rpm: f64, from: f64, advanced: f64, own: PortFlows) {
+    fn update_manifolds(
+        &mut self,
+        dt: f64,
+        rpm: f64,
+        from: f64,
+        advanced: f64,
+        own: PortFlows,
+        motored_own: PortFlows,
+    ) {
         // Bank flux is gathered in its own pass, ahead of `integrate`, so a
         // fitted turbine can be given the combined exhaust state below before
         // any bank's collector is advanced this frame.
@@ -2289,7 +2407,11 @@ impl EngineBlock {
         let flows: Vec<PortFlows> = (0..self.firing.len())
             .map(|i| {
                 if self.firing.cylinders[i].firing_offset == 0.0 {
-                    own
+                    if self.is_cylinder_live(i) {
+                        own
+                    } else {
+                        motored_own
+                    }
                 } else {
                     self.port_flows(i, from, advanced)
                 }
@@ -2621,11 +2743,9 @@ impl EngineBlock {
 
         for i in 0..n {
             let sample = self.sample_of(i);
-            let factor = self.ecu.cylinder_combustion_factor(i) as f64;
             let torque = self.cylinder_indicated_torque(i);
             indicated_torque += torque;
-            cylinder_pressures
-                .push(sample.pressure * factor + self.environment.pressure * (1.0 - factor));
+            cylinder_pressures.push(sample.pressure);
             cylinder_torques.push(torque);
         }
 
@@ -2640,13 +2760,8 @@ impl EngineBlock {
         );
         let brake_torque = indicated_torque - friction_torque;
 
-        // Cycle-averaged quantities come from the ring, scaled by cylinder health.
-        let healthy_fraction = (0..n)
-            .map(|i| self.ecu.cylinder_combustion_factor(i) as f64)
-            .sum::<f64>()
-            / n.max(1) as f64;
-        let cycle_work =
-            self.ring.indicated_work(self.crankcase_pressure) * (n as f64 * healthy_fraction);
+        // Cycle-averaged quantities come from each cylinder's ring.
+        let cycle_work = self.cylinder_work() * n as f64;
         let imep = cycle_work / displacement.max(1e-12);
         let mean_indicated_torque = cycle_work / CYCLE_ANGLE;
         let mean_brake_torque = mean_indicated_torque - friction_torque;
@@ -2673,17 +2788,18 @@ impl EngineBlock {
 
     /// Indicated torque one cylinder is making at the crank's current angle [N m].
     pub fn cylinder_indicated_torque(&self, cylinder: usize) -> f64 {
-        let factor = self.ecu.cylinder_combustion_factor(cylinder) as f64;
-        let torque = self
+        let mut torque = self
             .sample_of(cylinder)
-            .indicated_torque(self.crankcase_pressure)
-            * factor;
+            .indicated_torque(self.crankcase_pressure);
+        if !self.is_cylinder_live(cylinder) {
+            // Nothing solved to read until the first update after disabling.
+            return if self.motored.is_some() { torque } else { 0.0 };
+        }
         // Only an expansion carries the burn's scatter; compression does not.
         if torque > 0.0 {
-            torque * (1.0 + self.scatter.deviation(cylinder))
-        } else {
-            torque
+            torque *= 1.0 + self.scatter.deviation(cylinder);
         }
+        torque
     }
 
     /// Indicated torque summed over the cylinders at the crank's current angle [N m].
@@ -2711,7 +2827,8 @@ impl EngineBlock {
     /// Read from the ring rather than from what the ECU is commanding, so fuel
     /// that was metered but never lit does not count.
     pub fn is_firing(&self) -> bool {
-        self.ring.cells().iter().any(|s| s.heat_release > 0.0)
+        (0..self.firing.len()).any(|i| self.is_cylinder_live(i))
+            && self.ring.cells().iter().any(|s| s.heat_release > 0.0)
     }
 
     /// Indicated torque the cylinders would sum to with the crank at `theta` [N m].
@@ -2728,10 +2845,12 @@ impl EngineBlock {
             .iter()
             .enumerate()
             .map(|(i, cyl)| {
-                self.ring
+                if !self.is_cylinder_live(i) && self.motored.is_none() {
+                    return 0.0;
+                }
+                self.ring_of(i)
                     .sample(theta - cyl.firing_offset)
                     .indicated_torque(self.crankcase_pressure)
-                    * self.ecu.cylinder_combustion_factor(i) as f64
             })
             .sum()
     }
@@ -2751,11 +2870,15 @@ impl EngineBlock {
             .fold(0.0, f64::max)
     }
 
+    /// Indicated work of one cycle, averaged over the cylinders [J].
+    fn cylinder_work(&self) -> f64 {
+        self.cylinder_mean(|ring| ring.indicated_work(self.crankcase_pressure))
+    }
+
     /// Mean brake torque over the logged cycle [N m].
     pub fn mean_brake_torque(&self, rpm: f64) -> f64 {
         let n = self.firing.len() as f64;
-        let cycle_work =
-            self.ring.indicated_work(self.crankcase_pressure) * n + self.scatter_work();
+        let cycle_work = self.cylinder_work() * n + self.scatter_work();
         let mean_indicated = cycle_work / CYCLE_ANGLE;
         mean_indicated
             - self.friction.torque(

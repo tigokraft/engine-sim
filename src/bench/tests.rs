@@ -1,5 +1,6 @@
 use super::*;
 use crate::physics::engine_block::PHASE_CELLS;
+use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::vehicle::Gear;
 
 /// Runs a preset at a fixed speed until its phase ring has filled.
@@ -342,16 +343,7 @@ fn neutral_reproduces_the_free_revving_flywheel_to_integration_error() {
         reference_throttle += (driveline.throttle_target - reference_throttle) * slew;
         let effective = reference_throttle.max(bypass * IDLE_BYPASS_PEDAL_AUTHORITY);
 
-        let torque = reference_block.mean_brake_torque(reference_rpm);
-        let drive = if driveline.manual_cut
-            || reference_block.ecu.active_cut != LimiterCut::None
-            || (reference_rpm >= driveline.redline
-                && reference_block.ecu.limiter_cut_type != LimiterCut::None)
-        {
-            0.0
-        } else {
-            torque
-        };
+        let drive = reference_block.mean_brake_torque(reference_rpm);
         let (a, b, c) = driveline.load;
         let omega = reference_rpm * PI / 30.0;
         let load = a + b * omega + c * omega * omega + (1.0 - effective) * driveline.pumping;
@@ -2498,4 +2490,84 @@ fn secondary_pipes_round_trip() {
     assert_eq!(loaded.exhaust.secondary.len(), 1);
     let pipe = loaded.exhaust.secondary[0];
     assert!((pipe.length - 0.5).abs() < 1e-12 && (pipe.diameter() - 0.055).abs() < 1e-12);
+}
+
+#[test]
+fn a_manual_cut_at_idle_stalls_the_engine() {
+    let preset = EnginePreset::inline_four();
+    let mut block = primed(&preset, preset.idle);
+    let mut driveline = Driveline::new(&preset);
+    let dt = 1.0 / 240.0;
+    for _ in 0..(240 * 3) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    assert!(block.is_firing(), "not idling before the cut");
+
+    driveline.manual_cut = true;
+    for _ in 0..(240 * 10) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(!block.is_firing(), "a cut engine is still releasing heat");
+    assert!(
+        driveline.rpm < 1.0,
+        "a cut engine was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn a_cut_at_full_throttle_slows_the_engine_to_a_stop() {
+    let preset = EnginePreset::inline_four();
+    let mut block = primed(&preset, 5_000.0);
+    let mut driveline = Driveline::new(&preset);
+    let dt = 1.0 / 240.0;
+    driveline.rpm = 5_000.0;
+    driveline.throttle = 1.0;
+    driveline.throttle_target = 1.0;
+    driveline.manual_cut = true;
+
+    let mut after_one_second = 0.0;
+    for step in 0..(240 * 30) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+        if step == 240 {
+            after_one_second = driveline.rpm;
+        }
+    }
+
+    assert!(!driveline.starter.engaged);
+    assert!(
+        after_one_second < 5_000.0,
+        "a cut engine gained speed: {after_one_second:.0} rpm"
+    );
+    assert!(
+        driveline.rpm < 1.0,
+        "a cut engine was still turning at {:.0} rpm",
+        driveline.rpm
+    );
+}
+
+#[test]
+fn the_gas_exhaust_receives_the_limiter_cut() {
+    let preset = EnginePreset::inline_four();
+    let mut block = primed(&preset, preset.redline - 500.0);
+    let fired = ExhaustFrame::new(&block);
+    // Every cylinder at once, so no cycle slips through between cuts.
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, preset.redline + 100.0);
+    }
+    let cut = ExhaustFrame::new(&block);
+
+    assert!(!block.is_firing());
+    for (fired, cut) in fired.evo.iter().zip(&cut.evo) {
+        assert!(cut.pressure < 0.6 * fired.pressure, "{fired:?} {cut:?}");
+        assert!(
+            cut.temperature < 0.6 * fired.temperature,
+            "{fired:?} {cut:?}"
+        );
+    }
 }

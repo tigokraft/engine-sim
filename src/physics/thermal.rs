@@ -505,6 +505,16 @@ impl ExhaustThermal {
         self.primaries.iter().map(|s| s.gas_outlet).sum::<f64>() / self.primaries.len() as f64
     }
 
+    /// Hottest wall among the primaries and the collector pipe [K].
+    pub fn header_wall(&self) -> f64 {
+        let collector = self.secondaries.first().unwrap_or(&self.tailpipe);
+        self.primaries
+            .iter()
+            .fold(collector.wall.temperature, |hottest, s| {
+                hottest.max(s.wall.temperature)
+            })
+    }
+
     /// Gas temperature leaving the tailpipe [K].
     pub fn tailpipe_gas(&self) -> f64 {
         self.tailpipe.gas_outlet

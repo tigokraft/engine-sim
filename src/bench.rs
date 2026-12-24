@@ -2159,6 +2159,18 @@ impl Driveline {
         self.idle * (1.0 + self.cold_idle_rise * block.thermal.cold_fraction())
     }
 
+    /// Runs the idle governor for one frame: opens the block's bypass for the
+    /// current speed and tells the ECU what idle it is holding. Returns the
+    /// bypass position [-].
+    pub fn govern_idle(&mut self, block: &mut EngineBlock, dt: f64) -> f64 {
+        let target = self.idle_target(block);
+        self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
+        let bypass = self.idle_governor.update(target, self.rpm, dt);
+        block.idle_bypass = bypass;
+        block.ecu.set_idle_target(target);
+        bypass
+    }
+
     /// Road speed implied by the driven side, or `0` in neutral, where
     /// nothing couples the crank to a road at all [m/s].
     pub fn vehicle_speed_mps(&self) -> f64 {
@@ -2176,13 +2188,6 @@ impl Driveline {
     /// Whether ignition is cut this frame, by the limiter or by the driver.
     pub fn cutting(&self) -> bool {
         self.manual_cut || self.on_the_limiter()
-    }
-
-    /// Whether drive torque is cut this frame by manual cut or by the ECU rev limiter.
-    pub fn is_cutting(&self, block: &EngineBlock) -> bool {
-        self.manual_cut
-            || block.ecu.active_cut != LimiterCut::None
-            || (self.rpm >= self.redline && block.ecu.limiter_cut_type != LimiterCut::None)
     }
 
     /// Moves the pedal, clamped to its travel.
@@ -2236,6 +2241,7 @@ impl Driveline {
 
     /// Advances the flywheel one frame from the block's solved torque.
     pub fn update(&mut self, block: &mut EngineBlock, dt: f64) {
+        block.ignition_cut = self.manual_cut;
         // A meshed starter overrides every loading mode: there is no dyno
         // absorber, no gear and no governor on an engine that is not running
         // yet, and the pedal does nothing a driver can hear.
@@ -2263,11 +2269,7 @@ impl Driveline {
                 // torque, so what it does reaches the cylinder as charge —
                 // which is the only reason the loop through reversion and
                 // burn completeness closes at all. See [`IdleGovernor`].
-                let target = self.idle_target(block);
-                self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
-                let bypass = self.idle_governor.update(target, self.rpm, dt);
-                block.idle_bypass = bypass;
-                block.ecu.set_idle_target(target);
+                let bypass = self.govern_idle(block, dt);
                 // Only meaningful while the governor is the thing holding the
                 // speed. A driver on the pedal swings the engine far harder
                 // than any lope, and calling that a limit cycle would be a
@@ -2295,11 +2297,7 @@ impl Driveline {
                         // manifold vacuum, no reversion and no idle to lope.
                         block.throttle = self.throttle;
                         self.torque = block.mean_brake_torque(self.rpm);
-                        let drive = if self.is_cutting(block) {
-                            0.0
-                        } else {
-                            self.torque
-                        };
+                        let drive = self.torque;
 
                         // Accessories, then bearing drag, then windage, then the throttle
                         // plate. Only the last of these depends on the pedal: it is the whole
@@ -2326,11 +2324,7 @@ impl Driveline {
                 let effective = self.throttle;
                 block.throttle = effective;
                 self.torque = block.mean_brake_torque(self.rpm);
-                let drive = if self.is_cutting(block) {
-                    0.0
-                } else {
-                    self.torque
-                };
+                let drive = self.torque;
 
                 let (a, b, c) = self.load;
                 let omega = self.rpm * PI / 30.0;
@@ -2375,11 +2369,7 @@ impl Driveline {
                     self.throttle += (self.throttle_target - self.throttle) * slew;
                     block.throttle = self.throttle;
                     self.torque = block.mean_brake_torque(self.rpm);
-                    let drive = if self.is_cutting(block) {
-                        0.0
-                    } else {
-                        self.torque
-                    };
+                    let drive = self.torque;
                     let (a, b, c) = self.load;
                     let omega = self.rpm * PI / 30.0;
                     let natural_load =
@@ -2537,11 +2527,7 @@ impl Driveline {
         block.throttle = self.throttle;
 
         self.torque = block.mean_brake_torque(self.rpm);
-        let drive = if self.is_cutting(block) {
-            0.0
-        } else {
-            self.torque
-        };
+        let drive = self.torque;
 
         let (a, b, c) = self.load;
         let engine_omega = self.rpm * PI / 30.0;
