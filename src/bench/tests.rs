@@ -416,8 +416,12 @@ fn muffled_and_straight_pipe_renders_differ_for_every_silenced_preset() {
             vec![Segment::hold(0.5, preset.idle, 0.15)],
         );
 
-        let muffled = RenderPlan::new(&preset, &script).render();
-        let unbaffled = RenderPlan::new(&straight, &script).render();
+        let muffled = RenderPlan::new(&preset, &script)
+            .without_car_body()
+            .render();
+        let unbaffled = RenderPlan::new(&straight, &script)
+            .without_car_body()
+            .render();
 
         assert_ne!(
             muffled.samples, unbaffled.samples,
@@ -454,7 +458,9 @@ fn the_four_port_profiles_are_distinguishable_in_the_octave_band_table() {
             "a steady hold well above idle, where every named profile runs",
             vec![Segment::hold(1.0, 4_500.0, 1.0)],
         );
-        let render = RenderPlan::new(&preset, &script).render();
+        let render = RenderPlan::new(&preset, &script)
+            .without_car_body()
+            .render();
         renders.push((name, render.mono()));
     }
 
@@ -1764,7 +1770,9 @@ fn the_single_rocks_its_crank_where_the_twelve_barely_ripples() {
         let block = primed(preset, rpm);
         let mut source = preset.snapshot_source(&block);
         let snapshot = source.sample(&block, rpm, 1.0 / 240.0, EngineControls::wide_open());
-        let mut synth = EngineSynth::new(preset.synth_config(&block, 48_000.0));
+        let mut config = preset.synth_config(&block, 48_000.0);
+        config.car_around_engine = false;
+        let mut synth = EngineSynth::new(config);
         synth.set_snapshot(&snapshot);
 
         let mut frame = [0.0f32; 2];

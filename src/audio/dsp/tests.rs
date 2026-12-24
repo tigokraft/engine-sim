@@ -3297,7 +3297,8 @@ fn zzz_print_snapshot_size() {
 fn every_open_trumpet_has_its_own_place() {
     let preset = crate::bench::EnginePreset::flat_plane_v8();
     let block = preset.block(crate::environment::Environment::default());
-    let config = preset.synth_config(&block, 48_000.0);
+    let mut config = preset.synth_config(&block, 48_000.0);
+    config.car_around_engine = false;
     let places = trumpet_positions(&config);
     assert_eq!(places.len(), 8);
     for (i, a) in places.iter().enumerate() {
