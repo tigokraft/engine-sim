@@ -31,6 +31,8 @@
 //! - `--ramp`: the speed changes; measure window by window and render a sweep
 //!   that follows it. `--rpm-range` is then where the first window is looked for
 //! - `--window S`: length of those windows [s], 1.5 by default
+//! - `--gas`: play the exhaust from the gas solver, `--cell-mm L` its grid,
+//!   20 by default
 //! - `--na`: render it without its supercharger or turbocharger voice
 //! - `--listen P`, `--env E`: a place to render from, repeatable, as in the
 //!   `engine_audio` example; all of them by default. `--listen above:D` is D
@@ -52,6 +54,7 @@ use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use rust_engine_sim::audio::Induction;
 use rust_engine_sim::bench::EnginePreset;
+use rust_engine_sim::physics::gas_exhaust::build::Grid;
 
 /// Time a render runs before it is measured, for the fade-in and for a room to
 /// fill [s].
@@ -117,6 +120,8 @@ struct Options {
     ramp: bool,
     window: f64,
     atmospheric: bool,
+    gas: bool,
+    cell_mm: f64,
     positions: Vec<Place>,
     environments: Vec<AcousticEnvironment>,
 }
@@ -139,6 +144,8 @@ fn parse() -> Result<Options> {
         ramp: false,
         window: 1.5,
         atmospheric: false,
+        gas: false,
+        cell_mm: 20.0,
         positions: Vec::new(),
         environments: Vec::new(),
     };
@@ -165,6 +172,8 @@ fn parse() -> Result<Options> {
             "--ramp" => options.ramp = true,
             "--window" => options.window = value()?.parse()?,
             "--na" => options.atmospheric = true,
+            "--gas" => options.gas = true,
+            "--cell-mm" => options.cell_mm = value()?.parse()?,
             "--listen" => {
                 let text = value()?;
                 options.positions.push(match text.strip_prefix("above:") {
@@ -243,6 +252,12 @@ fn renders(
                 let mut plan = RenderPlan::new(&preset, &script);
                 if options.atmospheric {
                     plan = plan.with_induction(Induction::NaturallyAspirated);
+                }
+                if options.gas {
+                    plan = plan.with_gas_exhaust(Grid {
+                        cell_length: options.cell_mm * 1e-3,
+                        ..Grid::default()
+                    });
                 }
                 let render = plan.render();
                 let render = Recording {
