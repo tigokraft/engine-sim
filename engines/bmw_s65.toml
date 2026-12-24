@@ -197,6 +197,21 @@ temperature = 310.0
 type = "IndividualBodies" # [BMW]
 bore = 0.047             # [est]
 
+# [BMW] one air collector for both banks, with a cylindrical filter element,
+# ahead of the eight throttle bodies; three air guides feed it. No size was
+# found, so every dimension below is [est]. The collector is taken as a duct of
+# 8 litres, twice the displacement, running the length of a bank.
+[intake.airbox]
+length = 0.50            # [est]
+diameter = 0.143         # [est]
+temperature = 310.0      # [est] as the runners
+
+# The three air guides as one duct of their combined area.
+[intake.snorkel]
+length = 0.40            # [est]
+diameter = 0.11          # [est]
+temperature = 300.0      # [est]
+
 [induction]
 type = "NaturallyAspirated"
 
@@ -238,7 +253,7 @@ level = 0.2
 # Metres: x right, y forward, z up. [est], an E92 with two pairs of tips.
 [acoustics]
 tailpipes = [[-0.45, -2.3, 0.35], [0.45, -2.3, 0.35]]
-intake = [0.0, 1.3, 0.75]
+intake = [0.0, 1.3, 0.75] # [est] the air guides' inlet
 block = [0.0, 1.1, 0.55]
 
 [driveline.gearbox]
