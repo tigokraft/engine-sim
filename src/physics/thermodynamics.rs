@@ -2258,8 +2258,8 @@ const STEP_TOLERANCE: f64 = 1e-3;
 /// Deepest a gas exchange step is halved, a safety stop.
 const MAX_HALVINGS: u32 = 10;
 
-/// Relative width of the pressure bracket at which a stage is solved [-].
-const PRESSURE_TOLERANCE: f64 = 1e-10;
+/// Relative error in pressure at which a stage is solved [-].
+const CLOSURE_TOLERANCE: f64 = 1e-8;
 
 /// What the valves conserve: the gas in the cylinder.
 #[derive(Debug, Clone, Copy)]
@@ -2352,45 +2352,44 @@ impl StageFlow<'_> {
             (r, solved)
         };
 
+        // The gas law closed to this part of `p V` is a solution.
+        let closed = |pressure: f64, r: f64| r.abs() <= CLOSURE_TOLERANCE * pressure * volume;
         let start = (guess.mass * mixture.r(guess.burned_fraction) * guess.temperature / volume)
             .clamp(1.0, 1e9);
-        let (mut r_start, _) = residual(start);
-        // Walk away from the last pressure, faster each time, to a sign change.
-        let (mut near, mut far, mut factor) = (start, start, 1.01_f64);
-        let mut r_far = r_start;
-        while r_far.signum() == r_start.signum() && r_far != 0.0 {
-            if !(1e-3..=1e11).contains(&far) || !r_far.is_finite() {
+        let (mut p1, (mut r1, mut solved)) = (start, residual(start));
+        // The residual rises with pressure at least as fast as `p V` does, so
+        // `r / V` steps past the root and brackets it. The floor on the step
+        // is for the rare stage where the pressure work makes that not so.
+        let (mut p0, mut r0) = (p1, r1);
+        let mut floor = 0.0;
+        while r1.signum() == r0.signum() && !closed(p1, r1) {
+            if !(1e-3..=1e11).contains(&p1) || !r1.is_finite() {
                 return None;
             }
-            (near, r_start) = (far, r_far);
-            far = if r_start > 0.0 {
-                far / factor
-            } else {
-                far * factor
-            };
-            factor = (factor * factor).min(4.0);
-            r_far = residual(far).0;
+            (p0, r0) = (p1, r1);
+            let step = (r0.abs() / volume).max(floor).min(0.5 * p0);
+            p1 = if r0 > 0.0 { p0 - step } else { p0 + step };
+            floor = 4.0 * step;
+            (r1, solved) = residual(p1);
         }
 
         // Regula falsi with the Illinois correction.
-        let (mut p0, mut r0, mut p1, mut r1) = (near, r_start, far, r_far);
         for _ in 0..100 {
-            if (p1 - p0).abs() <= PRESSURE_TOLERANCE * p1.abs() || r1 == 0.0 {
+            if closed(p1, r1) || (p1 - p0).abs() <= CLOSURE_TOLERANCE * p1.abs() {
                 break;
             }
             let mut p = p1 - r1 * (p1 - p0) / (r1 - r0);
             if !(p > p0.min(p1) && p < p0.max(p1)) {
                 p = 0.5 * (p0 + p1);
             }
-            let r = residual(p).0;
+            let (r, at_p) = residual(p);
             if r.signum() != r1.signum() {
                 (p0, r0) = (p1, r1);
             } else {
                 r0 *= 0.5;
             }
-            (p1, r1) = (p, r);
+            (p1, r1, solved) = (p, r, at_p);
         }
-        let solved = residual(p1).1;
         (solved.holdings.mass > 0.0).then_some(solved)
     }
 
@@ -2486,7 +2485,7 @@ impl StageFlow<'_> {
                 + gone * r * *temperature
                 - supplied;
             let change = error / (held * mixture.cv(*temperature, next_x) + gone * r);
-            let settled = change.abs() <= 1e-10 * *temperature && (next_x - *x).abs() <= 1e-12;
+            let settled = change.abs() <= 1e-9 * *temperature && (next_x - *x).abs() <= 1e-10;
             *temperature = (*temperature - change).clamp(1.0, 6000.0);
             *x = next_x;
             if settled {
