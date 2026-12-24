@@ -309,9 +309,13 @@ fn neutral_reproduces_the_free_revving_flywheel_to_integration_error() {
     // revving is still the plain flywheel against its own drag curve and
     // has not quietly acquired a driveline.
     //
-    // The governor and the pedal act through the block's throttle plate and
-    // bypass, so the block's torque already carries both, and the pumping
-    // loop with them. See the comment in the `None` arm.
+    // Two things moved under it since Stage M1 and both are read off the
+    // driveline rather than recomputed here, because neither is what this
+    // test is about: the governor, which is a PI controller on an air
+    // bypass now rather than a proportional term on the pedal, and the
+    // pedal itself, which swings the block's throttle plate instead of
+    // multiplying its torque afterwards. See the comment in the `None`
+    // arm.
     let preset = EnginePreset::cross_plane_v8();
     let mut block = preset.block(Environment::default());
     let mut driveline = Driveline::new(&preset);
@@ -322,16 +326,27 @@ fn neutral_reproduces_the_free_revving_flywheel_to_integration_error() {
     // An independent reference flywheel, stepped by the same formula and
     // nothing else — no gearbox, no road load, no clutch.
     let mut reference_rpm = driveline.rpm;
+    let mut reference_throttle = driveline.throttle;
 
     for _ in 0..(240 * 8) {
         let reference_block = block.clone();
+        // The bypass the governor is about to command, taken before the
+        // step so the reference sees what the driveline saw.
+        let mut reference_governor = driveline.idle_governor;
+        let target = driveline.idle_target(&reference_block);
+        let bypass = reference_governor.update(target, reference_rpm, dt);
+
         driveline.update(&mut block, dt);
         block.update(dt, driveline.rpm);
+
+        let slew = 1.0 - (-dt / 0.12_f64).exp();
+        reference_throttle += (driveline.throttle_target - reference_throttle) * slew;
+        let effective = reference_throttle.max(bypass * IDLE_BYPASS_PEDAL_AUTHORITY);
 
         let drive = reference_block.mean_brake_torque(reference_rpm);
         let (a, b, c) = driveline.load;
         let omega = reference_rpm * PI / 30.0;
-        let load = a + b * omega + c * omega * omega;
+        let load = a + b * omega + c * omega * omega + (1.0 - effective) * driveline.pumping;
         let alpha = (drive - load) / driveline.inertia.max(1e-3);
         let omega = (omega + alpha * dt).max(STALL_RPM * PI / 30.0);
         reference_rpm = omega * 30.0 / PI;
