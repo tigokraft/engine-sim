@@ -34,8 +34,10 @@ use crate::physics::control::{CylinderHealth, EngineControlUnit, LimiterCut, Seq
 use crate::physics::cylinder::{deg, wrap_cycle, CylinderGeometry, GasProperties, CYCLE_ANGLE};
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
+use crate::physics::scatter::{imep_cov, CombustionScatter, BACKFLOW_BURNED_SHARE};
 use crate::physics::thermal::{EngineThermal, OilViscosity};
 use crate::physics::thermodynamics::PortFlows as ValveFlows;
+use crate::physics::thermodynamics::crossed;
 use crate::physics::thermodynamics::{
     flow_function, CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan,
     StepReport, ThermoState, STOICH_AFR,
@@ -1474,6 +1476,8 @@ pub struct EngineBlock {
     /// the throttle body's leak area. Zero is a shut bypass, which is a stall
     /// on any engine whose plate is shut as well.
     pub idle_bypass: f64,
+    /// How each cylinder's current cycle differs from the solved one.
+    pub scatter: CombustionScatter,
     /// Flow area of the idle valve at full travel [m^2], see [`idle_valve_area`].
     pub idle_valve_area: f64,
     /// Shut-plate clearance area over the plate bore area [-].
@@ -1577,6 +1581,7 @@ impl EngineBlock {
             thermal,
             throttle: 1.0,
             idle_bypass: 0.0,
+            scatter: CombustionScatter::default(),
             idle_valve_area: idle_valve_area(
                 model.geometry.displacement() * firing.len() as f64,
                 DEFAULT_IDLE_RPM,
@@ -1758,7 +1763,8 @@ impl EngineBlock {
             .exhaust_banks
             .get(bank_idx)
             .map_or(self.environment.pressure, |b| b.port_pressure());
-        manifold_p + factor * (fired_p - manifold_p)
+        let burn = 1.0 + self.scatter.deviation(cylinder);
+        manifold_p + factor * burn * (fired_p - manifold_p)
     }
 
     /// Alias for [`cylinder_evo_pressure`].
@@ -1976,6 +1982,7 @@ impl EngineBlock {
             );
 
             self.update_manifolds(step.plan.dt, rpm, from, step.advanced, own);
+            self.draw_scatter(rpm, from, step.advanced);
 
             report.plan.substeps += step.plan.substeps;
             report.advanced += step.advanced;
@@ -1990,6 +1997,56 @@ impl EngineBlock {
         }
         self.solver.budget.base_dtheta = base_dtheta;
         report
+    }
+
+    /// Draws the next cycle of every cylinder that just passed firing top
+    /// dead centre.
+    ///
+    /// Keyed to the crank angle, so a run draws the same numbers whatever the
+    /// frame rate or substep.
+    fn draw_scatter(&mut self, rpm: f64, from: f64, advanced: f64) {
+        let firing = deg(360.0);
+        let mut cov = None;
+        for i in 0..self.firing.len() {
+            let offset = self.firing.cylinders[i].firing_offset;
+            if !crossed(wrap_cycle(from - offset), advanced, firing) {
+                continue;
+            }
+            let cov = *cov.get_or_insert_with(|| {
+                if self.model.fuel_cut || self.model.misfire {
+                    0.0
+                } else {
+                    let swept = self.model.geometry.displacement().max(1e-9);
+                    let imep = self.ring.indicated_work(self.crankcase_pressure) / swept;
+                    imep_cov(imep, self.scatter_residual(rpm))
+                }
+            });
+            self.scatter.draw(i, cov);
+        }
+    }
+
+    /// Residual fraction the burn sees: the solved one and the burned gas that
+    /// went up the intake during overlap and came back as charge.
+    fn scatter_residual(&self, rpm: f64) -> f64 {
+        let omega = (rpm.abs() * PI / 30.0).max(1.0);
+        let valves = &self.model.valves;
+        let open = valves.intake.open_angle;
+        let overlap = wrap_cycle(valves.exhaust.close_angle() - open);
+        let back: f64 = (0..PHASE_CELLS)
+            .filter(|&cell| wrap_cycle(deg(cell as f64 + 0.5) - open) < overlap)
+            .map(|cell| (-self.ring.cell(cell).intake_flow).max(0.0) * deg(1.0) / omega)
+            .sum();
+        let trapped = self.ring.sample(valves.intake.close_angle()).mass;
+        self.master.latch.dilution + BACKFLOW_BURNED_SHARE * back / trapped.max(1e-9)
+    }
+
+    /// Work the current cycles add to or take from the mean one, summed over
+    /// the healthy cylinders [J].
+    fn scatter_work(&self) -> f64 {
+        let spread: f64 = (0..self.firing.len())
+            .map(|i| self.scatter.deviation(i) * self.ecu.cylinder_combustion_factor(i) as f64)
+            .sum();
+        spread * self.ring.indicated_work(self.crankcase_pressure).max(0.0)
     }
 
     /// Mean port flows of one cylinder over the angle the crank just covered.
@@ -2574,9 +2631,16 @@ impl EngineBlock {
     /// Indicated torque one cylinder is making at the crank's current angle [N m].
     pub fn cylinder_indicated_torque(&self, cylinder: usize) -> f64 {
         let factor = self.ecu.cylinder_combustion_factor(cylinder) as f64;
-        self.sample_of(cylinder)
+        let torque = self
+            .sample_of(cylinder)
             .indicated_torque(self.crankcase_pressure)
-            * factor
+            * factor;
+        // Only an expansion carries the burn's scatter; compression does not.
+        if torque > 0.0 {
+            torque * (1.0 + self.scatter.deviation(cylinder))
+        } else {
+            torque
+        }
     }
 
     /// Indicated torque summed over the cylinders at the crank's current angle [N m].
@@ -2639,7 +2703,8 @@ impl EngineBlock {
     /// Mean brake torque over the logged cycle [N m].
     pub fn mean_brake_torque(&self, rpm: f64) -> f64 {
         let n = self.firing.len() as f64;
-        let cycle_work = self.ring.indicated_work(self.crankcase_pressure) * n;
+        let cycle_work =
+            self.ring.indicated_work(self.crankcase_pressure) * n + self.scatter_work();
         let mean_indicated = cycle_work / CYCLE_ANGLE;
         mean_indicated
             - self.friction.torque(
