@@ -2240,7 +2240,7 @@ fn a_warm_engine_idles_on_its_target() {
     ] {
         let mut block = preset.block(Environment::default());
         let mut driveline = Driveline::new(&preset);
-        let rpms = last_five_seconds(&mut driveline, &mut block, 20.0);
+        let rpms = last_five_seconds(&mut driveline, &mut block, 30.0);
         let mean = rpms.iter().sum::<f64>() / rpms.len() as f64;
         let low = rpms.iter().cloned().fold(f64::MAX, f64::min);
         let high = rpms.iter().cloned().fold(f64::MIN, f64::max);
