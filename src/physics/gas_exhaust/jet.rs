@@ -185,14 +185,24 @@ impl JetNoise {
     /// square `mean_square`, peaking at `peak_hz`. What the bands hold of it
     /// comes out.
     pub fn next(&mut self, mean_square: f64, peak_hz: f64) -> f64 {
+        let share = self.share;
+        self.next_by_band(|centre| {
+            if mean_square > 0.0 && peak_hz > 0.0 {
+                mean_square * share * shape(centre / peak_hz)
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// The next sample of a signal whose octave band about `centre` [Hz] has
+    /// the mean square `power(centre)`.
+    pub fn next_by_band(&mut self, power: impl Fn(f64) -> f64) -> f64 {
         let white = f64::from(self.noise.next_gaussian());
         let mut out = 0.0;
         for band in &mut self.bands {
             let y = band.step(white);
-            if mean_square > 0.0 && peak_hz > 0.0 {
-                let power = mean_square * self.share * shape(band.centre / peak_hz);
-                out += y * power.sqrt() / band.rms;
-            }
+            out += y * power(band.centre).sqrt() / band.rms;
         }
         out
     }

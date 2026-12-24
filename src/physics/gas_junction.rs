@@ -289,6 +289,20 @@ impl GasNetwork {
         self.elements.add_lining(duct, &self.ducts[duct], depth);
     }
 
+    /// Makes the flow entering a duct at an end separate there and sound, its
+    /// noise made at `sample_rate`; see
+    /// [`separation`](super::gas_elements::separation).
+    pub fn add_entry_noise(&mut self, port: Port, sample_rate: f64, seed: u32) {
+        let (duct, end) = port;
+        self.elements
+            .add_entry_noise(duct, &self.ducts[duct], end, sample_rate, seed);
+    }
+
+    /// Turns the entries' noise off or on; it is on from the start.
+    pub fn set_flow_noise(&mut self, on: bool) {
+        self.elements.set_flow_noise(on);
+    }
+
     pub fn set_junction_state(&mut self, id: usize, state: JunctionState) {
         self.junctions[id].set(&self.gas, state);
     }

@@ -41,9 +41,18 @@
 //! Gas crosses with its own total enthalpy and burnt share, so mass and energy
 //! only move between core and annulus. Grazing flow's effect on the holes and
 //! the shell's heat loss are not modelled.
+//!
+//! # Flow noise
+//!
+//! Turbulence a one-dimensional flow does not make, pushing back and forth on
+//! the pipe where the flow separates from it; see [`separation`].
 
-use super::gas_duct::GasDuct;
+use super::gas_duct::{End, GasDuct};
 use super::thermal::EXHAUST_VISCOSITY;
+
+pub mod separation;
+
+use separation::Separation;
 
 /// Darcy friction factor times Reynolds number of laminar flow in a square
 /// channel [-].
@@ -179,6 +188,11 @@ struct Monolith {
 pub(crate) struct Elements {
     monoliths: Vec<Monolith>,
     linings: Vec<Lining>,
+    separations: Vec<Separation>,
+    /// Keeps the separations' noise from the gas.
+    quiet: bool,
+    /// Seconds of substeps applied [s].
+    time: f64,
 }
 
 impl Elements {
@@ -221,6 +235,24 @@ impl Elements {
         });
     }
 
+    /// Makes the flow entering duct `id` at `end` separate there, its noise
+    /// made at `sample_rate`.
+    pub(crate) fn add_entry_noise(
+        &mut self,
+        id: usize,
+        duct: &GasDuct,
+        end: End,
+        sample_rate: f64,
+        seed: u32,
+    ) {
+        self.separations
+            .push(Separation::entry(id, duct, end, sample_rate, seed));
+    }
+
+    pub(crate) fn set_flow_noise(&mut self, on: bool) {
+        self.quiet = !on;
+    }
+
     /// Longest substep the linings' gas and holes allow [s].
     pub(crate) fn stable_dt(&self) -> f64 {
         let mut dt = f64::INFINITY;
@@ -249,6 +281,12 @@ impl Elements {
 
     /// Everything the elements did to the gas over a substep of `h` seconds.
     pub(crate) fn apply(&mut self, ducts: &mut [GasDuct], h: f64) {
+        self.time += h;
+        if !self.quiet {
+            for separation in &mut self.separations {
+                separation.apply(&mut ducts[separation.duct()], self.time, h);
+            }
+        }
         for lining in &mut self.linings {
             lining.exchange(&mut ducts[lining.duct], h);
         }

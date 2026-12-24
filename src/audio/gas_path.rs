@@ -7,9 +7,11 @@
 //! `p+ = c mdot / (2 A)`. What comes out here is that pressure at one metre
 //! [Pa], divided by [`PASCALS_PER_UNIT`] for the mix.
 //!
-//! What a 1D model cannot make is turbulence. The valves' jets are injected
+//! What a 1D model cannot make is turbulence. The valves' jets, and the flow
+//! separating where it enters a muffler's tubes or a mouth, are injected
 //! inside the network; the jet leaving each mouth radiates straight into the
-//! open and is added here. See [`jet`](crate::physics::gas_exhaust::jet).
+//! open and is added here. See [`jet`](crate::physics::gas_exhaust::jet) and
+//! [`separation`](crate::physics::gas_elements::separation).
 //!
 //! Not on this path: backfire and anti-lag pops, noise from collectors and area
 //! steps, and a cutout opening while the engine runs.

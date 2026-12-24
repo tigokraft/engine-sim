@@ -127,7 +127,11 @@ impl GasExhaust {
             .iter()
             .map(|c| c.bank as usize % banks_fitted)
             .collect();
-        let ducts = build::build(&block.exhaust, &banks, gas, ambient, grid, open_cutout);
+        let mut ducts = build::build(&block.exhaust, &banks, gas, ambient, grid, open_cutout);
+        for (i, &port) in ducts.entries.iter().enumerate() {
+            let seed = 0x3C6E_F372 ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
+            ducts.network.add_entry_noise(port, sample_rate, seed);
+        }
         let cylinders = block
             .firing
             .cylinders
@@ -194,9 +198,11 @@ impl GasExhaust {
         self.variation = sigma.max(0.0);
     }
 
-    /// Turns the valves' jet noise off or on; it is on from the start.
+    /// Turns the turbulence noise made inside the pipes off or on, the valves'
+    /// jets and the separating flow; it is on from the start.
     pub fn set_jet_noise(&mut self, on: bool) {
         self.jet_noise = on;
+        self.ducts.network.set_flow_noise(on);
     }
 
     /// Number of tailpipes: one a bank, or a shared muffler's outlets.

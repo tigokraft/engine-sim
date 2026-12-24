@@ -36,7 +36,13 @@ pub fn chamber_volume(muffler: &Muffler, inlets: usize) -> f64 {
 
 impl Builder {
     /// One tube through the shell, after what is pending.
-    fn tube(&mut self, pending: &mut Pending, tube: &MufflerTube, share: f64, temperature: f64) {
+    fn tube(
+        &mut self,
+        pending: &mut Pending,
+        tube: &MufflerTube,
+        share: f64,
+        temperature: f64,
+    ) -> usize {
         let id = self.pipe(
             pending,
             tube.length,
@@ -46,6 +52,7 @@ impl Builder {
         );
         self.share_last(share);
         self.line(id, tube.packing_thickness);
+        id
     }
 
     /// Ends every bank's chain in the muffler and returns a chain for each of
@@ -61,13 +68,15 @@ impl Builder {
         let volume = chamber_volume(muffler, banks);
         let mut inlets: Vec<Port> = Vec::new();
         for mut pending in chains {
-            self.tube(
+            let id = self.tube(
                 &mut pending,
                 &muffler.inlet,
                 1.0 / banks as f64,
                 temperature,
             );
             inlets.extend(pending.ports);
+            // Flow turned back enters the inlet tube from the chamber.
+            self.entries.push((id, End::Right));
         }
         let across = volume * (1.0 - 2.0 * END_SHARE) / muffler.length;
         let chamber = self.duct(muffler.length, across, across, Station::Tail, temperature);
@@ -84,6 +93,7 @@ impl Builder {
             self.share_last(1.0 / outlets as f64);
             self.line(id, tube.packing_thickness);
             leaving.push((id, End::Left));
+            self.entries.push((id, End::Left));
             out.push(Pending::end((id, End::Right)));
         }
         self.network.add_junction(END_SHARE * volume, &leaving);

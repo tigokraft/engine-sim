@@ -108,6 +108,9 @@ pub struct ExhaustDucts {
     /// for each outlet of a shared muffler.
     pub tailpipes: Vec<usize>,
     pub ducts: Vec<DuctInfo>,
+    /// The tube ends that open into a space the flow separates on entering
+    /// from: a muffler's chamber, or the open air at a mouth.
+    pub entries: Vec<Port>,
 }
 
 /// What waits to be connected to the next duct of a bank.
@@ -134,6 +137,7 @@ struct Builder {
     ambient: Ambient,
     ducts: Vec<DuctInfo>,
     banks: usize,
+    entries: Vec<Port>,
 }
 
 fn bore(area: f64) -> f64 {
@@ -337,6 +341,7 @@ pub fn build(
         ambient,
         ducts: Vec::new(),
         banks: bank_count,
+        entries: Vec::new(),
     };
     let outlet = exhaust.collector.outlet_area;
 
@@ -483,6 +488,7 @@ pub fn build(
                 burned_fraction: 0.0,
             },
         );
+        b.entries.push((id, End::Right));
         tailpipes.push(id);
     }
 
@@ -492,5 +498,6 @@ pub fn build(
         primaries,
         tailpipes,
         ducts: b.ducts,
+        entries: b.entries,
     }
 }

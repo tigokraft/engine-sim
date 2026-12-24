@@ -244,3 +244,69 @@ fn a_lining_keeps_mass_and_energy() {
     assert!((network.total_mass() / mass - 1.0).abs() < 1e-10);
     assert!((network.total_energy() / energy - 1.0).abs() < 1e-10);
 }
+
+mod flow_noise {
+    use super::*;
+    use crate::physics::gas_duct::{Boundary, Flux};
+    use crate::physics::gas_elements::separation::{
+        force_mean_square, openness, source_strength, Separation, ENTRY_LOSS,
+    };
+
+    const AREA: f64 = 2.0e-3;
+    const RATE: f64 = 48_000.0;
+
+    /// The published spectrum: level to a Strouhal number of one, 28 dB a
+    /// decade down above it, on the momentum flux through the vena contracta.
+    #[test]
+    fn the_source_strength_is_the_published_one() {
+        let db = |st: f64| 10.0 * source_strength(st).log10();
+        assert!((db(0.1) + 60.0).abs() < 1e-9 && (db(1.0) + 60.0).abs() < 1e-9);
+        assert!((db(10.0) + 88.0).abs() < 1e-9);
+        assert!((openness(ENTRY_LOSS) - 0.585_786).abs() < 1e-6);
+        // Below St = 1 the force goes as the dynamic head, so twice the
+        // speed is sixteen times the mean square.
+        let at = |u: f64| force_mean_square(125.0, 1.2, u, AREA);
+        assert!((at(80.0) / at(40.0) - 16.0).abs() < 1e-9);
+        assert_eq!(at(-40.0), 0.0);
+    }
+
+    /// A force on the gas of a pipe sends half of it each way, so what arrives
+    /// downstream is `F / (2 A)`.
+    #[test]
+    fn an_entry_sends_half_its_force_down_the_pipe() {
+        let speed = 30.0;
+        let w = Primitive {
+            velocity: speed,
+            ..still()
+        };
+        let mut pipe = duct(12.0, AREA);
+        pipe.fill(w);
+        let mass = w.density * speed * AREA;
+        let flux = Flux {
+            mass,
+            momentum: (w.density * speed * speed + w.pressure) * AREA,
+            energy: mass * (gas().enthalpy(TEMPERATURE, 0.0) + 0.5 * speed * speed),
+            burned: 0.0,
+        };
+        pipe.set_boundary(End::Left, Boundary::Flux(flux));
+        pipe.set_boundary(End::Right, Boundary::Flux(flux));
+        let mut network = GasNetwork::new(gas());
+        let id = network.add_duct(pipe);
+        let (source, probe) = (600, 650);
+        let mut entry = Separation::at_cell(id, source, 1.0, RATE, 7);
+        let (mut time, mut forces, mut pressures) = (0.0, 0.0, 0.0);
+        // Ends before anything comes back off the duct's ends.
+        while time < 0.03 {
+            let h = network.advance(1.0 / RATE).unwrap();
+            time += h;
+            let force = entry.apply(network.duct_mut(id), time, h);
+            if time > 0.004 {
+                let p = network.duct(id).cell(probe).pressure - PRESSURE;
+                forces += h * force * force;
+                pressures += h * p * p;
+            }
+        }
+        let ratio = (pressures / forces).sqrt() * 2.0 * AREA;
+        assert!((0.8..1.2).contains(&ratio), "{ratio}");
+    }
+}
