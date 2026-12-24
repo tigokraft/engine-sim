@@ -2386,3 +2386,61 @@ fn a_fuelled_engine_starts_and_releases_its_starter() {
         driveline.rpm
     );
 }
+
+#[test]
+fn a_stalled_engine_restarts_from_warm() {
+    let dt = 1.0 / 480.0;
+    for preset in EnginePreset::catalogue() {
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::cranking(&preset, &mut block);
+        let run = |driveline: &mut Driveline, block: &mut EngineBlock, seconds: f64| {
+            for _ in 0..(seconds / dt) as usize {
+                driveline.update(block, dt);
+                block.update(dt, driveline.rpm);
+            }
+        };
+        run(&mut driveline, &mut block, 5.0);
+
+        block.ecu.nudge_spark_trim(-2.0);
+        let healthy = block.ecu.clone();
+        block.ecu.limiter_mode = LimiterMode::HardCut;
+        block.ecu.limiter_cut_type = LimiterCut::Fuel;
+        block.ecu.redline = 1.0;
+        run(&mut driveline, &mut block, 10.0);
+        assert!(driveline.rpm < 1.0, "{} never stalled", preset.name);
+        block.ecu = healthy;
+
+        let oil = block.thermal.oil_temperature();
+        let trim = block.ecu.spark_trim;
+        driveline.start_engine(&preset, &mut block);
+        assert!(driveline.starter.engaged, "{} did not crank", preset.name);
+        assert_eq!(block.thermal.oil_temperature(), oil, "{}", preset.name);
+        assert_eq!(block.ecu.spark_trim, trim, "{}", preset.name);
+
+        run(&mut driveline, &mut block, 5.0);
+        assert!(
+            !driveline.starter.engaged && driveline.rpm > STALL_RPM,
+            "{} did not restart: {:.0} rpm",
+            preset.name,
+            driveline.rpm
+        );
+    }
+}
+
+#[test]
+fn the_start_key_does_nothing_to_a_running_engine() {
+    let preset = EnginePreset::inline_four();
+    let mut block = preset.block(Environment::default());
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+    let rpm = driveline.rpm;
+
+    driveline.start_engine(&preset, &mut block);
+
+    assert!(!driveline.starter.engaged, "meshed with a running engine");
+    assert_eq!(driveline.rpm, rpm);
+}

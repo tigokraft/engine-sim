@@ -2118,6 +2118,26 @@ impl Driveline {
         driveline
     }
 
+    /// The key going back to START on an engine that has stopped.
+    ///
+    /// Does nothing to an engine that is firing, or one still turning faster
+    /// than the motor would drive it. Otherwise the ring, the starter and the
+    /// idle valve are set up as [`Driveline::cranking`] sets them up, and
+    /// everything else is left as it was: temperatures, trims, cylinder health
+    /// and whatever is cutting fuel or spark. An engine with no fuel is turned
+    /// over and does not catch.
+    pub fn start_engine(&mut self, preset: &EnginePreset, block: &mut EngineBlock) {
+        if self.starter.engaged || block.is_firing() || self.rpm >= self.starter.free_speed {
+            return;
+        }
+        let fresh = Self::cranking(preset, block);
+        self.starter = fresh.starter;
+        // The governor has spent the stall winding its valve open against a
+        // speed it could not reach.
+        self.idle_governor = fresh.idle_governor;
+        self.idle_hunt.reset();
+    }
+
     /// Speed the seed cycle in [`EngineBlock::prime_ring`] is solved at [rev/min].
     ///
     /// Roughly where a starter settles, so the charge the ring is seeded with
