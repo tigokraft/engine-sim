@@ -1331,3 +1331,39 @@ fn a_change_made_mid_burn_waits_for_the_next_cycle() {
         }
     }
 }
+
+#[test]
+fn what_the_valves_pass_is_what_the_cylinder_gains() {
+    // The flows the solver reports are what the manifolds are fed, so over a
+    // cycle they must add up to the change of mass in the cylinder. A deep
+    // manifold vacuum on a big overlap is where the gas exchange is stiffest.
+    let preset = EnginePreset::big_cam_chopping_v8();
+    let model = preset.model;
+    let env = Environment::default();
+    let mut ports = PortConditions::from_environment(&env, &model.gas);
+    ports.intake.pressure = 30_000.0;
+    let omega = 900.0 * PI / 30.0;
+    let h = deg(1.0) / omega;
+    let mut solver = Rk4Solver::default();
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+
+    for cycle in 0..5 {
+        let start = st.cylinder.mass;
+        let (mut net, mut gross) = (0.0, 0.0);
+        for _ in 0..720 {
+            solver.step_frame(&model, &mut st, omega, h, &ports, &env, |_, _, flow| {
+                net += (flow.intake + flow.exhaust) * h;
+                gross += (flow.intake.abs() + flow.exhaust.abs()) * h;
+            });
+        }
+        let gained = st.cylinder.mass - start;
+        assert!(
+            gross > 1e-4,
+            "cycle {cycle}: only {gross:.2e} kg passed the valves"
+        );
+        assert!(
+            (gained - net).abs() < 1e-9 * gross,
+            "cycle {cycle}: the cylinder gained {gained:.9e} kg and the valves passed {net:.9e}"
+        );
+    }
+}
