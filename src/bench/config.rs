@@ -397,6 +397,12 @@ pub enum SilencerConfig {
         length: f64,
         diameter: f64,
     },
+    Catalyst {
+        length: f64,
+        diameter: f64,
+        cells_per_square_inch: f64,
+        open_area_ratio: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -885,6 +891,17 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 Silencer::Straight => SilencerConfig::Straight,
+                Silencer::Catalyst {
+                    length,
+                    area,
+                    cells_per_square_inch,
+                    open_area_ratio,
+                } => SilencerConfig::Catalyst {
+                    length: *length,
+                    diameter: (4.0 * area / PI).sqrt(),
+                    cells_per_square_inch: *cells_per_square_inch,
+                    open_area_ratio: *open_area_ratio,
+                },
                 Silencer::Helmholtz(geom) => SilencerConfig::Helmholtz {
                     chamber_volume: geom.chamber_volume,
                     neck_diameter: (4.0 * geom.neck_area / PI).sqrt(),
@@ -1279,6 +1296,17 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 SilencerConfig::Straight => Silencer::Straight,
+                SilencerConfig::Catalyst {
+                    length,
+                    diameter,
+                    cells_per_square_inch,
+                    open_area_ratio,
+                } => Silencer::Catalyst {
+                    length: *length,
+                    area: PI * (diameter * 0.5).powi(2),
+                    cells_per_square_inch: *cells_per_square_inch,
+                    open_area_ratio: *open_area_ratio,
+                },
                 SilencerConfig::Helmholtz {
                     chamber_volume,
                     neck_diameter,

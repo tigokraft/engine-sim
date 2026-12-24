@@ -40,6 +40,7 @@ use super::gas_duct::{
     departing, hllc, mirrored_state, physical_flux, DuctError, End, Flux, Gas, GasDuct, Primitive,
     Settle, State, Still, DEFAULT_CFL, MAX_REJECTIONS, MAX_SUBSTEPS,
 };
+use super::gas_elements::Elements;
 use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
 
 /// One valved duct end.
@@ -170,6 +171,7 @@ pub struct GasNetwork {
     joints: Vec<Joint>,
     junctions: Vec<Junction>,
     valves: Vec<Valve>,
+    elements: Elements,
     /// Flux integrated through each duct's ends over the running step.
     crossed: Vec<[Flux; 2]>,
     rejections: u64,
@@ -186,6 +188,7 @@ impl GasNetwork {
             joints: Vec::new(),
             junctions: Vec::new(),
             valves: Vec::new(),
+            elements: Elements::default(),
             crossed: Vec::new(),
             rejections: 0,
         }
@@ -272,6 +275,12 @@ impl GasNetwork {
         );
         self.junctions.push(junction);
         self.junctions.len() - 1
+    }
+
+    /// Makes a duct a monolith of channels `channel_diameter` metres wide;
+    /// see [`gas_elements`](super::gas_elements).
+    pub fn add_monolith(&mut self, duct: usize, channel_diameter: f64) {
+        self.elements.add_monolith(duct, channel_diameter);
     }
 
     pub fn set_junction_state(&mut self, id: usize, state: JunctionState) {
@@ -424,6 +433,7 @@ impl GasNetwork {
         let mut h = limit.min(self.stable_dt());
         for _ in 0..=MAX_REJECTIONS {
             if self.try_substep(h) {
+                self.elements.apply(&mut self.ducts, h);
                 for valve in &mut self.valves {
                     valve.mean = valve.substep_flow();
                 }

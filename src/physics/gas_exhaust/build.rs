@@ -23,12 +23,15 @@
 //!   root of its volume. `q` and `resonant_mix` are not used: the damping is
 //!   whatever the gas does.
 //! - **Absorptive silencer**: its core only. The packing takes nothing.
+//! - **Catalyst**: two cones and a duct of the substrate's open area with the
+//!   channels' resistance; see [`gas_elements`](crate::physics::gas_elements).
 //! - **Open end**: the tailpipe is lengthened by the end correction and ends on
 //!   the ambient pressure, so it reflects everything. The loss to radiation is
 //!   missing inside the pipe.
 
 use crate::audio::radiation::end_correction;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
+use crate::physics::gas_elements::channel_diameter;
 use crate::physics::gas_junction::{GasNetwork, Port};
 use crate::physics::plumbing::{Crossover, ExhaustSystem, PipeSection, Silencer};
 
@@ -213,6 +216,27 @@ impl Builder {
         let station = Station::Tail;
         match silencer {
             Silencer::Straight => {}
+            Silencer::Catalyst {
+                length,
+                area: face,
+                cells_per_square_inch,
+                open_area_ratio,
+            } => {
+                let open = face * open_area_ratio.clamp(0.1, 1.0);
+                // Cones of 15 degrees half angle from the pipe to the can.
+                let cone =
+                    ((bore(*face) - bore(area)).abs() / (2.0 * 0.268)).max(self.grid.cell_length);
+                self.append(pending, cone, area, *face, station, temperature);
+                let substrate = self.pipe(pending, *length, open, station, temperature);
+                // Its channels' laminar friction is the element's; the pipe
+                // wall's own, and its cooling, do not apply.
+                self.ducts.pop();
+                self.network.add_monolith(
+                    substrate,
+                    channel_diameter(*cells_per_square_inch, *open_area_ratio),
+                );
+                self.append(pending, cone, *face, area, station, temperature);
+            }
             Silencer::ExpansionChamber {
                 length,
                 area_ratio,

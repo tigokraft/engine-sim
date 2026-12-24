@@ -2087,7 +2087,8 @@ impl SilencerElement {
     ) {
         use crate::physics::plumbing::Silencer;
         match silencer {
-            Silencer::Straight => {}
+            // The linear path has no narrow channels; a monolith is open pipe.
+            Silencer::Straight | Silencer::Catalyst { .. } => {}
             Silencer::ExpansionChamber {
                 length,
                 area_ratio,

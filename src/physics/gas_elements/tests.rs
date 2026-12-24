@@ -1,0 +1,154 @@
+use super::*;
+use crate::physics::gas_duct::{End, Gas, Primitive};
+use crate::physics::gas_junction::GasNetwork;
+use crate::physics::gas_mixture::{GasMixture, GASOLINE};
+
+const PRESSURE: f64 = 101_325.0;
+const TEMPERATURE: f64 = 300.0;
+
+/// Cell length [m].
+const DX: f64 = 0.01;
+
+fn gas() -> Gas {
+    Gas::from(GasMixture::new(&GASOLINE, 1.0))
+}
+
+fn still() -> Primitive {
+    Primitive {
+        density: gas().density(PRESSURE, TEMPERATURE, 0.0),
+        velocity: 0.0,
+        pressure: PRESSURE,
+        burned_fraction: 0.0,
+    }
+}
+
+fn duct(length: f64, area: f64) -> GasDuct {
+    let cells = (length / DX).round() as usize;
+    let mut duct = GasDuct::new(length, &vec![area; cells + 1], gas());
+    duct.fill(still());
+    duct
+}
+
+/// Pressure against time behind a section `length` long in a long pipe, after a
+/// short pulse ahead of it, with `fit` having put whatever it likes on the
+/// section. Returns the samples and their spacing.
+fn pulse_behind(
+    length: f64,
+    area: f64,
+    fit: impl FnOnce(&mut GasNetwork, usize),
+) -> (Vec<f64>, f64) {
+    let mut network = GasNetwork::new(gas());
+    let mut ahead = duct(8.0, area);
+    let c = gas().sound_speed(&still());
+    for i in 0..ahead.cells() {
+        let x = (i as f64 + 0.5) * DX;
+        let dp = 200.0 * (-0.5 * ((x - 5.0) / 0.06).powi(2)).exp();
+        let mut w = still();
+        w.pressure += dp;
+        w.density += dp / (c * c);
+        ahead.set_cell(i, w);
+    }
+    let ahead = network.add_duct(ahead);
+    let section = network.add_duct(duct(length, area));
+    let behind = network.add_duct(duct(6.0, area));
+    network.join((ahead, End::Right), (section, End::Left));
+    network.join((section, End::Right), (behind, End::Left));
+    fit(&mut network, section);
+    let dt = 2.0e-5;
+    // Before anything has come back from a closed end.
+    let samples = ((3.0 + length + 1.0 + 3.0) / c / dt) as usize;
+    let out = (0..samples)
+        .map(|_| {
+            network.step(dt).unwrap();
+            network.duct(behind).cell(100).pressure - PRESSURE
+        })
+        .collect();
+    (out, dt)
+}
+
+/// Amplitude of the component at `hz`.
+fn component((samples, dt): &(Vec<f64>, f64), hz: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (k, x) in samples.iter().enumerate() {
+        let phase = std::f64::consts::TAU * hz * k as f64 * dt;
+        re += x * phase.cos();
+        im += x * phase.sin();
+    }
+    re.hypot(im)
+}
+
+#[derive(Clone, Copy)]
+struct C(f64, f64);
+
+impl C {
+    fn mul(self, o: C) -> C {
+        C(self.0 * o.0 - self.1 * o.1, self.0 * o.1 + self.1 * o.0)
+    }
+    fn div(self, o: C) -> C {
+        let n = o.0 * o.0 + o.1 * o.1;
+        self.mul(C(o.0 / n, -o.1 / n))
+    }
+    fn sqrt(self) -> C {
+        let r = self.0.hypot(self.1);
+        let im = (0.5 * (r - self.0)).max(0.0).sqrt();
+        C((0.5 * (r + self.0)).max(0.0).sqrt(), im.copysign(self.1))
+    }
+}
+
+/// Transmission loss of a uniform section between anechoic pipes of its own
+/// area, whose wavenumber is `k sqrt(series shunt)` and whose impedance over
+/// the pipes' is `sqrt(series / shunt)`, `series` and `shunt` being what
+/// multiplies the density in the momentum and in the continuity equation [dB].
+fn transmission_loss(k: f64, length: f64, series: C, shunt: C) -> f64 {
+    let kz = C(k * length, 0.0).mul(series.mul(shunt).sqrt());
+    let z = series.div(shunt).sqrt();
+    let inverse = C(1.0, 0.0).div(z);
+    let (cos, sin) = (
+        C(kz.0.cos() * kz.1.cosh(), -kz.0.sin() * kz.1.sinh()),
+        C(kz.0.sin() * kz.1.cosh(), kz.0.cos() * kz.1.sinh()),
+    );
+    // cos + j/2 (z + 1/z) sin
+    let half = C(0.0, 0.5)
+        .mul(C(z.0 + inverse.0, z.1 + inverse.1))
+        .mul(sin);
+    20.0 * (cos.0 + half.0).hypot(cos.1 + half.1).log10()
+}
+
+#[test]
+fn a_monolith_loses_what_its_channels_resistance_says() {
+    let (length, area) = (0.3, 6.0e-3);
+    let d = channel_diameter(400.0, 0.8);
+    assert!((d - 1.136e-3).abs() < 2e-6, "{d}");
+    let open = pulse_behind(length, area, |_, _| {});
+    let fitted = pulse_behind(length, area, |n, duct| n.add_monolith(duct, d));
+    let c = gas().sound_speed(&still());
+    for hz in [100.0, 300.0, 1_000.0] {
+        let measured = 20.0 * (component(&open, hz) / component(&fitted, hz)).log10();
+        let omega = std::f64::consts::TAU * hz;
+        let series = C(1.0, -monolith_resistivity(d) / (still().density * omega));
+        let expected = transmission_loss(omega / c, length, series, C(1.0, 0.0));
+        println!("monolith {hz} Hz: {measured:.2} dB, {expected:.2} dB expected");
+        assert!(
+            (measured - expected).abs() < 0.1 * expected + 0.1,
+            "{hz} Hz: {measured} against {expected}"
+        );
+    }
+}
+
+/// Friction turns motion into heat and loses neither mass nor energy.
+#[test]
+fn a_monolith_keeps_mass_and_energy() {
+    let mut network = GasNetwork::new(gas());
+    let mut pipe = duct(0.3, 3.0e-3);
+    let mut w = still();
+    w.velocity = 50.0;
+    pipe.fill(w);
+    let id = network.add_duct(pipe);
+    network.add_monolith(id, 1.0e-3);
+    let (mass, energy) = (network.total_mass(), network.total_energy());
+    for _ in 0..200 {
+        network.step(1.0e-5).unwrap();
+    }
+    assert!((network.total_mass() / mass - 1.0).abs() < 1e-12);
+    assert!((network.total_energy() / energy - 1.0).abs() < 1e-12);
+}

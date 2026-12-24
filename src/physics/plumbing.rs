@@ -192,6 +192,18 @@ pub enum Silencer {
         /// [`sabine_attenuation_db_per_m`](crate::audio::waveguide::sabine_attenuation_db_per_m).
         packing_absorption: f64,
     },
+    /// A catalytic converter: a monolith of many narrow channels between two
+    /// cones.
+    Catalyst {
+        /// Length of the substrate [m].
+        length: f64,
+        /// Area of the substrate's face [m^2].
+        area: f64,
+        /// Channels per square inch of face, the number substrates are sold by.
+        cells_per_square_inch: f64,
+        /// Share of the face that is open channel [-].
+        open_area_ratio: f64,
+    },
     /// Side-branch quarter-wave destructive interference stub (drone killer).
     QuarterWaveStub {
         /// Length of the closed stub [m].
@@ -525,7 +537,7 @@ impl ExhaustSystem {
                         resonant_mix: 0.35,
                     };
                 }
-                Silencer::Straight => continue,
+                Silencer::Catalyst { .. } | Silencer::Straight => continue,
             }
         }
         // Straight-through or no silencer: bypass resonance
@@ -597,6 +609,22 @@ impl ExhaustSystem {
                     }
                     Silencer::Helmholtz(_) | Silencer::QuarterWaveStub { .. } => {
                         k_total += 0.20 / (a_coll * a_coll);
+                    }
+                    Silencer::Catalyst {
+                        length,
+                        area,
+                        cells_per_square_inch,
+                        open_area_ratio,
+                    } => {
+                        // Laminar channel resistance, as a loss coefficient.
+                        let d = crate::physics::gas_elements::channel_diameter(
+                            *cells_per_square_inch,
+                            *open_area_ratio,
+                        );
+                        let resistance =
+                            crate::physics::gas_elements::monolith_resistivity(d) * length;
+                        let open = (area * open_area_ratio).max(1e-6);
+                        k_total += 2.0 * resistance / (mass_flow * open);
                     }
                     Silencer::Straight => {}
                 }
