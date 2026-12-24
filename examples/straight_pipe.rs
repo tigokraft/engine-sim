@@ -1,6 +1,6 @@
 //! An engine as it is fitted and with its silencers swapped for plain pipe,
 //! measured at full load: the exhaust alone, 0.5 m from an outlet at 45 degrees
-//! over asphalt.
+//! over asphalt, with the car body around it.
 //!
 //! ```text
 //! cargo run --release --example straight_pipe -- engines/bmw_s65.toml target/straight_pipe
@@ -196,7 +196,11 @@ fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) ->
     let elsewhere = || Aperture::new([0.0, 1.0, 0.55], 1e-3, [0.0, 0.0, 1.0]);
     let model =
         || PropagationModel::new(listener, apertures.clone(), elsewhere(), elsewhere(), rate);
-    let mut ground = model().with_environment(AcousticEnvironment::Asphalt);
+    // What is heard has the car round the pipes; the free-field copy of the
+    // source does not.
+    let mut ground = model()
+        .with_body(preset.aperture_positions.car_body())
+        .with_environment(AcousticEnvironment::Asphalt);
     let mut free = model().with_direct_monitoring(true);
 
     let cycles = (1.5 * rpm / 120.0).round() as usize;
