@@ -117,11 +117,6 @@ impl GasPath {
         self.exhaust.update(block);
     }
 
-    /// Standard deviation of the cycle-to-cycle scatter in blowdown pressure.
-    pub fn set_variation(&mut self, sigma: f32) {
-        self.exhaust.set_variation(f64::from(sigma));
-    }
-
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for (bank, mouth) in self.mouths.iter_mut().enumerate() {
