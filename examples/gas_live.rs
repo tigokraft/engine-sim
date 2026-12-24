@@ -7,12 +7,14 @@
 //! cargo run --release --example gas_live -- --waveguide
 //! cargo run --release --example gas_live -- --cell-mm 32
 //! cargo run --release --example gas_live -- --preset "Inline-4"
+//! cargo run --release --example gas_live -- --preset engines/bmw_s65.toml --rpm 7000
 //! ```
 //!
 //! The callback is called every 512 frames by the clock, as a sound card would,
 //! while the engine goes from idle to a part-throttle cruise, full throttle and
 //! a lift off the throttle with the spark cut. `--waveguide` runs the same
-//! without the gas, for comparison of level and cost.
+//! without the gas, for comparison of level and cost. `--rpm R` holds that speed
+//! at full throttle instead.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -78,6 +80,7 @@ fn main() -> Result<()> {
     let mut length = 20.0f64;
     let mut options = LiveOptions::default();
     let mut waveguide = false;
+    let mut held = None;
     let mut preset = EnginePreset::cross_plane_v8();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -90,12 +93,18 @@ fn main() -> Result<()> {
             "--seconds" => length = number()?.max(1.0),
             "--threads" => options.threads = number()? as usize,
             "--waveguide" => waveguide = true,
+            "--rpm" => held = Some(number()?),
             "--preset" => {
                 let name = args.next().context("--preset needs a name")?;
-                preset = EnginePreset::catalogue()
-                    .into_iter()
-                    .find(|p| p.name.to_lowercase().contains(&name.to_lowercase()))
-                    .with_context(|| format!("no engine called {name}"))?;
+                preset = if name.ends_with(".toml") {
+                    EnginePreset::from_file(&name)
+                        .map_err(|error| anyhow::anyhow!("{name}: {error}"))?
+                } else {
+                    EnginePreset::catalogue()
+                        .into_iter()
+                        .find(|p| p.name.to_lowercase().contains(&name.to_lowercase()))
+                        .with_context(|| format!("no engine called {name}"))?
+                };
             }
             "--cell-mm" => {
                 options.grids = vec![Grid {
@@ -104,7 +113,7 @@ fn main() -> Result<()> {
                 }];
             }
             _ => anyhow::bail!(
-                "usage: gas_live [--seconds S] [--threads N] [--cell-mm L] [--preset NAME] [--waveguide]"
+                "usage: gas_live [--seconds S] [--threads N] [--cell-mm L] [--preset NAME] [--rpm R] [--waveguide]"
             ),
         }
     }
@@ -140,10 +149,11 @@ fn main() -> Result<()> {
     let (mut callbacks, mut on_gas) = (0u64, 0u64);
     // Fewest samples waiting as a callback began.
     let mut lowest = u64::MAX;
+    let drive = |t: f64| held.map_or_else(|| script(t, length), |rpm| (rpm, 1.0, false));
     while t < length {
-        let rpm = script(t, length).0;
+        let rpm = drive(t).0;
         while physics_t <= t {
-            let (rpm, throttle, cut) = script(physics_t, length);
+            let (rpm, throttle, cut) = drive(physics_t);
             block.throttle = throttle;
             block.update(dt, rpm);
             let controls = EngineControls {
