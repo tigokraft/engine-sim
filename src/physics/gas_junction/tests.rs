@@ -863,3 +863,65 @@ fn wide_and_portable_loops_agree_through_tails_and_fallbacks() {
     }
     assert!(fallbacks > 0, "no cell went to first order");
 }
+
+/// Two lengths of one pipe with a restriction between them.
+fn restricted() -> (GasNetwork, [usize; 2], usize) {
+    let mut network = GasNetwork::new(AIR);
+    let ducts = [0; 2].map(|_| network.add_duct(duct(0.4, 20, PIPE)));
+    let id = network.add_restriction((ducts[0], End::Right), (ducts[1], End::Left));
+    (network, ducts, id)
+}
+
+#[test]
+fn a_restriction_conserves_and_seals() {
+    for throat in [f64::INFINITY, PIPE / 3.0, PIPE / 200.0] {
+        let (mut network, ducts, id) = restricted();
+        network.set_restriction(id, throat, 0.0);
+        churn(&mut network, ducts[0], 0.1);
+        churn(&mut network, ducts[1], 0.7);
+        assert_conserves(&mut network, 500);
+    }
+    let (mut network, ducts, id) = restricted();
+    network.set_restriction(id, 0.0, 0.0);
+    network.duct_mut(ducts[0]).fill(still(2.0 * P0, 400.0));
+    let held = network.duct(ducts[0]).total_mass();
+    network.step(5e-3).unwrap();
+    assert_close(network.duct(ducts[0]).total_mass(), held, 1e-12, "sealed");
+}
+
+/// Steady flow from a reservoir through the restriction to 5 percent less
+/// pressure: the arriving velocity head `q`, the Borda-Carnot loss and the
+/// jet out of the far end make up the whole drop, `q (1 + zeta) + R v A`.
+#[test]
+fn a_steady_flow_loses_the_borda_carnot_head() {
+    let rho = AIR.density(P0, 300.0);
+    let drop = 0.05 * P0;
+    for (fraction, resistance) in [(1.0, 0.0), (0.5, 0.0), (0.25, 0.0), (1.0, 4.0e4)] {
+        let (mut network, ducts, id) = restricted();
+        network.set_restriction(id, fraction * PIPE, resistance);
+        for (duct, end, pressure) in [(ducts[0], End::Left, P0), (ducts[1], End::Right, P0 - drop)]
+        {
+            network.duct_mut(duct).set_boundary(
+                end,
+                Boundary::Open {
+                    pressure,
+                    temperature: 300.0,
+                    burned_fraction: 0.0,
+                },
+            );
+        }
+        for _ in 0..60 {
+            network.step(0.01).unwrap();
+        }
+        // The open ends return every wave, so the flow is read over a while.
+        let mut mass = 0.0;
+        for _ in 0..1000 {
+            network.step(1e-4).unwrap();
+            mass += network.end_flux((ducts[1], End::Right)).mass / 1000.0;
+        }
+        let zeta = (1.0 / fraction - 1.0_f64).powi(2);
+        let (a, b) = (0.5 * rho * (1.0 + zeta), resistance * PIPE);
+        let speed = (-b + (b * b + 4.0 * a * drop).sqrt()) / (2.0 * a);
+        assert_close(mass, rho * speed * PIPE, 0.04, "steady flow");
+    }
+}

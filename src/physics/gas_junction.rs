@@ -45,6 +45,10 @@ use super::gas_duct::{
 };
 use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
 
+mod restriction;
+
+use restriction::Restriction;
+
 /// One valved duct end.
 #[derive(Debug, Clone)]
 struct Valve {
@@ -173,6 +177,7 @@ pub struct GasNetwork {
     joints: Vec<Joint>,
     junctions: Vec<Junction>,
     valves: Vec<Valve>,
+    restrictions: Vec<Restriction>,
     /// Flux integrated through each duct's ends over the running step.
     crossed: Vec<[Flux; 2]>,
     rejections: u64,
@@ -185,6 +190,7 @@ enum Coupler {
     Joint(usize),
     Junction(usize),
     Valve(usize),
+    Restriction(usize),
 }
 
 /// The leg whose flux a duct's coupled end takes.
@@ -264,6 +270,7 @@ impl GasNetwork {
             joints: Vec::new(),
             junctions: Vec::new(),
             valves: Vec::new(),
+            restrictions: Vec::new(),
             crossed: Vec::new(),
             rejections: 0,
             team: Team {
@@ -402,6 +409,26 @@ impl GasNetwork {
         self.valves.len() - 1
     }
 
+    /// Puts a restriction between two duct ends and returns its index. It
+    /// starts as wide as the pipes, losing nothing.
+    ///
+    /// # Panics
+    ///
+    /// If either end is already connected, or both are the same end.
+    pub fn add_restriction(&mut self, a: Port, b: Port) -> usize {
+        let legs = [self.claim(a), self.claim(b)];
+        self.restrictions.push(Restriction::new(legs));
+        self.restrictions.len() - 1
+    }
+
+    /// Effective area of a restriction's throat [m^2], zero for shut, and the
+    /// pressure its element drops per volume flow [Pa s/m^3].
+    pub fn set_restriction(&mut self, id: usize, throat: f64, resistance: f64) {
+        let restriction = &mut self.restrictions[id];
+        restriction.throat = throat;
+        restriction.resistance = resistance;
+    }
+
     /// The cylinder state the valve sees, until it is next set.
     pub fn set_cylinder(&mut self, id: usize, cylinder: ValveCylinder) {
         self.valves[id].cylinder = cylinder;
@@ -441,6 +468,7 @@ impl GasNetwork {
         self.team.couplers = (0..self.junctions.len())
             .map(Coupler::Junction)
             .chain((0..self.valves.len()).map(Coupler::Valve))
+            .chain((0..self.restrictions.len()).map(Coupler::Restriction))
             .chain((0..self.joints.len()).map(Coupler::Joint))
             .collect();
 
@@ -450,6 +478,7 @@ impl GasNetwork {
                 Coupler::Joint(i) => &self.joints[i].legs,
                 Coupler::Junction(i) => &self.junctions[i].legs,
                 Coupler::Valve(i) => std::slice::from_ref(&self.valves[i].leg),
+                Coupler::Restriction(i) => &self.restrictions[i].legs,
             };
             for (
                 leg,
@@ -692,6 +721,7 @@ impl GasNetwork {
         let joints = Shares::new(&mut self.joints);
         let junctions = Shares::new(&mut self.junctions);
         let valves = Shares::new(&mut self.valves);
+        let restrictions = Shares::new(&mut self.restrictions);
         // Waits for another thread's stamp.
         let await_stamp = |stamp: &AtomicU64| {
             let mut spins = 0;
@@ -745,6 +775,13 @@ impl GasNetwork {
                         valve.leg.inside = read(&valve.leg);
                         solve_valve(&gas, valve);
                     }
+                    Coupler::Restriction(i) => {
+                        let restriction = unsafe { restrictions.get(i) };
+                        for leg in &mut restriction.legs {
+                            leg.inside = read(leg);
+                        }
+                        restriction::solve(&gas, restriction);
+                    }
                 }
                 solved[c].store(pass, Ordering::Release);
             }
@@ -772,6 +809,7 @@ impl GasNetwork {
                                 let valve = valves.read(v);
                                 (&valve.leg, valve.effective_area > 0.0)
                             }
+                            Coupler::Restriction(r) => (&restrictions.read(r).legs[leg], true),
                         }
                     };
                     duct.set_coupled_flux(end, leg.flux, leg.face);
@@ -807,6 +845,18 @@ impl GasNetwork {
             {
                 for leg in &joint.legs {
                     ducts[leg.port.0].drop_end(leg.port.1);
+                }
+            }
+        }
+        for restriction in &self.restrictions {
+            let ducts = &mut self.ducts;
+            if restriction
+                .ports()
+                .iter()
+                .any(|&(id, end)| ducts[id].end_dropped(end))
+            {
+                for (id, end) in restriction.ports() {
+                    ducts[id].drop_end(end);
                 }
             }
         }
@@ -866,6 +916,12 @@ impl GasNetwork {
                 self.ducts[id].set_ghost(end, ghost);
             }
         }
+        for restriction in &self.restrictions {
+            for (id, end) in restriction.ports() {
+                let ghost = mirrored(&self.ducts[id], end);
+                self.ducts[id].set_ghost(end, ghost);
+            }
+        }
         for valve in &self.valves {
             let (id, end) = valve.leg.port;
             let ghost = if valve.effective_area > 0.0 {
@@ -914,8 +970,10 @@ fn solve_junction(gas: &Gas, junction: &mut Junction, h: f64) -> bool {
     }
     junction.candidate = charge;
     // Gas still, if its energy is that of some positive temperature.
+    // Fresh air carries a burnt mass of rounding, of either sign.
+    let slack = 1e-12 * charge.mass;
     charge.mass > 0.0
-        && (0.0..=charge.mass * (1.0 + 1e-12)).contains(&charge.burned)
+        && (-slack..=charge.mass + slack).contains(&charge.burned)
         && charge.energy > charge.mass * gas.internal_energy(1.0, charge.burned / charge.mass)
 }
 
