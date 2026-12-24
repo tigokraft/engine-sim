@@ -340,7 +340,7 @@ fn cycle_jitter(noise: &mut Noise) -> f32 {
 pub const AIR_IMPEDANCE: f64 = 415.0;
 
 /// Speed of sound in that air [m/s].
-const AIR_SOUND_SPEED: f64 = 343.0;
+pub const AIR_SOUND_SPEED: f64 = 343.0;
 
 /// Young's modulus of the head's aluminium [Pa].
 pub const HEAD_MODULUS: f64 = 70.0e9;
