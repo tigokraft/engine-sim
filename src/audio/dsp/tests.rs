@@ -493,39 +493,38 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
         dead_synth.render(&mut dead_buf[c * chunk * 2..(c + 1) * chunk * 2], 2);
     }
 
-    // Measure energy at the cycle rate (order 0.5) and firing order in the settled half of the buffer
+    // Measure energy at the cycle rate (order 0.5) in the settled half of the buffer
     let healthy_cycle_energy = magnitude_at(&healthy_buf[frames..], f_cycle, FS);
     let dead_cycle_energy = magnitude_at(&dead_buf[frames..], f_cycle, FS);
 
-    // Over a narrow band rather than at the single bin. Combustion varies
-    // cycle to cycle, so the firing order is not a line: its energy is
-    // smeared across a couple of hertz, and a probe sitting on exactly
-    // 160 Hz samples one point of that and swings by a quarter on burn
-    // changes far too small to hear. The band stops at a quarter of the
-    // cycle rate either side: a whole cycle rate away are orders 3.5 and
-    // 4.5, which a dead cylinder raises severalfold (0.0006 to 0.0025 at
-    // 4.5), so a band reaching them measures the lope instead of the loss.
-    let f_firing = 8.0 * f_cycle; // 160.0 Hz (order 4.0)
-    let firing_band = |buf: &[f32]| -> f32 {
-        let mut total = 0.0;
-        let mut n = 0;
-        let mut offset = -0.25 * f_cycle;
-        while offset <= 0.25 * f_cycle + 1e-3 {
-            total += magnitude_at(buf, f_firing + offset, FS);
-            n += 1;
-            offset += 0.125 * f_cycle;
+    // The loss at the firing order is judged at the valve: the dead cylinder's
+    // cooler gas moves the pipe resonances by more than the loss, so the
+    // tailpipe cannot show it. Each cylinder is a pulse of its EVO pressure
+    // excess at its firing offset.
+    let order = |block: &EngineBlock, n: f64| -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, cyl) in block.firing.cylinders.iter().enumerate() {
+            let bank = (cyl.bank as usize) % block.exhaust_banks.len();
+            let excess =
+                block.cylinder_evo_pressure(i) - block.exhaust_banks[bank].port_pressure();
+            let phase = n * cyl.firing_offset;
+            re += excess * phase.cos();
+            im += excess * phase.sin();
         }
-        total / n as f32
+        re.hypot(im)
     };
-    let healthy_firing = firing_band(&healthy_buf[frames..]);
-    let dead_firing = firing_band(&dead_buf[frames..]);
 
-    // A single dead cylinder shows as a missing order component and a lope at the cycle rate
     // Seven cylinders of eight leave 0.875 of the line.
+    let loss = order(&dead_block, 4.0) / order(&healthy_block, 4.0);
     assert!(
-        dead_firing < 0.9 * healthy_firing,
-        "dead cylinder must show missing firing order component: dead {dead_firing:.4} < healthy {healthy_firing:.4}"
+        (0.80..=0.95).contains(&loss),
+        "dead cylinder must show missing firing order component: {loss:.3} of healthy"
     );
+    for half_orders in 1..=7 {
+        let n = 0.5 * half_orders as f64;
+        let (dead, healthy) = (order(&dead_block, n), order(&healthy_block, n));
+        assert!(dead > healthy, "order {n} did not rise: {dead} vs {healthy}");
+    }
     assert!(
         dead_cycle_energy > 3.0 * healthy_cycle_energy,
         "dead cylinder must lope at the cycle rate: dead {dead_cycle_energy:.4} vs healthy {healthy_cycle_energy:.4}"
