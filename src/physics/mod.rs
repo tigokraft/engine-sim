@@ -31,6 +31,7 @@ pub mod gas_outlet;
 pub mod gas_valve;
 pub mod intake;
 pub mod plumbing;
+pub mod scatter;
 pub mod rotor;
 pub mod thermal;
 pub mod thermodynamics;

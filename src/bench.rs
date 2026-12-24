@@ -31,10 +31,10 @@ use crate::audio::{
     SnapshotSource, SynthConfig, WastegateVoicing,
 };
 use crate::environment::Environment;
+use crate::physics::compressor::FrameSize;
 use crate::physics::control::{IdleGovernor, IdleHunt, LimiterCut, LimiterMode, Starter};
 use crate::physics::cylinder::{default_float_rpm, deg, CylinderGeometry};
-use crate::physics::engine_block::{EngineBlock, FiringOrder};
-use crate::physics::compressor::FrameSize;
+use crate::physics::engine_block::{idle_valve_area, EngineBlock, FiringOrder};
 use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
@@ -196,6 +196,7 @@ impl EnginePreset {
         block.set_block_mass(self.block_mass);
         block.rebuild_exhaust_banks();
         block.rebuild_intake_throttle();
+        block.idle_valve_area = idle_valve_area(self.displacement(), self.idle, &environment);
         block.ecu.redline = self.redline;
         block.ecu.anti_lag = self.anti_lag;
         block.ecu.limiter_mode = self.limiter_mode;
@@ -2058,7 +2059,9 @@ impl Driveline {
             throttle: 0.0,
             throttle_target: 0.0,
             manual_cut: false,
-            idle_governor: preset.idle_governor,
+            idle_governor: preset
+                .idle_governor
+                .for_engine(preset.inertia, preset.displacement()),
             idle_hunt: IdleHunt::default(),
             redline: preset.redline,
             idle: preset.idle,
@@ -2224,8 +2227,10 @@ impl Driveline {
                 // which is the only reason the loop through reversion and
                 // burn completeness closes at all. See [`IdleGovernor`].
                 let target = self.idle_target(block);
+                self.idle_governor.held = self.throttle >= IDLE_PEDAL_THRESHOLD;
                 let bypass = self.idle_governor.update(target, self.rpm, dt);
                 block.idle_bypass = bypass;
+                block.ecu.set_idle_target(target);
                 // Only meaningful while the governor is the thing holding the
                 // speed. A driver on the pedal swings the engine far harder
                 // than any lope, and calling that a limit cycle would be a
@@ -2277,6 +2282,7 @@ impl Driveline {
             }
             DynoMode::RpmHold { target_rpm } => {
                 block.ecu.motoring = false;
+                block.ecu.idle_target_rpm = 0.0;
                 let slew = 1.0 - (-dt / 0.12).exp();
                 self.throttle += (self.throttle_target - self.throttle) * slew;
 
@@ -2315,6 +2321,7 @@ impl Driveline {
                 rate_rpm_s,
             } => {
                 block.ecu.motoring = false;
+                block.ecu.idle_target_rpm = 0.0;
                 self.dyno_hold_integral = 0.0;
 
                 if self.active_pull.is_none() {
@@ -2429,6 +2436,9 @@ impl Driveline {
     /// slowed, and the crank therefore lurches over each compression at a rate
     /// set by the firing interval. Nothing in here knows that is a sound.
     fn crank(&mut self, block: &mut EngineBlock, dt: f64) {
+        // The idle valve is opened for the catch, further on a cold engine.
+        block.idle_bypass = (self.idle_governor.position * (1.0 + block.thermal.cold_fraction()))
+            .min(self.idle_governor.authority);
         let omega = self.rpm * PI / 30.0;
         let gas = block.instantaneous_indicated_torque();
         let friction = block.friction.torque(
@@ -2474,7 +2484,9 @@ impl Driveline {
         // twice for one pedal position. Takes effect on the block's next
         // `update`, same one-frame lag as every other quantity read here off
         // last cycle's ring.
-        block.throttle = effective;
+        // The idle valve reaches the cylinder through `idle_bypass`, so the
+        // plate is the driver's alone.
+        block.throttle = self.throttle;
 
         self.torque = block.mean_brake_torque(self.rpm);
         let drive = if self.is_cutting(block) {

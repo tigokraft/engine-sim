@@ -99,7 +99,7 @@ impl Rig {
             .source
             .sample(&self.block, 3_000.0, dt, EngineControls::wide_open());
         self.synth.set_snapshot(&snapshot);
-        self.feed.update(&self.block, 3_000.0, 0.0, self.cutout);
+        self.feed.update(&self.block, 3_000.0, self.cutout);
         let waiting = Instant::now();
         while stats.enabled() && (stats.ahead() as usize) < stats.target() {
             assert!(!stats.failed(), "the solver failed");

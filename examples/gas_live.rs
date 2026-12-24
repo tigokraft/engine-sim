@@ -116,7 +116,7 @@ fn main() -> Result<()> {
     }
     let mut source = preset.snapshot_source(&block);
     let config = preset.synth_config(&block, RATE);
-    let mut synth = EngineSynth::new(config.clone());
+    let mut synth = EngineSynth::new(config);
     let (mut feed, tap) = gas_live::start(&block, RATE, &options)?;
     let stats = tap.stats().clone();
     stats.set_enabled(!waveguide);
@@ -152,8 +152,7 @@ fn main() -> Result<()> {
                 ..EngineControls::wide_open()
             };
             synth.set_snapshot(&source.sample(&block, rpm, dt, controls));
-            let variation = 0.5 * config.variation_depth_at(rpm as f32);
-            feed.update(&block, rpm, f64::from(variation), false);
+            feed.update(&block, rpm, false);
             physics_t += dt;
         }
 

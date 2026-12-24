@@ -243,7 +243,6 @@ impl GasStats {
 struct State {
     frame: ExhaustFrame,
     cycle_hz: f64,
-    variation: f64,
     cutout: bool,
     version: u64,
 }
@@ -276,12 +275,11 @@ pub struct GasFeed {
 }
 
 impl GasFeed {
-    /// Takes the block's state as it now stands. `variation` is the standard
-    /// deviation of the cycle-to-cycle scatter in blowdown pressure.
+    /// Takes the block's state as it now stands.
     ///
     /// Does nothing until the block has solved a whole cycle: before that there
     /// is no state to hand a cylinder.
-    pub fn update(&mut self, block: &EngineBlock, rpm: f64, variation: f64, cutout: bool) {
+    pub fn update(&mut self, block: &EngineBlock, rpm: f64, cutout: bool) {
         if !block.ring.is_primed() {
             return;
         }
@@ -294,7 +292,6 @@ impl GasFeed {
         } else {
             0.0
         };
-        state.variation = variation;
         state.cutout = cutout;
         state.version += 1;
     }
@@ -352,7 +349,6 @@ pub fn start(
         state: Mutex::new(State {
             frame: ExhaustFrame::new(block),
             cycle_hz: 0.0,
-            variation: 0.0,
             cutout: false,
             version: 0,
         }),
@@ -408,7 +404,7 @@ impl Solver {
     fn run(mut self) {
         let mut frame = None;
         let mut seen = 0;
-        let (mut target_hz, mut cycle_hz, mut variation, mut cutout) = (0.0, 0.0, 0.0, false);
+        let (mut target_hz, mut cycle_hz, mut cutout) = (0.0, 0.0, false);
         let mut grid = 0;
         let mut threads = self.threads;
         let mut stepped_down = false;
@@ -431,7 +427,6 @@ impl Solver {
                         None => frame = Some(state.frame.clone()),
                     }
                     target_hz = state.cycle_hz;
-                    variation = state.variation;
                     cutout = state.cutout;
                 }
             }
@@ -465,7 +460,6 @@ impl Solver {
             self.stats.idle.store(warming > 0, Ordering::Relaxed);
             let path = &mut self.paths[wanted.0][wanted.1];
             path.set_frame(frame);
-            path.set_variation(variation as f32);
             path.tune();
 
             // The exhaust has to fire in time with the block and the intake,
@@ -566,6 +560,8 @@ pub struct GasTap {
     energy: [f32; 2],
     compared: f32,
     gain: f32,
+    /// See [`Self::pascals`].
+    pascals: f32,
     /// Taking samples, as against waiting for the ring to fill.
     flowing: bool,
     /// Dry spells counted, samples since the first of them, and samples left of
@@ -594,6 +590,7 @@ impl GasTap {
             energy: [0.0; 2],
             compared: 0.0,
             gain: 1.0,
+            pascals: 0.0,
             flowing: false,
             strikes: 0,
             since_strike: 0,
@@ -603,6 +600,13 @@ impl GasTap {
 
     pub fn stats(&self) -> &Arc<GasStats> {
         &self.stats
+    }
+
+    /// How far the rest of the mix should have moved to pascals, `0..=1`: it
+    /// rises over [`LEVEL_SECONDS`] once the gas has been heard and never falls.
+    #[inline]
+    pub fn pascals(&self) -> f32 {
+        self.pascals
     }
 
     /// Called at the head of each callback with its length in frames.
@@ -699,6 +703,9 @@ impl GasTap {
         }
         if self.flowing {
             self.compare(square);
+        }
+        if self.share >= 1.0 || self.pascals > 0.0 {
+            self.pascals = (self.pascals + 1.0 / (LEVEL_SECONDS * self.sample_rate)).min(1.0);
         }
     }
 

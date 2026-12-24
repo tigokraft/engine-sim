@@ -1349,7 +1349,11 @@ fn a_boost_controller_holds_its_target_pressure_ratio() {
 #[test]
 fn an_undersized_gate_creeps_past_target_at_high_rpm() {
     let env = Environment::default();
-    let target = 1.6;
+    // Low enough that the turbine has drive to spare at this speed. With the
+    // gate shut this wheel tops out at a ratio of 1.61 at 6500 rpm, so a 1.6
+    // target leaves nothing to creep into; at 1.3 the adequate gate holds 1.32
+    // and the undersized one is carried to 1.61.
+    let target = 1.3;
     let mut adequate = EngineBlock::cross_plane_v8(env);
     adequate.throttle = 1.0;
     adequate.fit_forced_induction(
@@ -1374,7 +1378,7 @@ fn an_undersized_gate_creeps_past_target_at_high_rpm() {
     let pr_adequate = charge_pipe_pressure_ratio(&adequate, &env);
     let pr_undersized = charge_pipe_pressure_ratio(&undersized, &env);
     assert!(
-        pr_undersized > pr_adequate * 1.01,
+        pr_undersized > pr_adequate * 1.1,
         "an undersized gate must creep past target more than an adequate \
          one at the same rpm: adequate={pr_adequate:.2}, undersized={pr_undersized:.2}"
     );
@@ -1846,9 +1850,8 @@ fn full_load_results_do_not_depend_on_the_physics_frame_rate() {
         // IMEP and trapped mass averaged over the last second of three.
         let run = |hz: f64| {
             let mut block = preset.block(Environment::default());
-            // Knock control steps the spark once per call and not once per
-            // knocking cycle, which is a frame-rate dependence of the ECU's
-            // own. It is held off so that this measures the gas exchange.
+            // Knock control is held off so that this measures the gas exchange
+            // alone: the loop sits on a threshold and has its own tests.
             block.ecu.knock_step = 0.0;
             let (mut imep, mut mass) = (0.0, 0.0);
             for k in 0..(3.0 * hz) as usize {
@@ -1943,6 +1946,184 @@ fn a_pinned_idle_has_a_steady_manifold_pressure() {
             );
         }
     }
+}
+
+#[test]
+fn knock_retard_counts_engine_cycles_and_not_calls() {
+    // A step too small to move the spark, and no recovery, turns the retard
+    // into a counter. At 4000 rpm this engine knocks on every cycle, and 0.6 s
+    // is twenty of them, whether a frame is a fraction of a cycle or, at 30 Hz,
+    // longer than one.
+    for hz in [30.0, 240.0, 1_920.0] {
+        let mut block = crate::bench::EnginePreset::big_single().block(Environment::default());
+        block.ecu.knock_step = 0.001;
+        block.ecu.knock_decay = 0.0;
+        block.ecu.max_knock_retard = 1_000.0;
+        for _ in 0..(0.6 * hz) as usize {
+            block.update(1.0 / hz, 4_000.0);
+        }
+        let before = block.ecu.knock_retard;
+        for _ in 0..(0.6 * hz) as usize {
+            block.update(1.0 / hz, 4_000.0);
+        }
+        let counted = (block.ecu.knock_retard - before) / block.ecu.knock_step;
+        assert!(
+            (counted - 20.0).abs() < 1.5,
+            "{counted:.0} knocking cycles counted in twenty at {hz} Hz"
+        );
+    }
+}
+
+#[test]
+fn knock_control_settles_the_same_at_every_physics_frame_rate() {
+    // Means and not the history reading by reading. The loop advances the spark
+    // until the knock integral sits at one, so a difference of 0.4 % in the
+    // integral decides whether a cycle takes its step, and a single step can
+    // land a cycle apart between two frame rates. Seven speeds round the same
+    // point, so that no one of them happens to miss or to hit. On a 45 C day,
+    // so that the loop holds enough retard for one such cycle to be under 1 %
+    // of its mean.
+    let hot = Environment {
+        temperature: 318.15,
+        ..Environment::default()
+    };
+    for rpm in [
+        3_800.0, 3_900.0, 3_950.0, 4_000.0, 4_050.0, 4_100.0, 4_200.0,
+    ] {
+        // Six seconds from a fresh block, read at the instants all four rates
+        // have a frame ending on.
+        let run = |hz: f64| {
+            let mut block = crate::bench::EnginePreset::big_single().block(hot);
+            let per_reading = (hz / 240.0) as usize;
+            let (mut retard, mut imep) = (0.0, 0.0);
+            let readings = (6.0 * 240.0) as usize;
+            for k in 0..readings * per_reading {
+                let out = block.update(1.0 / hz, rpm);
+                if (k + 1) % per_reading == 0 {
+                    retard += block.ecu.knock_retard / readings as f64;
+                    imep += out.imep / readings as f64;
+                }
+            }
+            (retard, imep)
+        };
+        let reference = run(1_920.0);
+        assert!(
+            reference.0 > 1.0,
+            "the case has to knock for the loop to be under test"
+        );
+        for hz in [240.0, 480.0, 960.0] {
+            let got = run(hz);
+            for (name, a, b) in [
+                ("knock retard", got.0, reference.0),
+                ("IMEP", got.1, reference.1),
+            ] {
+                assert!(
+                    (a / b - 1.0).abs() < 0.01,
+                    "mean {name} at {rpm} rpm is {a:.6} at {hz} Hz and {b:.6} at 1920 Hz"
+                );
+            }
+        }
+    }
+}
+
+/// Charge the V8's master holds at firing TDC, against a full ambient charge.
+fn sealed_load(block: &mut EngineBlock, rpm: f64) -> f64 {
+    let one_degree = 1.0 / (6.0 * rpm);
+    while (block.master.cylinder.theta - deg(360.0)).abs() > deg(1.0) {
+        block.update(one_degree, rpm);
+    }
+    let air = block.environment.pressure / (287.058 * block.environment.temperature);
+    block.master.cylinder.mass / (air * block.model.geometry.displacement())
+}
+
+#[test]
+fn load_is_the_charge_trapped_at_the_last_intake_close_all_cycle() {
+    let rpm = 3_000.0;
+    let mut block = settled_at_throttle(rpm, 1.0);
+    let sealed = sealed_load(&mut block, rpm);
+    for degree in 0..720 {
+        block.update(1.0 / (6.0 * rpm), rpm);
+        let load = block.load_fraction();
+        assert!(
+            (load - sealed).abs() < 5e-3,
+            "load {load:.3} at {degree} deg past TDC, sealed charge {sealed:.3}"
+        );
+    }
+}
+
+#[test]
+fn the_latched_spark_matches_the_schedule_at_every_physics_frame_rate() {
+    use crate::bench::EnginePreset;
+    use crate::physics::thermodynamics::HeatRelease;
+
+    let rpm = 5_500.0;
+    let settled = |hz: f64| {
+        let mut block = EnginePreset::cross_plane_v8().block(Environment::default());
+        block.throttle = 1.0;
+        block.ecu.knock_step = 0.0;
+        for _ in 0..(3.0 * hz) as usize {
+            block.update(1.0 / hz, rpm);
+        }
+        block
+    };
+    let mut reference = settled(1_920.0);
+    let load = sealed_load(&mut reference, rpm);
+    let scheduled = reference
+        .ecu
+        .schedule_spark_advance_with_throttle(load, rpm, 1.0);
+
+    for hz in [60.0, 240.0, 480.0, 960.0] {
+        let mut block = settled(hz);
+        let intake_close = block.model.valves.intake.close_angle();
+        let travel = rpm * 2.0 * PI / 60.0 / hz;
+        let mut latches = 0;
+        for _ in 0..hz as usize {
+            let before = block.master.cylinder.theta;
+            block.update(1.0 / hz, rpm);
+            if crossed(before, travel, intake_close) {
+                let HeatRelease::Spark(wiebe) = block.model.combustion else {
+                    panic!("the V8 is spark ignited");
+                };
+                let advance = 360.0 - wiebe.spark_angle.to_degrees().rem_euclid(720.0);
+                // 20 deg of spark per unit of load: 0.2 deg is 1 % of charge.
+                assert!(
+                    (advance - scheduled).abs() < 0.2,
+                    "latched {advance:.2} deg BTDC at {hz} Hz, schedule says {scheduled:.2}"
+                );
+                latches += 1;
+            }
+        }
+        assert!(latches > 30, "only {latches} intake closes at {hz} Hz");
+    }
+}
+
+#[test]
+fn load_is_full_before_the_first_intake_close_and_holds_on_a_stopped_crank() {
+    let mut block = EngineBlock::cross_plane_v8(Environment::default());
+    block.throttle = 0.2;
+    assert_eq!(block.load_fraction(), 1.0);
+
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 3_000.0);
+    }
+    let running = block.load_fraction();
+    assert!(
+        running < 0.9,
+        "part throttle should trap less: {running:.3}"
+    );
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, 0.0);
+    }
+    assert_eq!(block.load_fraction(), running);
+
+    // A fuel cut still pumps air, and the load still follows what it traps.
+    block.ecu.motoring = true;
+    block.throttle = 1.0;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 3_000.0);
+    }
+    assert!(block.model.fuel_cut);
+    assert!(block.load_fraction() > running);
 }
 
 #[test]

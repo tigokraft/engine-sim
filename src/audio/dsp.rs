@@ -54,7 +54,8 @@
 //! reason why:
 //!
 //! - A fixed firing table produces an impulse train periodic to the sample,
-//!   which no machine is. [`CycleVariation`] jitters amplitude and phase.
+//!   which no machine is. [`CycleVariation`] jitters the phase; how hard each
+//!   cycle fires is the physics' own scatter, read off each blowdown pressure.
 //! - A lossless waveguide excited a handful of times a second flanges rather
 //!   than resonates. Nothing closes it down by schedule any more: the wall loss
 //!   follows `alpha(f)`, the mouth sheds vorticity into its own jet, and the
@@ -91,7 +92,7 @@ use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
-use crate::audio::gas_path::GasPath;
+use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
@@ -902,10 +903,12 @@ pub struct SynthConfig {
     /// the same slider-crank. `reciprocating_mass` at zero makes
     /// [`EngineSynth::fill_excitations`]'s shake term an exact no-op.
     pub reciprocating: CylinderGeometry,
+    /// Exhaust valves per cylinder: each makes its own jet, sized to its share
+    /// of the open area [-].
+    pub exhaust_valve_count: u32,
     /// Standard deviation of cycle-to-cycle variation at the threshold speed [-].
     ///
-    /// See [`CCV_THRESHOLD_RPM`]. Applied to both the blowdown amplitude and the
-    /// firing phase.
+    /// See [`CCV_THRESHOLD_RPM`]. Applied to the firing phase.
     pub combustion_variation_min: f64,
     /// Standard deviation of cycle-to-cycle variation at idle and below [-].
     pub combustion_variation_max: f64,
@@ -988,30 +991,6 @@ impl Default for SynthConfig {
 }
 
 impl SynthConfig {
-    /// Gaussian sigma for cycle-to-cycle variation at a given speed [-].
-    ///
-    /// Zero above [`CCV_THRESHOLD_RPM`], ramping to
-    /// [`SynthConfig::combustion_variation_max`] at
-    /// [`SynthConfig::combustion_variation_idle_rpm`] and below.
-    ///
-    /// The step at the threshold is deliberate and inaudible: this is the
-    /// standard deviation of a distribution, not a signal. Crossing 1500 rpm
-    /// changes how much the *next* pulse is allowed to differ from nominal, and
-    /// since the depth there is only 3 % the pulse either side of the crossing is
-    /// drawn from near-identical distributions. Smoothing it would mean carrying
-    /// a glide on a parameter nothing can hear move.
-    pub fn variation_depth_at(&self, rpm: f32) -> f32 {
-        if rpm >= CCV_THRESHOLD_RPM {
-            return 0.0;
-        }
-        let idle = self.combustion_variation_idle_rpm as f32;
-        let span = (CCV_THRESHOLD_RPM - idle).max(1.0);
-        let t = ((CCV_THRESHOLD_RPM - rpm) / span).clamp(0.0, 1.0);
-        let lo = self.combustion_variation_min as f32;
-        let hi = self.combustion_variation_max as f32;
-        (lo + (hi - lo) * t).max(0.0)
-    }
-
     /// An evenly-fired engine with `cylinders` cylinders split across `banks`.
     ///
     /// Useful as a starting point and for tests; a real block should build the
@@ -1054,6 +1033,7 @@ impl SynthConfig {
             // structural bore reference is built from, mass defaulted from its
             // own bore.
             reciprocating: CylinderGeometry::default(),
+            exhaust_valve_count: 1,
             // A healthy warm engine: COV of IMEP around 3 % where the lope
             // starts and 8 % at idle. A tired one would run higher, and this is
             // the knob that models it.
@@ -1779,14 +1759,13 @@ impl CyclePlayer {
 /// physical object makes, and the ear is extremely good at hearing it: the
 /// spectrum is a perfect harmonic comb with no skirt on any partial, which is
 /// the signature of a synthesiser rather than a machine. Jittering the timing
-/// broadens each partial; jittering the amplitude puts a slow wander on the
-/// envelope. Together they are the lope.
+/// broadens each partial. The wander in the envelope is not drawn here: the
+/// physics varies each cylinder's work per cycle and it arrives in the
+/// blowdown pressure the snapshot carries.
 ///
 /// The draw is bounded, not truly Gaussian — see [`Noise::next_gaussian`].
 #[derive(Debug, Clone, Copy)]
 struct CycleVariation {
-    /// Multiplier on this cylinder's next blowdown amplitude [-].
-    amplitude_scale: f32,
     /// Signed offset on the phase this cylinder reads the cycle at [-].
     ///
     /// Zero-mean, in cycle fraction. A slower burn peaks later and is still at
@@ -1797,12 +1776,9 @@ struct CycleVariation {
 }
 
 impl Default for CycleVariation {
-    /// The nominal cycle: full amplitude, dead on the firing table.
+    /// The nominal cycle: dead on the firing table.
     fn default() -> Self {
-        Self {
-            amplitude_scale: 1.0,
-            phase_offset: 0.0,
-        }
+        Self { phase_offset: 0.0 }
     }
 }
 
@@ -1821,9 +1797,6 @@ impl Default for CycleVariation {
 /// schedule to delay any more, so the retard has gone and only the variation —
 /// which is the audible half, and the only stochastic one — is left.
 const CCV_MAX_PHASE_FRACTION: f32 = 0.3;
-
-/// Widest amplitude excursion allowed, as a fraction of nominal [-].
-const CCV_MAX_AMPLITUDE_EXCURSION: f32 = 0.75;
 
 // ---------------------------------------------------------------------------
 // Mechanical noise floor
@@ -3454,6 +3427,11 @@ pub struct EngineSynth {
     launch_primed: bool,
     intake_network: IntakeNetwork,
     intake_excitations: Vec<f32>,
+    /// What the block's structural path is multiplied by on the way into the
+    /// mix.
+    block_gain: f32,
+    /// Set with the gas exhaust, in place of [`SynthConfig::intake_level`].
+    intake_gain: Option<f32>,
     /// Effective valve flow area presented to each network this control block.
     ///
     /// Two scratch buffers rather than one because the two valves are open at
@@ -3487,6 +3465,8 @@ pub struct EngineSynth {
     /// The same solved on another thread as the engine runs, crossfaded with
     /// the waveguide's.
     live: Slot,
+    /// The intake's gain in pascals, for when a live gas exhaust plays.
+    live_intake: f32,
     /// What backfire and anti-lag put into each bank's pipe this sample [Pa].
     pops: [f32; MAX_BANKS],
 
@@ -3533,7 +3513,7 @@ pub struct EngineSynth {
     /// Allocated once at construction — the only heap the synth owns besides the
     /// delay lines, and like them it is never resized.
     variation: Vec<CycleVariation>,
-    /// Gaussian sigma currently applied to amplitude and phase [-].
+    /// Gaussian sigma currently applied to the firing phase [-].
     ///
     /// Recomputed at the control rate and read by the firing path, so a firing
     /// never has to work out the schedule for itself.
@@ -3718,6 +3698,8 @@ impl EngineSynth {
             primary_area: primary_area as f32,
             launch: Smoothed::new(1.0, fs, 0.500),
             launch_primed: false,
+            block_gain: 1.0,
+            intake_gain: None,
             intake_network: IntakeNetwork::new(&config.intake, config.cylinders.len(), fs),
             intake_excitations: vec![0.0; n_cyl],
             exhaust_valve_areas: vec![0.0; n_cyl],
@@ -3738,6 +3720,7 @@ impl EngineSynth {
             tailpipe_pressures: vec![0.0; config.bank_count],
             gas: None,
             live: Slot::default(),
+            live_intake: 0.0,
             pops: [0.0; MAX_BANKS],
             variation: vec![CycleVariation::default(); config.cylinders.len()],
             variation_depth: 0.0,
@@ -3924,12 +3907,31 @@ impl EngineSynth {
             .for_each(|v| *v = CycleVariation::default());
     }
 
-    /// See [`SynthConfig::variation_depth_at`].
+    /// Gaussian sigma for cycle-to-cycle variation at a given speed [-].
+    ///
+    /// Zero above [`CCV_THRESHOLD_RPM`], ramping to
+    /// [`SynthConfig::combustion_variation_max`] at
+    /// [`SynthConfig::combustion_variation_idle_rpm`] and below.
+    ///
+    /// The step at the threshold is deliberate and inaudible: this is the
+    /// standard deviation of a distribution, not a signal. Crossing 1500 rpm
+    /// changes how much the *next* pulse is allowed to differ from nominal, and
+    /// since the depth there is only 3 % the pulse either side of the crossing is
+    /// drawn from near-identical distributions. Smoothing it would mean carrying
+    /// a glide on a parameter nothing can hear move.
     fn variation_depth_at(&self, rpm: f32) -> f32 {
-        self.config.variation_depth_at(rpm)
+        if rpm >= CCV_THRESHOLD_RPM {
+            return 0.0;
+        }
+        let idle = self.config.combustion_variation_idle_rpm as f32;
+        let span = (CCV_THRESHOLD_RPM - idle).max(1.0);
+        let t = ((CCV_THRESHOLD_RPM - rpm) / span).clamp(0.0, 1.0);
+        let lo = self.config.combustion_variation_min as f32;
+        let hi = self.config.combustion_variation_max as f32;
+        (lo + (hi - lo) * t).max(0.0)
     }
 
-    /// Draws cylinder `index`'s amplitude and phase for its *next* firing.
+    /// Draws cylinder `index`'s phase for its *next* firing.
     ///
     /// Called immediately after that cylinder fires, which is the one moment in
     /// the cycle when moving its trigger phase is provably safe: the crank is
@@ -3946,16 +3948,8 @@ impl EngineSynth {
             return;
         }
         let spacing = 1.0 / self.config.cylinders.len().max(1) as f32;
-        // The thermodynamic solver carries per-cylinder blowdown pressure,
-        // so deterministic cylinder differences are physical. The synthetic
-        // amplitude variation is reduced to the genuinely stochastic remainder.
-        let amplitude = 1.0 + (0.5 * depth) * self.noise.next_gaussian();
         let phase = depth * spacing * self.noise.next_gaussian();
         self.variation[index] = CycleVariation {
-            amplitude_scale: amplitude.clamp(
-                1.0 - CCV_MAX_AMPLITUDE_EXCURSION,
-                1.0 + CCV_MAX_AMPLITUDE_EXCURSION,
-            ),
             phase_offset: phase.clamp(
                 -CCV_MAX_PHASE_FRACTION * spacing,
                 CCV_MAX_PHASE_FRACTION * spacing,
@@ -3993,8 +3987,6 @@ impl EngineSynth {
         self.network.set_turbine_shaft_rpm(self.snapshot.turbo_rpm);
         self.variation_depth = self.variation_depth_at(rpm);
         if let Some(gas) = &mut self.gas {
-            // Half the depth, as `reroll_variation` draws the amplitude.
-            gas.set_variation(0.5 * self.variation_depth);
             gas.tune();
         }
         self.mechanical
@@ -4314,9 +4306,7 @@ impl EngineSynth {
             // third of pulse and not the four and a half bar of
             // [`REFERENCE_BLOWDOWN`] across the valve.
             let amplitude = if alive {
-                (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0)
-                    * launch
-                    * variation.amplitude_scale
+                (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0) * launch
             } else {
                 0.0
             };
@@ -4327,7 +4317,7 @@ impl EngineSynth {
             // reason: a cycle whose flame took longer to develop reaches the
             // block late as well as reaching the port late.
             if alive {
-                rise += self.cycle.pressure_slope_at(combustion, blend) * variation.amplitude_scale;
+                rise += self.cycle.pressure_slope_at(combustion, blend);
             }
             // Reciprocating inertia force, at the bare cylinder phase rather
             // than `combustion`'s: the piston does not wait for the flame to
@@ -4392,7 +4382,8 @@ impl EngineSynth {
             if jet > 0.0 {
                 let hz = crate::audio::waveguide::jet_peak_hz(
                     throat,
-                    self.exhaust_valve_areas[index] as f32,
+                    self.exhaust_valve_areas[index] as f32
+                        / self.config.exhaust_valve_count.max(1) as f32,
                 );
                 // A jet's spectrum climbs to its Strouhal peak and falls away
                 // past it, so the noise is differenced on the way in for the
@@ -4479,6 +4470,10 @@ impl EngineSynth {
             if let Some(live) = &mut self.live.0 {
                 live.set_crank(self.phase_fixed as f32 / PHASE_ONE);
                 live.mix(&mut self.tailpipe_pressures, exhaust_level, &self.pops);
+                let share = live.pascals();
+                let level = self.config.intake_level as f32;
+                self.block_gain = 1.0 + share * (BLOCK_PASCALS - 1.0);
+                self.intake_gain = Some(level + share * (self.live_intake - level));
             }
         }
 
@@ -4522,8 +4517,8 @@ impl EngineSynth {
             + centrifugal
             + blow_off
             + wastegate
-            + self.structure.process(drive) * self.config.structure_level as f32;
-        let intake_rad = intake_rad * self.config.intake_level as f32;
+            + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
+        let intake_rad = intake_rad * self.intake_gain.unwrap_or(self.config.intake_level as f32);
 
         let (left, right) = self
             .propagation
@@ -4579,12 +4574,27 @@ impl EngineSynth {
 
     /// Plays the exhaust from the gas solver from here on. It must be followed
     /// with [`Self::update_gas_exhaust`] every physics frame.
+    ///
+    /// The gas exhaust is in pascals, so the block and the intake are put in
+    /// pascals too.
+    /// Without it a mix unit means nothing physical, and their levels
+    /// stay the ones the configuration asks for.
     pub fn set_gas_exhaust(&mut self, gas: GasPath) {
         self.gas = Some(gas);
+        self.block_gain = BLOCK_PASCALS;
+        let pascals = self.intake_network.pascals(self.config.sample_rate);
+        self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
     }
 
     /// Plays a gas exhaust solved on another thread whenever it keeps up.
+    ///
+    /// The block and the intake move to pascals beside it once it has first
+    /// been heard, and stay there: the waveguide is then levelled to the gas,
+    /// so a fallback changes neither. A machine that never gets that far keeps
+    /// the configuration's levels.
     pub fn set_live_gas(&mut self, tap: GasTap) {
+        let pascals = self.intake_network.pascals(self.config.sample_rate);
+        self.live_intake = REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT;
         self.live = Slot(Some(tap));
     }
 

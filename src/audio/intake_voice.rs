@@ -463,6 +463,21 @@ impl IntakeNetwork {
         }
     }
 
+    /// Pascals at one metre per unit of [`Self::step`]'s output.
+    ///
+    /// The excitations are pressures in the runners, so each mouth is the same
+    /// monopole an exhaust mouth is. Individual mouths add in pressure, which
+    /// undoes the division [`Self::step`] makes for the sake of the mix.
+    pub fn pascals(&self, sample_rate: f32) -> f32 {
+        let (mouth, sum) = match self.itb_mouths.first() {
+            Some(mouth) => (Some(mouth), (self.runners.len() as f32).sqrt().max(1.0)),
+            None => (self.single_mouth.as_ref(), 1.0),
+        };
+        mouth.map_or(0.0, |mouth| {
+            sum * crate::audio::gas_path::mouth_pascals(mouth.corner_hz(), sample_rate)
+        })
+    }
+
     /// Retunes propagation delays and losses for current gas state.
     pub fn tune(&mut self, gamma: f32, gas_constant: f32, temperature: f32) {
         let c = speed_of_sound(gamma, gas_constant, temperature);
@@ -1194,6 +1209,24 @@ mod tests {
         assert!(
             rms_shut < 0.20 * rms_open,
             "shutting the throttle must attenuate mouth output by at least 5x: open={rms_open}, shut={rms_shut}"
+        );
+    }
+
+    /// Individual mouths add in pressure; one mouth is one monopole.
+    #[test]
+    fn individual_mouths_are_that_many_monopoles() {
+        let fs = 48_000.0;
+        let mut system = IntakeSystem::default_for_cylinders(4);
+        system.throttle = ThrottleLayout::IndividualBodies { bore: 0.045 };
+        let network = IntakeNetwork::new(&system, 4, fs);
+        let one = crate::audio::gas_path::mouth_pascals(network.itb_mouths[0].corner_hz(), fs);
+        // Undone: the square root of the count that the output was divided by.
+        assert!((network.pascals(fs) / one - 2.0).abs() < 1e-5);
+        let single = IntakeNetwork::new(&IntakeSystem::default_for_cylinders(4), 4, fs);
+        let corner = single.single_mouth.as_ref().expect("a mouth").corner_hz();
+        assert_eq!(
+            single.pascals(fs),
+            crate::audio::gas_path::mouth_pascals(corner, fs)
         );
     }
 }

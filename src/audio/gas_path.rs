@@ -29,24 +29,43 @@ use crate::physics::gas_exhaust::GasExhaust;
 
 /// Sound pressure that one unit of the mix stands for [Pa].
 ///
-/// With the default master gain of 0.2, full scale is then 100 Pa. The other
-/// layers of the mix are not calibrated in pascals, so this also fixes their
-/// balance against the exhaust, and nothing has measured that balance.
+/// With the default master gain of 0.2, full scale is then 100 Pa. The block
+/// and the intake are put in pascals beside the gas exhaust; the other layers
+/// of the mix are not, so this also fixes their balance against it, and
+/// nothing has measured that balance.
 pub const PASCALS_PER_UNIT: f32 = 20.0;
 
-/// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
-/// built for that distance and `sample_rate` [Pa].
-pub(crate) fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
+/// Pascals at one metre per unit of the block's structural path.
+///
+/// Set by one published level. Anderton, "I.C. engine combustion noise and
+/// methods for its reduction" (Proceedings of the Institute of Acoustics), has
+/// direct injection diesels averaging 100 dBA at 1 m at 2000 rev/min and full
+/// load, and petrol engines about 15 dBA below them, with 75 dBA the quietest
+/// measured. The catalogue's Inline-4 there gave 71.3 dBA at 1 Pa a unit, so
+/// this brings it to 85. One constant for every engine; the model's block
+/// still rises far less with speed than the paper's engines do.
+pub const BLOCK_PASCALS: f32 = 4.84;
+
+/// Pascals at [`REFERENCE_DISTANCE`] per unit of what a [`Mouth`] with its
+/// corner at `corner_hz` radiates, given an incident wave in pascals.
+pub(crate) fn mouth_pascals(corner_hz: f32, sample_rate: f32) -> f32 {
     // [`Mouth`] is levelled to a reference mouth; this takes that back off.
     let to_pascals = REFERENCE_MOUTH_RADIUS * reference_transmission() / (2.0 * REFERENCE_DISTANCE);
     // Its transmission is one less a one-pole lowpass, which below the corner
     // differentiates over `(1 - a) / a` samples where the mouth wants
     // `1 / (omega_c T)`: 2 dB short for a 60 mm pipe at 48 kHz. Putting that
     // back also brings the top of the band to unity.
-    let step = TAU * mouth.corner_hz() / sample_rate;
+    let step = TAU * corner_hz / sample_rate;
     let a = 1.0 - (-step).exp();
     let discrete = a / ((1.0 - a) * step);
-    mouth.step(incident).1 * to_pascals * discrete
+    to_pascals * discrete
+}
+
+/// The pressure at [`REFERENCE_DISTANCE`] of the wave `incident` on a mouth
+/// built for that distance and `sample_rate` [Pa].
+pub(crate) fn radiate(mouth: &mut Mouth, sample_rate: f32, incident: f32) -> f32 {
+    let pascals = mouth_pascals(mouth.corner_hz(), sample_rate);
+    mouth.step(incident).1 * pascals
 }
 
 /// The gas exhaust and its mouths.
@@ -108,11 +127,6 @@ impl GasPath {
     /// Takes the block's state as it now stands.
     pub fn update(&mut self, block: &EngineBlock) {
         self.exhaust.update(block);
-    }
-
-    /// Standard deviation of the cycle-to-cycle scatter in blowdown pressure.
-    pub fn set_variation(&mut self, sigma: f32) {
-        self.exhaust.set_variation(f64::from(sigma));
     }
 
     /// Takes a frame made elsewhere.

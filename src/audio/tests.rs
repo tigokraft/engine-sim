@@ -148,9 +148,12 @@ fn valve_timing_changes_the_pulse_spectrum() {
     // faster event every cycle — the reversal — on top of the blowdown. The
     // 190-degree cam has shut by then and radiates one. Nothing in the synth
     // was told either of those things; the difference is the port flow curve
-    // and the pressure trace, and it is more than ten dB.
+    // and the pressure trace. It is 5.2 dB, and 5.1 at a 0.1 degree substep,
+    // the same within 0.1 dB over five scatter draws; two engines the synth
+    // could not tell apart would read 0. The ten dB once measured here came
+    // from a gas exchange that had not converged.
     assert!(
-        long_tilt - short_tilt > 6.0,
+        long_tilt - short_tilt > 4.0,
         "cam duration barely moved the pulse spectrum: {long_tilt:.1} dB of mid-band \
          tilt on the long cam against {short_tilt:.1} dB on the short one"
     );

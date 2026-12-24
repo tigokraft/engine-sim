@@ -586,6 +586,7 @@ impl SynthConfig {
                 cylinders_per_bank,
             ),
             reciprocating: block.model.geometry,
+            exhaust_valve_count: block.model.valves.exhaust.count,
             ..uniform
         }
     }

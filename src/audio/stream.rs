@@ -360,8 +360,6 @@ pub struct EngineAudio {
     playing: bool,
     /// Dropped after the stream, which stops the solver once nothing reads it.
     gas: Option<GasFeed>,
-    /// What the cycle-to-cycle scatter depends on, for the gas solver.
-    config: SynthConfig,
 }
 
 impl EngineAudio {
@@ -485,7 +483,6 @@ impl EngineAudio {
             dropped: 0,
             playing: settings.autostart,
             gas,
-            config,
         })
     }
 
@@ -533,9 +530,7 @@ impl EngineAudio {
     /// Hands the gas solver the block's state, if one is running.
     pub fn update_gas(&mut self, block: &EngineBlock, rpm: f64, exhaust_cutout: bool) {
         if let Some(gas) = &mut self.gas {
-            // Half the depth, as the waveguide draws the amplitude.
-            let variation = 0.5 * self.config.variation_depth_at(rpm as f32);
-            gas.update(block, rpm, f64::from(variation), exhaust_cutout);
+            gas.update(block, rpm, exhaust_cutout);
         }
     }
 

@@ -34,11 +34,13 @@ use crate::physics::control::{CylinderHealth, EngineControlUnit, LimiterCut, Seq
 use crate::physics::cylinder::{deg, wrap_cycle, CylinderGeometry, GasProperties, CYCLE_ANGLE};
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
+use crate::physics::scatter::{imep_cov, CombustionScatter, BACKFLOW_BURNED_SHARE};
 use crate::physics::thermal::{EngineThermal, OilViscosity};
 use crate::physics::thermodynamics::PortFlows as ValveFlows;
+use crate::physics::thermodynamics::crossed;
 use crate::physics::thermodynamics::{
-    flow_function, CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan,
-    StepReport, ThermoState, STOICH_AFR,
+    CylinderModel, HeatRelease, PortConditions, PortState, Rk4Solver, StepPlan, StepReport,
+    ThermoState, STOICH_AFR,
 };
 
 /// One cell per crank degree over the full four-stroke cycle.
@@ -50,12 +52,14 @@ pub const PHASE_CELLS: usize = 720;
 /// is how often they exchange. It is an angle and not a time so that the answer
 /// does not depend on who is calling [`EngineBlock::update`] or how often.
 ///
-/// Fifteen degrees is the coarsest tried that keeps full-load IMEP within 1 %
-/// between 240 and 1920 Hz frames; at twenty the Big Single is 1.3 % apart.
-/// The ports are held still for the interval, so a coarser one also puts a
-/// step of that width into the exhaust cycle the audio thread plays.
+/// Five degrees, for agreement between frame rates. Knock control sits on a
+/// threshold, so it magnifies whatever the gas exchange differs by: from 240 to
+/// 1920 Hz the Big Single's mean knock retard is within 0.25 % at five degrees
+/// and 0.8 % at fifteen. The ports are also held still for the interval, so a
+/// coarser one puts a wider step into the exhaust cycle the audio thread plays.
+/// It costs at most about a sixth more than fifteen degrees does.
 const MANIFOLD_INTERVAL: f64 = INTERVAL_DEG * PI / 180.0;
-const INTERVAL_DEG: f64 = 15.0;
+const INTERVAL_DEG: f64 = 5.0;
 
 /// Points in the downsampled cycle handed to the audio thread.
 ///
@@ -76,23 +80,37 @@ pub const CYCLE_TABLE: usize = 128;
 /// infinity and take the gas properties with it.
 pub const MAX_TRACKED_AFR: f64 = 60.0;
 
-/// Air path left round a shut throttle plate, as a fraction of the intake
-/// valves' reference area [-].
+/// Radial clearance left round a shut throttle plate [m].
 ///
-/// Plate clearance and nothing else. It used to be nearly seven times this,
-/// because it was standing in for the idle bypass as well; the bypass is now
-/// its own term with its own actuator, so this is back to being the leak it is
-/// named after. On its own it will not idle an engine, which is correct: shut
-/// the bypass on a warm engine with your foot off the pedal and it stalls.
-pub const PLATE_LEAK_FRACTION: f64 = 0.005;
+/// A butterfly has to turn in its bore, so it closes to a thin annulus of
+/// `pi * D * c` per body. Eight micrometres is a close production fit, and it is
+/// only a fraction of the air an engine idles on: the rest is the idle valve's.
+pub const PLATE_CLEARANCE: f64 = 8.0e-6;
 
-/// Air the idle bypass can pass at full travel, on the same scale [-].
+/// Cylinder filling an engine idles at, as a fraction of its swept volume [-].
+pub const IDLE_FILLING: f64 = 0.35;
+
+/// Full travel of the idle valve over the air a warm idle needs [-].
 ///
-/// Sized so an engine idles with the bypass only part way open, which is what
-/// gives the governor authority in both directions: it can starve the engine
-/// towards a stall as well as feed it. A governor that can only add air
-/// cannot overshoot, and an idle that cannot overshoot cannot lope.
-pub const IDLE_BYPASS_AUTHORITY: f64 = 0.050;
+/// Room for thick cold oil, the fast idle and a cam with a lot of overlap.
+pub const IDLE_AIR_MARGIN: f64 = 4.0;
+
+/// Idle speed assumed until a preset names its own [rev/min].
+pub const DEFAULT_IDLE_RPM: f64 = 800.0;
+
+/// Flow area of the idle valve at full travel [m^2].
+///
+/// The area that passes [`IDLE_AIR_MARGIN`] times the warm idle's air while
+/// choked, as it is against an idling manifold's vacuum. Sized from swept
+/// volume and idle speed, so it follows the engine rather than its throttle
+/// body.
+pub fn idle_valve_area(displacement: f64, idle_rpm: f64, environment: &Environment) -> f64 {
+    // Choked flow per unit area is `0.685 * p / sqrt(R T)`.
+    let density = environment.air_density();
+    let flux = 0.685 * (environment.pressure * density).sqrt() * 0.9;
+    let demand = density * displacement * idle_rpm / 120.0 * IDLE_FILLING;
+    IDLE_AIR_MARGIN * demand / flux
+}
 
 /// Typical intake valve diameter as a fraction of cylinder bore [-], the
 /// usual two-valve-per-cylinder rule of thumb.
@@ -1460,6 +1478,12 @@ pub struct EngineBlock {
     /// the throttle body's leak area. Zero is a shut bypass, which is a stall
     /// on any engine whose plate is shut as well.
     pub idle_bypass: f64,
+    /// How each cylinder's current cycle differs from the solved one.
+    pub scatter: CombustionScatter,
+    /// Flow area of the idle valve at full travel [m^2], see [`idle_valve_area`].
+    pub idle_valve_area: f64,
+    /// Shut-plate clearance area over the plate bore area [-].
+    plate_leak_fraction: f64,
     /// Engine control unit: fuelling, timing, knock retard, limiters, and cylinder health.
     pub ecu: EngineControlUnit,
     /// Real turbocharger hardware, if this engine is boosted — see
@@ -1472,6 +1496,11 @@ pub struct EngineBlock {
     /// Running total, so that what the manifolds were fed can be checked against
     /// what the cylinders let out.
     pub exhaust_mass_fed: f64,
+    /// Whether the master's present cycle has already been counted as knocking.
+    knock_counted: bool,
+    /// The master's charge at its last intake valve close [kg]; `None` until
+    /// a valve has closed.
+    trapped_mass: Option<f64>,
 }
 
 impl EngineBlock {
@@ -1509,12 +1538,11 @@ impl EngineBlock {
         // orifice cannot be sized against the old incompressible-Bernoulli
         // model's numbers — that model had no sonic ceiling at all, so a plate
         // sized to only match it chokes well before the old model ever did.
-        let intake_valve_area =
-            PI * model.valves.intake.diameter.powi(2) / 4.0 * firing.len() as f64;
+        let intake_valve_area = model.valves.intake.seat_area() * firing.len() as f64;
         let throttle = ThrottleBody::new(
             (4.0 * intake_valve_area / PI).sqrt(),
             0.9,
-            PLATE_LEAK_FRACTION,
+            4.0 * PLATE_CLEARANCE / (4.0 * intake_valve_area / PI).sqrt(),
         );
         let intake = IntakePlenum::at_ambient(
             model.geometry.displacement() * firing.len() as f64 * 0.8,
@@ -1542,7 +1570,7 @@ impl EngineBlock {
 
         Self {
             model,
-            firing,
+            firing: firing.clone(),
             solver: Rk4Solver::default(),
             master,
             ring: PhaseRing::new(),
@@ -1559,9 +1587,18 @@ impl EngineBlock {
             thermal,
             throttle: 1.0,
             idle_bypass: 0.0,
+            scatter: CombustionScatter::default(),
+            idle_valve_area: idle_valve_area(
+                model.geometry.displacement() * firing.len() as f64,
+                DEFAULT_IDLE_RPM,
+                &environment,
+            ),
+            plate_leak_fraction: 4.0 * PLATE_CLEARANCE / (4.0 * intake_valve_area / PI).sqrt(),
             ecu,
             forced_induction: Vec::new(),
             exhaust_mass_fed: 0.0,
+            knock_counted: false,
+            trapped_mass: None,
         }
     }
 
@@ -1654,6 +1691,12 @@ impl EngineBlock {
             }
         };
         self.intake.throttle.bore = (4.0 * bore_area / PI).sqrt().max(1e-4);
+        // Each body closes to its own annulus, so the fraction goes by the
+        // diameter of one body, not of the equivalent single bore.
+        let body = match self.intake_system.throttle {
+            ThrottleLayout::Single { bore } | ThrottleLayout::IndividualBodies { bore } => bore,
+        };
+        self.plate_leak_fraction = 4.0 * PLATE_CLEARANCE / body.max(1e-4);
     }
 
     /// A 4.0 litre cross-plane V8 on the default cylinder model.
@@ -1728,7 +1771,8 @@ impl EngineBlock {
             .exhaust_banks
             .get(bank_idx)
             .map_or(self.environment.pressure, |b| b.port_pressure());
-        manifold_p + factor * (fired_p - manifold_p)
+        let burn = 1.0 + self.scatter.deviation(cylinder);
+        manifold_p + factor * burn * (fired_p - manifold_p)
     }
 
     /// Alias for [`cylinder_evo_pressure`].
@@ -1846,10 +1890,9 @@ impl EngineBlock {
             bank.plenum.gamma = self.model.gas.gamma_burned;
             bank.plenum.gas_constant = self.model.gas.r_burned;
         }
-        let step = self.step_coupled(rpm, frame_dt);
+        let (step, knocked_cycles) = self.step_coupled(rpm, frame_dt);
         self.update_thermal(step.plan.dt, rpm);
-        let knocked = step.knocked || self.master.knock_integral >= 1.0;
-        self.ecu.update_knock_retard(knocked, step.plan.dt);
+        self.ecu.update_knock_retard(knocked_cycles, step.plan.dt);
         self.assemble_output(rpm, step)
     }
 
@@ -1859,7 +1902,11 @@ impl EngineBlock {
     /// the master against the ports as they stand, then advances the plenums and
     /// pipes over exactly the angle it covered, so neither side is ever more
     /// than one interval behind the other.
-    fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> StepReport {
+    ///
+    /// Also returns how many of the master's cycles knocked in the frame. A
+    /// cycle runs from one intake valve close to the next, which is where the
+    /// solver latches it, and counts once however many frames it spans.
+    fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> (StepReport, u32) {
         let omega = rpm * 2.0 * PI / 60.0;
         let plan = self.solver.budget.plan(frame_dt, omega);
 
@@ -1873,6 +1920,7 @@ impl EngineBlock {
         }
         let travel = plan.dtheta * plan.substeps as f64;
         let mut remaining = travel;
+        let mut knocked_cycles = 0;
 
         let mut report = StepReport {
             plan: StepPlan {
@@ -1896,6 +1944,8 @@ impl EngineBlock {
                 master,
                 ring,
                 environment,
+                knock_counted,
+                trapped_mass,
                 ..
             } = self;
             // A stopped crank has no angle to share out, but its plenums still
@@ -1938,7 +1988,16 @@ impl EngineBlock {
                         heat_release: flows.heat_release,
                         wall_loss: flows.wall_loss,
                     };
-                    let share = wrap_cycle(theta - previous_theta) / take;
+                    let travelled = (theta - previous_theta).rem_euclid(CYCLE_ANGLE);
+                    if crossed(previous_theta, travelled, model.valves.intake.close_angle()) {
+                        *knock_counted = false;
+                        *trapped_mass = Some(st.cylinder.mass);
+                    }
+                    if st.is_knocking() && !*knock_counted {
+                        *knock_counted = true;
+                        knocked_cycles += 1;
+                    }
+                    let share = travelled / take;
                     own.add_step(ports_mean, st.cylinder.temperature, share);
                     ring.record_step(previous_theta, theta, sample);
                     ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
@@ -1946,6 +2005,7 @@ impl EngineBlock {
             );
 
             self.update_manifolds(step.plan.dt, rpm, from, step.advanced, own);
+            self.draw_scatter(rpm, from, step.advanced);
 
             report.plan.substeps += step.plan.substeps;
             report.advanced += step.advanced;
@@ -1959,7 +2019,57 @@ impl EngineBlock {
             }
         }
         self.solver.budget.base_dtheta = base_dtheta;
-        report
+        (report, knocked_cycles)
+    }
+
+    /// Draws the next cycle of every cylinder that just passed firing top
+    /// dead centre.
+    ///
+    /// Keyed to the crank angle, so a run draws the same numbers whatever the
+    /// frame rate or substep.
+    fn draw_scatter(&mut self, rpm: f64, from: f64, advanced: f64) {
+        let firing = deg(360.0);
+        let mut cov = None;
+        for i in 0..self.firing.len() {
+            let offset = self.firing.cylinders[i].firing_offset;
+            if !crossed(wrap_cycle(from - offset), advanced, firing) {
+                continue;
+            }
+            let cov = *cov.get_or_insert_with(|| {
+                if self.model.fuel_cut || self.model.misfire {
+                    0.0
+                } else {
+                    let swept = self.model.geometry.displacement().max(1e-9);
+                    let imep = self.ring.indicated_work(self.crankcase_pressure) / swept;
+                    imep_cov(imep, self.scatter_residual(rpm))
+                }
+            });
+            self.scatter.draw(i, cov);
+        }
+    }
+
+    /// Residual fraction the burn sees: the solved one and the burned gas that
+    /// went up the intake during overlap and came back as charge.
+    fn scatter_residual(&self, rpm: f64) -> f64 {
+        let omega = (rpm.abs() * PI / 30.0).max(1.0);
+        let valves = &self.model.valves;
+        let open = valves.intake.open_angle;
+        let overlap = wrap_cycle(valves.exhaust.close_angle() - open);
+        let back: f64 = (0..PHASE_CELLS)
+            .filter(|&cell| wrap_cycle(deg(cell as f64 + 0.5) - open) < overlap)
+            .map(|cell| (-self.ring.cell(cell).intake_flow).max(0.0) * deg(1.0) / omega)
+            .sum();
+        let trapped = self.ring.sample(valves.intake.close_angle()).mass;
+        self.master.latch.dilution + BACKFLOW_BURNED_SHARE * back / trapped.max(1e-9)
+    }
+
+    /// Work the current cycles add to or take from the mean one, summed over
+    /// the healthy cylinders [J].
+    fn scatter_work(&self) -> f64 {
+        let spread: f64 = (0..self.firing.len())
+            .map(|i| self.scatter.deviation(i) * self.ecu.cylinder_combustion_factor(i) as f64)
+            .sum();
+        spread * self.ring.indicated_work(self.crankcase_pressure).max(0.0)
     }
 
     /// Mean port flows of one cylinder over the angle the crank just covered.
@@ -1979,12 +2089,14 @@ impl EngineBlock {
     ///
     /// - Inflow assumes the cylinder follows the manifold, which holds the
     ///   pressure ratio and so leaves `m_dot` proportional to `p_up`.
-    /// - Backflow keeps the cylinder as upstream and re-evaluates `Phi` against
-    ///   the new manifold pressure.
+    /// - Backflow is replayed as logged, as the exhaust flux is. The cylinder
+    ///   drives it, and re-evaluating `Phi` from a logged cylinder pressure
+    ///   close to the manifold's, where its slope has no bound, made the draw
+    ///   depend on the substep the pressure was logged at.
     ///
     /// Neither re-solves the cylinder: its pressure, temperature and residual
     /// stay as logged, so a manifold that moves a long way within one cycle is
-    /// followed to first order only. The exhaust flux is replayed as logged.
+    /// followed to first order only.
     fn port_flows(&self, cylinder: usize, from: f64, advanced: f64) -> PortFlows {
         let offset = self
             .firing
@@ -1992,7 +2104,6 @@ impl EngineBlock {
             .get(cylinder)
             .map_or(0.0, |c| c.firing_offset);
         let plenum = self.intake.pressure();
-        let gamma = self.model.gas.gamma_burned;
         let mut flows = PortFlows::default();
 
         let start = wrap_cycle(from - offset).to_degrees();
@@ -2023,14 +2134,7 @@ impl EngineBlock {
             if sample.intake_flow >= 0.0 {
                 flows.intake_forward += sample.intake_flow * (plenum / then) * weight;
             } else {
-                let cylinder = sample.pressure.max(1.0);
-                let logged = flow_function(then / cylinder, gamma);
-                let ratio = if logged > 0.05 {
-                    (flow_function(plenum / cylinder, gamma) / logged).min(2.0)
-                } else {
-                    1.0
-                };
-                let back = sample.intake_flow * ratio * weight;
+                let back = sample.intake_flow * weight;
                 flows.intake_reversion += back;
                 flows.reversion_enthalpy += back * sample.temperature;
             }
@@ -2217,7 +2321,7 @@ impl EngineBlock {
                 } else {
                     temperature
                 };
-                let reference_area = PI * self.model.valves.exhaust.diameter.powi(2) / 4.0;
+                let reference_area = self.model.valves.exhaust.seat_area();
                 let open_fraction = (open_area / reference_area.max(1e-12)).clamp(0.0, 1.0);
                 let interval = self.firing.mean_bank_interval(bank);
                 BankFlux {
@@ -2244,30 +2348,12 @@ impl EngineBlock {
             ValveDraw::new(reversion_flow, reversion_temperature),
         ];
 
-        // Plate clearance and the idle bypass are two holes in parallel round
-        // the same plate, but only one of them is a property of the plate.
-        // `PLATE_LEAK_FRACTION` is manufacturing clearance round a butterfly
-        // that happens to be shut, which is [`ThrottleBody::leak_area_fraction`]'s
-        // own native unit — a fraction of *this* plate's own bore — so it is
-        // used exactly as declared, whatever bore a preset was cast with.
-        //
-        // The idle bypass is a separate, real actuator with its own sizing,
-        // tracking an engine's idle air demand rather than its WOT throttle
-        // body, so [`IDLE_BYPASS_AUTHORITY`] is a fraction of a reference area
-        // sized off the cylinder bore instead. The reference is bore, not the
-        // live intake valve or port diameter: a named port profile (see
-        // `physics::rotor`) can legitimately size its own curtain area far
-        // past a stock valve's on purpose, and that is a WOT and reversion
-        // claim, not an idle-bypass one — coupling the two would move this
-        // engine's idle authority every time a cam or port profile changed,
-        // for a reason that has nothing to do with idle.
-        let bore_reference_area =
-            PI * (self.model.geometry.bore * INTAKE_VALVE_TO_BORE_RATIO).powi(2) / 4.0
-                * self.firing.len() as f64;
-        let plate_bore_area = self.intake.throttle.bore_area().max(1e-9);
-        let bypass_authority = IDLE_BYPASS_AUTHORITY * bore_reference_area / plate_bore_area;
-        self.intake.throttle.leak_area_fraction = (PLATE_LEAK_FRACTION
-            + bypass_authority * self.idle_bypass.clamp(0.0, 1.0))
+        // Plate clearance and the idle valve are two holes in parallel round
+        // the same plate, both given to the throttle body as a fraction of its
+        // own bore.
+        let valve = self.idle_valve_area * self.idle_bypass.clamp(0.0, 1.0);
+        self.intake.throttle.leak_area_fraction = (self.plate_leak_fraction
+            + valve / self.intake.throttle.bore_area().max(1e-9))
         .clamp(0.0, 1.0);
         // Read before this frame's `advance_exhaust` below, so a fitted
         // compressor's shaft is loaded with *this* frame's power draw rather
@@ -2562,9 +2648,16 @@ impl EngineBlock {
     /// Indicated torque one cylinder is making at the crank's current angle [N m].
     pub fn cylinder_indicated_torque(&self, cylinder: usize) -> f64 {
         let factor = self.ecu.cylinder_combustion_factor(cylinder) as f64;
-        self.sample_of(cylinder)
+        let torque = self
+            .sample_of(cylinder)
             .indicated_torque(self.crankcase_pressure)
-            * factor
+            * factor;
+        // Only an expansion carries the burn's scatter; compression does not.
+        if torque > 0.0 {
+            torque * (1.0 + self.scatter.deviation(cylinder))
+        } else {
+            torque
+        }
     }
 
     /// Indicated torque summed over the cylinders at the crank's current angle [N m].
@@ -2627,7 +2720,8 @@ impl EngineBlock {
     /// Mean brake torque over the logged cycle [N m].
     pub fn mean_brake_torque(&self, rpm: f64) -> f64 {
         let n = self.firing.len() as f64;
-        let cycle_work = self.ring.indicated_work(self.crankcase_pressure) * n;
+        let cycle_work =
+            self.ring.indicated_work(self.crankcase_pressure) * n + self.scatter_work();
         let mean_indicated = cycle_work / CYCLE_ANGLE;
         mean_indicated
             - self.friction.torque(
@@ -2653,10 +2747,13 @@ impl EngineBlock {
         }
     }
 
-    /// Trapped mass against the atmospheric reference at the master
-    /// cylinder's current displacement [-]: `m_trapped / (rho_amb * V_disp)`,
-    /// where `rho_amb` is what the ideal gas law gives for ambient pressure
-    /// and temperature. Unclamped — see [`EngineBlock::load_fraction`] and
+    /// Trapped mass against the atmospheric reference [-]:
+    /// `m_ivc / (rho_amb * V_disp)`, where `m_ivc` is what the master cylinder
+    /// held when its intake valve last closed and `rho_amb` is what the ideal
+    /// gas law gives for ambient pressure and temperature. Held for the whole
+    /// cycle, so it does not depend on where in the cycle it is asked for.
+    /// Before the first intake closes it is 1, a full charge. Unclamped — see
+    /// [`EngineBlock::load_fraction`] and
     /// [`EngineBlock::volumetric_efficiency`], which are this ratio clamped to
     /// the range each of them is actually used over.
     fn trapped_mass_ratio(&self) -> f64 {
@@ -2665,8 +2762,8 @@ impl EngineBlock {
         let p_amb = self.environment.pressure.max(50_000.0);
         let rho_amb = p_amb / (r_air * t_amb);
         let cyl_disp = self.model.geometry.displacement().max(1e-6);
-        let trapped = self.master.cylinder.mass.max(0.0);
-        trapped / (rho_amb * cyl_disp)
+        self.trapped_mass
+            .map_or(1.0, |mass| mass.max(0.0) / (rho_amb * cyl_disp))
     }
 
     /// Load fraction: normalised trapped mass against what the cylinder would

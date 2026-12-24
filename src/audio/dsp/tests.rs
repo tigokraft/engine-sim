@@ -500,17 +500,19 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     // cycle to cycle, so the firing order is not a line: its energy is
     // smeared across a couple of hertz, and a probe sitting on exactly
     // 160 Hz samples one point of that and swings by a quarter on burn
-    // changes far too small to hear. The band is +/- one cycle rate,
-    // which is the spacing of the sidebands the variation puts there.
+    // changes far too small to hear. The band stops at a quarter of the
+    // cycle rate either side: a whole cycle rate away are orders 3.5 and
+    // 4.5, which a dead cylinder raises severalfold (0.0006 to 0.0025 at
+    // 4.5), so a band reaching them measures the lope instead of the loss.
     let f_firing = 8.0 * f_cycle; // 160.0 Hz (order 4.0)
     let firing_band = |buf: &[f32]| -> f32 {
         let mut total = 0.0;
         let mut n = 0;
-        let mut offset = -f_cycle;
-        while offset <= f_cycle + 1e-3 {
+        let mut offset = -0.25 * f_cycle;
+        while offset <= 0.25 * f_cycle + 1e-3 {
             total += magnitude_at(buf, f_firing + offset, FS);
             n += 1;
-            offset += 0.5 * f_cycle;
+            offset += 0.125 * f_cycle;
         }
         total / n as f32
     };
@@ -518,8 +520,9 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     let dead_firing = firing_band(&dead_buf[frames..]);
 
     // A single dead cylinder shows as a missing order component and a lope at the cycle rate
+    // Seven cylinders of eight leave 0.875 of the line.
     assert!(
-        dead_firing < healthy_firing,
+        dead_firing < 0.9 * healthy_firing,
         "dead cylinder must show missing firing order component: dead {dead_firing:.4} < healthy {healthy_firing:.4}"
     );
     assert!(
@@ -1585,11 +1588,9 @@ fn combustion_variation_draws_match_the_requested_sigma() {
     let spacing = 1.0 / 8.0;
 
     let n = 40_000;
-    let mut amplitudes = Vec::with_capacity(n);
     let mut phases = Vec::with_capacity(n);
     for _ in 0..n {
         synth.reroll_variation(0, depth);
-        amplitudes.push(synth.variation[0].amplitude_scale);
         phases.push(synth.variation[0].phase_offset);
     }
 
@@ -1599,21 +1600,9 @@ fn combustion_variation_draws_match_the_requested_sigma() {
         let var = v.iter().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / n;
         (mean as f32, var.sqrt() as f32)
     };
-
-    // Amplitude: unbiased around nominal, with the requested spread (reduced
-    // to the stochastic remainder, half the total depth). The tolerance on
-    // the mean is three standard errors of the estimator itself, sigma/sqrt(n).
-    let amplitude_sigma = 0.5 * depth;
-    let standard_error = amplitude_sigma / (n as f32).sqrt();
-    let (mean, sigma) = stats(&amplitudes);
-    assert!(
-        (mean - 1.0).abs() < 3.0 * standard_error,
-        "amplitude draw is biased: {mean}"
-    );
-    assert!(
-        (sigma - amplitude_sigma).abs() < 0.004,
-        "amplitude sigma {sigma}, want {amplitude_sigma}"
-    );
+    // The tolerance on the mean is three standard errors of the estimator
+    // itself, sigma/sqrt(n).
+    let standard_error = depth / (n as f32).sqrt();
 
     // Phase: sigma is the depth as a fraction of the firing interval, so at
     // 8 % on a V8 it is 8 % of 45 crank degrees — about 3.6 degrees.
@@ -1629,15 +1618,11 @@ fn combustion_variation_draws_match_the_requested_sigma() {
     );
 
     // Nothing ever escapes the guard rails.
-    assert!(amplitudes.iter().all(|a| (1.0 - CCV_MAX_AMPLITUDE_EXCURSION
-        ..=1.0 + CCV_MAX_AMPLITUDE_EXCURSION)
-        .contains(a)));
     let bound = CCV_MAX_PHASE_FRACTION * spacing;
     assert!(phases.iter().all(|p| p.abs() <= bound));
 
     // Zero depth is the nominal cycle, exactly.
     synth.reroll_variation(0, 0.0);
-    assert_eq!(synth.variation[0].amplitude_scale, 1.0);
     assert_eq!(synth.variation[0].phase_offset, 0.0);
 }
 
@@ -2872,7 +2857,14 @@ fn a_cold_engine_carries_a_louder_mechanical_floor() {
         render(&mut synth, 48_000);
         rms(&render(&mut synth, 48_000))
     };
-    let cold_floor = floor(&cold);
+    // The floor also carries the combustion rise ringing the block, and a
+    // cold charge burns slower: with friction taken out of both, the cold
+    // snapshot renders at a sixth of the warm one (0.00024 against 0.0014),
+    // which hides what the oil does. So the burn is held at the warm one and
+    // only the friction is the cold engine's.
+    let mut cold_oil = hot;
+    cold_oil.friction_mep = cold.friction_mep;
+    let cold_floor = floor(&cold_oil);
     let hot_floor = floor(&hot);
     assert!(
         cold_floor > 1.10 * hot_floor,
