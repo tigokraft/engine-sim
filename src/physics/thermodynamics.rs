@@ -1539,6 +1539,12 @@ impl CycleCombustion {
         &self.mixture
     }
 
+    /// Heat released as `burned` more of the trapped charge's fresh part
+    /// burns, a fraction or a rate of it [J, or W].
+    pub(super) fn heat(&self, latch: &CycleLatch, lhv: f64, burned: f64) -> f64 {
+        latch.fuel_mass * lhv * self.efficiency * burned
+    }
+
     fn stages(&self) -> impl Iterator<Item = &(f64, WiebeProfile)> {
         self.stages.iter().flatten()
     }
@@ -1551,7 +1557,7 @@ impl CycleCombustion {
     }
 
     /// Fraction burned between `from` and `from + dtheta` [-].
-    fn increment(&self, from: f64, dtheta: f64) -> f64 {
+    pub(super) fn increment(&self, from: f64, dtheta: f64) -> f64 {
         self.stages()
             .map(|(share, stage)| share * stage.increment(from, dtheta))
             .sum()
@@ -1632,7 +1638,7 @@ impl CycleLatch {
     /// charge alone. A step that reaches it counts only the part before it,
     /// taking the burn as linear across one step: all or nothing would leave
     /// the integral hanging on where the substeps happen to fall.
-    fn end_gas_share(&self, from: f64, to: f64) -> f64 {
+    pub(super) fn end_gas_share(&self, from: f64, to: f64) -> f64 {
         let spent = self.dilution + (1.0 - self.dilution) * END_GAS_SPENT;
         if to <= spent {
             1.0
@@ -1826,7 +1832,7 @@ impl CylinderModel {
     }
 
     /// The combustion the cylinder is running on under `latch`.
-    fn combustion_of<'a>(&self, latch: &'a CycleLatch) -> Cow<'a, CycleCombustion> {
+    pub(super) fn combustion_of<'a>(&self, latch: &'a CycleLatch) -> Cow<'a, CycleCombustion> {
         match &latch.burn {
             Some(burn) => Cow::Borrowed(burn),
             None => Cow::Owned(self.cycle_combustion(latch)),
@@ -1843,7 +1849,6 @@ impl CylinderModel {
     pub fn flows(&self, st: &ThermoState, omega: f64, ports: &PortConditions) -> ThermoFlows {
         let cyl = &st.cylinder;
         let theta = cyl.theta;
-        let volume = self.geometry.safe_volume(theta);
         let burn = self.combustion_of(&st.latch);
         let gas = CylinderGas::of(cyl, &self.geometry, &burn.mixture);
         let pressure = gas.pressure;
@@ -1866,16 +1871,8 @@ impl CylinderModel {
         } else {
             0.0
         };
-        let heat_release = st.latch.fuel_mass * self.fuel_lhv * burn.efficiency * dxb_dt;
-
-        let motored = st.latch.motored_pressure(volume);
-        let gas_velocity = self.woschni_velocity(theta, pressure, motored, omega, st, &burn);
-        let h_c = self
-            .heat
-            .coefficient(&self.geometry, pressure, cyl.temperature, gas_velocity);
-        let wall_loss = h_c
-            * self.heat.surface_area(&self.geometry, theta)
-            * (cyl.temperature - self.heat.wall_temperature);
+        let heat_release = burn.heat(&st.latch, self.fuel_lhv, dxb_dt);
+        let wall_loss = self.wall_loss(st, &burn, omega, pressure, cyl.temperature);
 
         ThermoFlows {
             heat_release,
@@ -1884,6 +1881,26 @@ impl CylinderModel {
             intake_flow: intake.mass_flow,
             exhaust_flow: exhaust.mass_flow,
         }
+    }
+
+    /// Wall heat loss rate at a state whose pressure and temperature are
+    /// given, positive out of the gas [W].
+    pub(super) fn wall_loss(
+        &self,
+        st: &ThermoState,
+        burn: &CycleCombustion,
+        omega: f64,
+        pressure: f64,
+        temperature: f64,
+    ) -> f64 {
+        let theta = st.cylinder.theta;
+        let motored = st.latch.motored_pressure(self.geometry.safe_volume(theta));
+        let w = self.woschni_velocity(theta, pressure, motored, omega, st, burn);
+        let h_c = self
+            .heat
+            .coefficient(&self.geometry, pressure, temperature, w);
+        h_c * self.heat.surface_area(&self.geometry, theta)
+            * (temperature - self.heat.wall_temperature)
     }
 
     /// Woschni characteristic gas velocity `w` [m/s].
@@ -1976,17 +1993,10 @@ impl CylinderModel {
         let dmass = intake.mass_flow + exhaust.mass_flow;
 
         // --- heat release ---------------------------------------------------
-        let heat_release = st.latch.fuel_mass * self.fuel_lhv * burn.efficiency * dxb_chem;
+        let heat_release = burn.heat(&st.latch, self.fuel_lhv, dxb_chem);
 
         // --- wall loss -------------------------------------------------------
-        let motored = st.latch.motored_pressure(volume);
-        let w = self.woschni_velocity(theta, pressure, motored, omega, st, burn);
-        let h_c = self
-            .heat
-            .coefficient(&self.geometry, pressure, temperature, w);
-        let wall_loss = h_c
-            * self.heat.surface_area(&self.geometry, theta)
-            * (temperature - self.heat.wall_temperature);
+        let wall_loss = self.wall_loss(st, burn, omega, pressure, temperature);
 
         // --- piston work -----------------------------------------------------
         let piston_power = pressure * self.geometry.dvolume_dtheta(theta) * omega;
@@ -2041,7 +2051,7 @@ impl CylinderModel {
     /// How far into a step of `dtheta` from `from` the first corner of the
     /// right-hand side lies [rad]: a valve leaving or meeting its seat, or a
     /// burn stage starting or ending. `None` if the step is smooth inside.
-    fn next_corner(&self, latch: &CycleLatch, from: f64, dtheta: f64) -> Option<f64> {
+    pub(super) fn next_corner(&self, latch: &CycleLatch, from: f64, dtheta: f64) -> Option<f64> {
         let mut first: Option<f64> = None;
         let mut consider = |angle: f64| {
             let distance = wrap_cycle(angle - from);
@@ -2320,17 +2330,17 @@ const CLOSURE_TOLERANCE: f64 = 1e-8;
 
 /// What the valves conserve: the gas in the cylinder.
 #[derive(Debug, Clone, Copy)]
-struct Holdings {
+pub(super) struct Holdings {
     /// [kg]
-    mass: f64,
+    pub(super) mass: f64,
     /// Burnt mass [kg].
-    burned: f64,
+    pub(super) burned: f64,
     /// Sensible internal energy [J].
-    energy: f64,
+    pub(super) energy: f64,
 }
 
 impl Holdings {
-    fn of(state: &CylinderState, mixture: &GasMixture) -> Self {
+    pub(super) fn of(state: &CylinderState, mixture: &GasMixture) -> Self {
         let (mass, x) = (state.mass, state.burned_fraction);
         Self {
             mass,
