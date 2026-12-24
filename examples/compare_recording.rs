@@ -33,8 +33,6 @@
 //! - `--window S`: length of those windows [s], 1.5 by default
 //! - `--gas`: play the exhaust from the gas solver, `--cell-mm L` its grid,
 //!   20 by default
-//! - `--block-throttle`: solve the block at `--throttle` too; without it the
-//!   block is wide open and the throttle only reaches the synth
 //! - `--na`: render it without its supercharger or turbocharger voice
 //! - `--listen P`, `--env E`: a place to render from, repeatable, as in the
 //!   `engine_audio` example; all of them by default. `--listen above:D` is D
@@ -123,7 +121,6 @@ struct Options {
     window: f64,
     atmospheric: bool,
     gas: bool,
-    block_throttle: bool,
     cell_mm: f64,
     positions: Vec<Place>,
     environments: Vec<AcousticEnvironment>,
@@ -148,7 +145,6 @@ fn parse() -> Result<Options> {
         window: 1.5,
         atmospheric: false,
         gas: false,
-        block_throttle: false,
         cell_mm: 20.0,
         positions: Vec::new(),
         environments: Vec::new(),
@@ -177,7 +173,6 @@ fn parse() -> Result<Options> {
             "--window" => options.window = value()?.parse()?,
             "--na" => options.atmospheric = true,
             "--gas" => options.gas = true,
-            "--block-throttle" => options.block_throttle = true,
             "--cell-mm" => options.cell_mm = value()?.parse()?,
             "--listen" => {
                 let text = value()?;
@@ -263,9 +258,6 @@ fn renders(
                         cell_length: options.cell_mm * 1e-3,
                         ..Grid::default()
                     });
-                }
-                if options.block_throttle {
-                    plan = plan.with_block_throttle();
                 }
                 let render = plan.render();
                 let render = Recording {

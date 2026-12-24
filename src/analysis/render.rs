@@ -76,12 +76,6 @@ pub struct RenderPlan<'a> {
     pub environment: Environment,
     /// The grid of the gas solver's exhaust, or `None` for the waveguide's.
     pub gas_exhaust: Option<Grid>,
-    /// Whether the script's throttle also moves the block's plate.
-    ///
-    /// Off, the block is solved wide open at every speed and the throttle
-    /// reaches only the synth, which is what the recorded measurements were
-    /// taken with.
-    pub block_throttle: bool,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -95,7 +89,6 @@ impl<'a> RenderPlan<'a> {
             sample_rate: OFFLINE_RATE,
             environment: Environment::default(),
             gas_exhaust: None,
-            block_throttle: false,
         }
     }
 
@@ -117,12 +110,6 @@ impl<'a> RenderPlan<'a> {
         self
     }
 
-    /// Solves the block at the script's throttle.
-    pub fn with_block_throttle(mut self) -> Self {
-        self.block_throttle = true;
-        self
-    }
-
     /// Runs the physics and the synth through the whole script.
     ///
     /// Deterministic end to end: the block is primed for a fixed number of
@@ -136,9 +123,7 @@ impl<'a> RenderPlan<'a> {
         // Prime the phase ring so the first snapshot describes a running engine
         // rather than a cylinder full of ambient air.
         let idle = self.script.start_rpm();
-        if self.block_throttle {
-            block.throttle = self.script.at(0.0).1.throttle;
-        }
+        block.throttle = self.script.at(0.0).1.throttle;
         for _ in 0..PRIME_STEPS {
             block.update(dt, idle);
         }
@@ -174,9 +159,7 @@ impl<'a> RenderPlan<'a> {
             let (rpm, controls) = self.script.at(step as f64 * dt);
             speeds.push(rpm);
 
-            if self.block_throttle {
-                block.throttle = controls.throttle;
-            }
+            block.throttle = controls.throttle;
             block.update(dt, rpm);
             synth.set_snapshot(&source.sample(&block, rpm, dt, controls));
             synth.update_gas_exhaust(&block);
@@ -718,10 +701,16 @@ mod tests {
     #[test]
     fn a_throttled_block_renders_quieter_than_a_wide_open_one() {
         let preset = EnginePreset::cross_plane_v8();
-        let script = RenderScript::new("idle", "idle", vec![Segment::hold(1.0, 800.0, 0.06)]);
-        let plan = RenderPlan::new(&preset, &script).with_induction(Induction::NaturallyAspirated);
-        let open = plan.render().continuity().rms;
-        let shut = plan.clone().with_block_throttle().render().continuity().rms;
+        let rms = |throttle| {
+            let script =
+                RenderScript::new("idle", "idle", vec![Segment::hold(1.0, 800.0, throttle)]);
+            RenderPlan::new(&preset, &script)
+                .with_induction(Induction::NaturallyAspirated)
+                .render()
+                .continuity()
+                .rms
+        };
+        let (open, shut) = (rms(1.0), rms(0.06));
         assert!(shut < 0.8 * open, "throttled {shut} against open {open}");
     }
 }
