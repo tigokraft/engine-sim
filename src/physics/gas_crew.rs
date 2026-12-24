@@ -11,8 +11,10 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// How long a helper waits awake for the next job before it sleeps.
-const PATIENCE: Duration = Duration::from_millis(3);
+/// How long a helper waits awake for the next job before it sleeps: longer than
+/// a live solver pauses between callbacks, so that it does not sleep while
+/// sound is playing.
+const PATIENCE: Duration = Duration::from_millis(15);
 /// Turns of a busy wait before the thread starts offering its core to others,
 /// which is what lets a machine with too few cores still make progress.
 const SPINS: u32 = 4_000;
