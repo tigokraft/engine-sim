@@ -413,7 +413,6 @@ fn radiated_share(ka: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "known gap: the radiated power is never taken out of the pipe"]
 fn what_a_mouth_radiates_is_taken_out_of_the_pipe() {
     let kas = [0.25, 0.5, 1.0, 1.5, 2.0];
     let mut worst = 0.0f64;
