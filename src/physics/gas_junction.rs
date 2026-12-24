@@ -34,7 +34,12 @@
 //! adds the compliance `V / (rho c^2)` across them.
 //!
 //! The chamber is advanced explicitly, so it limits the substep to about
-//! `V / sum(A c)`: a very small volume makes the whole network slow.
+//! `V / sum(A c)`: a very small volume makes the whole network slow. It is
+//! advanced at the midpoint in time, as the ducts are: the legs are solved
+//! against it, it is taken half a substep on by what they carry, and solved
+//! against that they give the fluxes of the whole substep. Forward Euler, with
+//! the legs seeing it as the substep starts, would make a chamber and a pipe
+//! gain amplitude by `sqrt(1 + (w h)^2)` every substep and ring up by itself.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -125,6 +130,24 @@ struct Charge {
     burned: f64,
 }
 
+impl Charge {
+    /// Gas still, if its energy is that of some positive temperature.
+    fn holds_gas(&self, gas: &Gas) -> bool {
+        // Fresh air carries a burnt mass of rounding, of either sign.
+        let slack = 1e-12 * self.mass;
+        self.mass > 0.0
+            && (-slack..=self.mass + slack).contains(&self.burned)
+            && self.energy > self.mass * gas.internal_energy(1.0, self.burned / self.mass)
+    }
+
+    /// Adds what `leg` brings in over `h` seconds.
+    fn take(&mut self, leg: &Leg, h: f64) {
+        self.mass += h * leg.arriving();
+        self.energy += h * leg.outward * leg.flux.energy;
+        self.burned += h * leg.outward * leg.flux.burned;
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Junction {
     legs: Vec<Leg>,
@@ -136,10 +159,14 @@ struct Junction {
 impl Junction {
     /// The chamber as the still reservoir its legs see.
     fn reservoir(&self, gas: &Gas) -> Primitive {
-        let burned_fraction = self.charge.burned / self.charge.mass;
-        let temperature =
-            gas.temperature_from_u(self.charge.energy / self.charge.mass, burned_fraction);
-        let density = self.charge.mass / self.volume;
+        self.reservoir_of(gas, self.charge)
+    }
+
+    /// The same were it holding `charge`.
+    fn reservoir_of(&self, gas: &Gas, charge: Charge) -> Primitive {
+        let burned_fraction = charge.burned / charge.mass;
+        let temperature = gas.temperature_from_u(charge.energy / charge.mass, burned_fraction);
+        let density = charge.mass / self.volume;
         Primitive {
             density,
             velocity: 0.0,
@@ -988,25 +1015,36 @@ fn solve_joint(gas: &Gas, joint: &mut Joint) {
     }
 }
 
-/// False if the chamber would not be left holding gas.
+/// False if the chamber would not be left holding gas, half way through the
+/// substep or at its end.
 fn solve_junction(gas: &Gas, junction: &mut Junction, h: f64) -> bool {
+    let start = junction.charge;
     let reservoir = junction.reservoir(gas);
+    let half = solve_legs(gas, &mut junction.legs, reservoir, start, 0.5 * h);
+    if !half.holds_gas(gas) {
+        return false;
+    }
+    let reservoir = junction.reservoir_of(gas, half);
+    junction.candidate = solve_legs(gas, &mut junction.legs, reservoir, start, h);
+    junction.candidate.holds_gas(gas)
+}
+
+/// Solves every leg against `reservoir` and returns `charge` with what they
+/// bring in over `h` seconds.
+fn solve_legs(
+    gas: &Gas,
+    legs: &mut [Leg],
+    reservoir: Primitive,
+    mut charge: Charge,
+    h: f64,
+) -> Charge {
     let still = Still::new(gas, reservoir);
-    let mut charge = junction.charge;
-    for leg in &mut junction.legs {
+    for leg in legs {
         let out = departing(gas, &leg.inside, reservoir.pressure, leg.outward);
         leg.solve(gas, &still, out);
-        charge.mass += h * leg.arriving();
-        charge.energy += h * leg.outward * leg.flux.energy;
-        charge.burned += h * leg.outward * leg.flux.burned;
+        charge.take(leg, h);
     }
-    junction.candidate = charge;
-    // Gas still, if its energy is that of some positive temperature.
-    // Fresh air carries a burnt mass of rounding, of either sign.
-    let slack = 1e-12 * charge.mass;
-    charge.mass > 0.0
-        && (-slack..=charge.mass + slack).contains(&charge.burned)
-        && charge.energy > charge.mass * gas.internal_energy(1.0, charge.burned / charge.mass)
+    charge
 }
 
 fn solve_valve(gas: &Gas, valve: &mut Valve) {

@@ -1,30 +1,53 @@
 //! From [`IntakeSystem`] geometry to ducts.
 //!
 //! One runner per cylinder runs from a valve to an open trumpet, a plenum or an
-//! airbox. A plenum or an airbox is one chamber that every runner and the duct
-//! beyond open into. Every duct lies with its left end towards the valves, so
+//! airbox. Every duct lies with its left end towards the valves, so
 //! flow positive along a duct is flow towards the atmosphere.
 //!
 //! - **Individual bodies**: a plate near the outer end of each runner,
 //!   [`STUB_CELLS`] of pipe short of it. With no airbox each runner is its own
 //!   trumpet on open air; a snorkel without an airbox has nothing to feed and is
 //!   not built. The plenum volume belongs to a single body and is not built.
+//! - **Individual bodies behind an airbox**: the box is a duct of its own area
+//!   and length, closed at the far end, with a small chamber where each
+//!   cylinder's place along its bank lies and the inlet at the other end. A
+//!   place is the cylinder's rank by number on its bank, the first nearest the
+//!   inlet; the places are [`bore_spacing`](build) apart and centred in the box,
+//!   and the banks share them, the block recording no stagger between them. A
+//!   chamber is the slice of box one runner bore long, so that with the duct
+//!   between them the volume stays the box's. A duct at either end of the box
+//!   shorter than [`MERGE_CELLS`] is not built: its volume goes to the chamber
+//!   beside it, the duct being too short to carry a wave and its small cells
+//!   setting the substep of the whole network.
 //! - **Single body**: the runners open into the plenum, the plate follows it,
 //!   then the airbox and its inlet duct, whichever are fitted. With neither the
 //!   plate is the inlet, on a short pipe of its own bore.
+//! - **Filter box and tube**: the two go together. From the mouth the air then
+//!   passes the inlet duct, the box, the tube and the airbox, which is the
+//!   plenum: the duct along the banks behind individual bodies, the volume
+//!   upstream of a single one. Without an inlet duct the box's outer half is
+//!   the duct to the open air.
 //! - **Airbox without an inlet duct**: a box open over its whole section is a
-//!   pipe, so it is built as the duct to the open air, and the runners meet it
-//!   in one bore of it.
+//!   pipe, so behind individual bodies its inlet end opens on the air, and
+//!   behind a single body it is built as the duct to the open air.
 //! - **Filter**: fitted with an airbox, the resistive sheet of
 //!   [`intake_voice`](crate::audio::intake_voice) at the box's section, on the
-//!   inlet side of the box.
+//!   inlet side of the box. With a filter box it is at that box's section,
+//!   between two ducts of half its length each. All the engine's air passes it.
+//! - **Plenums**: a boosted engine's, and a single body's, have a volume and no
+//!   length, so each is one chamber that everything opens into.
 //! - **Forced induction**: nothing ahead of the compressor is built. The plate
 //!   draws from a boundary held at the compressor's outlet pressure and
-//!   temperature, so there is no mouth.
-//! - **Open end**: the duct is lengthened by the end correction and ends on the
-//!   ambient pressure.
+//!   temperature, so there is no mouth, and the airbox, filter box, tube and
+//!   inlet duct are all left out.
+//! - **Open end**: a mouth in the open air is as long as the pipe, looks into
+//!   the ambient pressure through its radiation load, which stands for the end
+//!   correction, and what comes in loses [`PLAIN_ENTRY_LOSS`] dynamic heads, or
+//!   [`FLARED_ENTRY_LOSS`] at a trumpet. A mouth inside a box is a plain join,
+//!   with neither.
 
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
+use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::gas_junction::{GasNetwork, Port};
@@ -32,6 +55,17 @@ use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
 
 /// Cells between a plate, or a filter, and what lies beyond it.
 pub const STUB_CELLS: usize = 2;
+
+/// A duct at an end of an airbox shorter than this many cells is part of the
+/// chamber beside it.
+pub const MERGE_CELLS: f64 = 2.0;
+
+/// Entry loss coefficient of a plain duct end drawing from the open air [-],
+/// Idelchik.
+pub const PLAIN_ENTRY_LOSS: f64 = 0.5;
+
+/// The same for a flanged or bellmouth end [-], Idelchik.
+pub const FLARED_ENTRY_LOSS: f64 = 0.05;
 
 /// A duct and what its wall is like.
 #[derive(Debug, Clone, Copy)]
@@ -55,8 +89,12 @@ pub struct IntakeDucts {
     pub runners: Vec<usize>,
     /// The restriction of each throttle plate.
     pub throttles: Vec<usize>,
-    /// The plenum's or the airbox's chamber, where the runners meet in one.
+    /// The plenum's chamber, or the airbox's nearest its inlet.
     pub chamber: Option<usize>,
+    /// An airbox's chambers along its length, from the inlet end, and the
+    /// ducts between and beyond them.
+    pub places: Vec<usize>,
+    pub box_ducts: Vec<usize>,
     /// The ducts whose right ends are open to the air: one a cylinder for open
     /// trumpets, else one inlet, and none behind a compressor.
     pub mouths: Vec<usize>,
@@ -127,8 +165,8 @@ impl Builder {
         (STUB_CELLS as f64 * self.grid.cell_length).min(0.5 * length)
     }
 
-    /// Opens a duct's right end to the air, which lengthens it acoustically
-    /// and takes the sound out of it.
+    /// Opens a duct's right end to the air: the sound leaves through the
+    /// mouth's radiation load, and what comes in loses the entry head.
     fn open(&mut self, id: usize, flanged: bool) {
         let boundary = Boundary::Open {
             pressure: self.ambient.pressure,
@@ -138,10 +176,19 @@ impl Builder {
         let duct = self.network.duct_mut(id);
         duct.set_boundary(End::Right, boundary);
         duct.set_radiation(End::Right, flanged);
+        duct.set_inflow_loss(
+            End::Right,
+            if flanged {
+                FLARED_ENTRY_LOSS
+            } else {
+                PLAIN_ENTRY_LOSS
+            },
+        );
     }
 
-    /// A duct to the open air, `section.length` long, with a filter of `resistance` one stub along it. Returns the
-    /// end still to be connected and the duct that is the mouth.
+    /// A duct to the open air, `section.length` long, with a filter of
+    /// `resistance` one stub along it. Returns the end still to be connected
+    /// and the duct that is the mouth.
     fn inlet(
         &mut self,
         section: PipeSection,
@@ -170,20 +217,57 @@ impl Builder {
         self.open(mouth, flanged);
         ((from, End::Left), mouth)
     }
+
+    /// Everything between the open air and the airbox: the inlet duct, or a
+    /// filter box and tube with the inlet duct, if any, ahead of them. `None`
+    /// if none is fitted. Returns what [`Self::inlet`] does.
+    fn tract(&mut self, intake: &IntakeSystem, resistance: Option<f64>) -> Option<(Port, usize)> {
+        let flanged = intake.trumpet_flanged;
+        let Some((filter_box, tube)) = intake.filter_box.zip(intake.tube) else {
+            return intake
+                .snorkel
+                .map(|snorkel| self.inlet(snorkel, flanged, resistance));
+        };
+        let half = PipeSection::new(
+            0.5 * filter_box.length,
+            filter_box.area,
+            filter_box.wall_temperature,
+        );
+        let tube = self.duct(tube.length, tube.area, 1.0, tube.wall_temperature);
+        let near = self.duct(half.length, half.area, 1.0, half.wall_temperature);
+        self.network.join((tube, End::Right), (near, End::Left));
+        let (port, mouth) = match intake.snorkel {
+            Some(snorkel) => {
+                let far = self.duct(half.length, half.area, 1.0, half.wall_temperature);
+                let (port, mouth) = self.inlet(snorkel, flanged, None);
+                self.network.join((far, End::Right), port);
+                ((far, End::Left), mouth)
+            }
+            None => self.inlet(half, flanged, None),
+        };
+        let filter = self.network.add_restriction((near, End::Right), port);
+        if let Some(resistance) = resistance {
+            self.network
+                .set_restriction(filter, f64::INFINITY, resistance);
+        }
+        Some(((tube, End::Left), mouth))
+    }
 }
 
-/// Builds the network for an engine of `cylinders`, its runners taken from the
-/// geometry in cylinder order. With `forced` the engine is boosted.
+/// Builds the network for the cylinders of `firing`, their runners taken from
+/// the geometry in cylinder order and their places along a bank `bore_spacing`
+/// metres apart. With `forced` the engine is boosted.
 pub fn build(
     intake: &IntakeSystem,
-    cylinders: usize,
+    firing: &FiringOrder,
+    bore_spacing: f64,
     gas: impl Into<Gas>,
     ambient: Ambient,
     grid: Grid,
     forced: bool,
 ) -> IntakeDucts {
     let gas = gas.into();
-    let n = cylinders.max(1);
+    let n = firing.len().max(1);
     let mut b = Builder {
         network: GasNetwork::new(gas),
         gas,
@@ -239,36 +323,104 @@ pub fn build(
         .or(intake.snorkel)
         .map_or(ambient.temperature, |s| s.wall_temperature);
     let mut chamber = None;
+    let mut places = Vec::new();
+    let mut box_ducts = Vec::new();
     let mut supply = None;
-    let filter = intake
-        .airbox
+    let parts = intake.filter_box.zip(intake.tube);
+    let filter = parts
+        .map(|(filter_box, _)| filter_box)
+        .or(intake.airbox)
         .map(|a| FILTER_MEDIUM_RAYLS as f64 / (FILTER_PLEAT_RATIO as f64 * a.area));
     let volume_of = |s: PipeSection| s.area * s.length;
 
     match intake.throttle {
         ThrottleLayout::IndividualBodies { .. } if open_trumpets => {}
-        ThrottleLayout::IndividualBodies { .. } => {
-            let (volume, area, wall) = match (forced, intake.airbox, intake.snorkel) {
-                (false, Some(a), Some(_)) => (volume_of(a), a.area, a.wall_temperature),
-                (false, Some(a), None) => (a.area * bore(a.area), a.area, a.wall_temperature),
-                _ => (plenum_volume, runner_area, warm),
-            };
-            let port = if forced {
-                let duct = b.duct(STUB_CELLS as f64 * grid.cell_length, area, 1.0, wall);
+        ThrottleLayout::IndividualBodies { .. } => match intake.airbox {
+            Some(airbox) if !forced => {
+                // Each cylinder's rank by number on its bank.
+                let mut rank = vec![0; n];
+                let mut row = 1;
+                for bank in 0..firing.bank_count() {
+                    for (k, i) in firing.cylinders_on_bank(bank as u8).into_iter().enumerate() {
+                        rank[i] = k;
+                        row = row.max(k + 1);
+                    }
+                }
+                let (area, wall) = (airbox.area, airbox.wall_temperature);
+                // A row longer than the box, half a spacing to spare at each
+                // end, is spread over the box's length instead.
+                let pitch = bore_spacing.min(airbox.length / row as f64);
+                let slice = bore(runner_area / n as f64).min(0.5 * pitch);
+                // Distance of a place from the inlet end.
+                let at =
+                    |k: usize| 0.5 * airbox.length + (k as f64 - 0.5 * (row - 1) as f64) * pitch;
+                // The share of the air that passes on beyond a place.
+                let beyond = |k: usize| rank.iter().filter(|&&r| r > k).count() as f64 / n as f64;
+
+                // From the closed far end towards the inlet.
+                let shortest = MERGE_CELLS * grid.cell_length;
+                let far = airbox.length - at(row - 1) - 0.5 * slice;
+                // Length of box a chamber holds besides its own slice.
+                let mut merged = 0.0;
+                let mut upstream = None;
+                if far < shortest {
+                    merged = far;
+                } else {
+                    let duct = b.duct(far, area, 0.0, wall);
+                    box_ducts.push(duct);
+                    upstream = Some(duct);
+                }
+                for k in (0..row).rev() {
+                    let mut ports: Vec<Port> =
+                        upstream.map(|d| (d, End::Right)).into_iter().collect();
+                    ports.extend((0..n).filter(|&i| rank[i] == k).map(|i| ends[i]));
+                    if k > 0 {
+                        let duct = b.duct(pitch - slice, area, beyond(k - 1), wall);
+                        box_ducts.push(duct);
+                        upstream = Some(duct);
+                        ports.push((duct, End::Left));
+                    } else {
+                        let near = at(0) - 0.5 * slice;
+                        if parts.is_some() || intake.snorkel.is_some() {
+                            let last = (near >= shortest).then(|| {
+                                let duct = b.duct(near, area, 1.0, wall);
+                                box_ducts.push(duct);
+                                duct
+                            });
+                            let (port, mouth) =
+                                b.tract(intake, filter).expect("something is fitted");
+                            match last {
+                                Some(last) => {
+                                    b.network.join((last, End::Right), port);
+                                    ports.push((last, End::Left));
+                                }
+                                None => {
+                                    merged += near;
+                                    ports.push(port);
+                                }
+                            }
+                            mouths.push(mouth);
+                        } else {
+                            let open = PipeSection::new(near, area, wall);
+                            let (port, mouth) = b.inlet(open, intake.trumpet_flanged, filter);
+                            ports.push(port);
+                            mouths.push(mouth);
+                        }
+                    }
+                    places.push(b.network.add_junction(area * (slice + merged), &ports));
+                    merged = 0.0;
+                }
+                places.reverse();
+                chamber = places.first().copied();
+            }
+            // Behind a compressor.
+            _ => {
+                let duct = b.duct(STUB_CELLS as f64 * grid.cell_length, runner_area, 1.0, warm);
                 supply = Some(duct);
-                (duct, End::Left)
-            } else {
-                let fitted = intake
-                    .snorkel
-                    .or(intake.airbox)
-                    .expect("an airbox is fitted");
-                let (port, mouth) = b.inlet(fitted, intake.trumpet_flanged, filter);
-                mouths.push(mouth);
-                port
-            };
-            ends.push(port);
-            chamber = Some(b.network.add_junction(volume, &ends));
-        }
+                ends.push((duct, End::Left));
+                chamber = Some(b.network.add_junction(plenum_volume, &ends));
+            }
+        },
         ThrottleLayout::Single { bore: throat } => {
             let area = std::f64::consts::PI * throat * throat / 4.0;
             let stub = STUB_CELLS as f64 * grid.cell_length;
@@ -284,21 +436,23 @@ pub fn build(
             if forced {
                 supply = Some(outer);
             } else {
-                match (intake.airbox, intake.snorkel) {
-                    (Some(a), Some(snorkel)) => {
-                        let (port, mouth) = b.inlet(snorkel, intake.trumpet_flanged, filter);
+                match (intake.airbox, b.tract(intake, filter)) {
+                    (Some(a), Some((port, mouth))) => {
                         b.network.add_junction(volume_of(a), &[from, port]);
+                        mouths.push(mouth);
+                    }
+                    (None, Some((port, mouth))) => {
+                        b.network.join(from, port);
+                        mouths.push(mouth);
+                    }
+                    (Some(airbox), None) => {
+                        let (port, mouth) = b.inlet(airbox, intake.trumpet_flanged, filter);
+                        b.network.join(from, port);
                         mouths.push(mouth);
                     }
                     (None, None) => {
                         b.open(outer, intake.trumpet_flanged);
                         mouths.push(outer);
-                    }
-                    (airbox, snorkel) => {
-                        let section = snorkel.or(airbox).expect("one is fitted");
-                        let (port, mouth) = b.inlet(section, intake.trumpet_flanged, filter);
-                        b.network.join(from, port);
-                        mouths.push(mouth);
                     }
                 }
             }
@@ -311,6 +465,8 @@ pub fn build(
         runners,
         throttles,
         chamber,
+        places,
+        box_ducts,
         mouths,
         supply,
         ducts: b.ducts,

@@ -255,6 +255,8 @@ pub struct GasDuct {
     /// Largest `|u| + c` in the duct, or nothing once a cell has been set.
     fastest: Option<f64>,
     boundary: [Boundary; 2],
+    /// Loss coefficient of what flows in at each open end [-].
+    inflow_loss: [f64; 2],
     end_state: [Primitive; 2],
     /// End face states of the substep being tried.
     trial_end_state: [Primitive; 2],
@@ -332,6 +334,7 @@ impl GasDuct {
             first_order: vec![false; n],
             fastest: None,
             boundary: [Boundary::Closed; 2],
+            inflow_loss: [0.0; 2],
             end_state: [Primitive::default(); 2],
             trial_end_state: [Primitive::default(); 2],
             end_flux: [Flux::default(); 2],
@@ -391,6 +394,14 @@ impl GasDuct {
             self.gas.density(pressure, temperature, y),
             (self.gas.gamma(temperature, y) * self.gas.r(y) * temperature).sqrt(),
         ));
+    }
+
+    /// Gives an open end an entry loss: gas coming in through it loses `k`
+    /// dynamic heads, `k rho v^2 / 2`, of total pressure. What leaves is not
+    /// touched, and an end coupled to a network has none.
+    pub fn set_inflow_loss(&mut self, end: End, k: f64) {
+        assert!(k >= 0.0, "a loss coefficient cannot be negative");
+        self.inflow_loss[end as usize] = k;
     }
 
     pub fn set_wall(&mut self, wall: Wall) {
@@ -960,7 +971,8 @@ impl GasDuct {
                 burned_fraction,
             };
             let out = departing(gas, inside, pressure, outward);
-            Still::new(gas, reservoir).open_end(inside, outward, last, out)
+            let loss = self.inflow_loss[end as usize];
+            Still::new(gas, reservoir).lossy_end(inside, outward, last, out, loss)
         };
         let Some(radiator) = &self.radiation[end as usize] else {
             return against(pressure);
@@ -1103,6 +1115,13 @@ impl<'a> Still<'a> {
     /// wave, so the entropy on the far side is free to be the reservoir's: hot
     /// gas inside does not stop cold gas being drawn in.
     pub fn open_end(&self, inside: &State, outward: f64, guess: f64, out: f64) -> Primitive {
+        self.lossy_end(inside, outward, guess, out, 0.0)
+    }
+
+    /// [`Self::open_end`] with inflow losing `k` dynamic heads of the
+    /// reservoir's total pressure on the way in. Total enthalpy is kept, as
+    /// through any throttling.
+    fn lossy_end(&self, inside: &State, outward: f64, guess: f64, out: f64, k: f64) -> Primitive {
         let gas = self.gas;
         let reservoir = &self.w;
         let (inside, g) = (&inside.w, inside.gamma);
@@ -1161,6 +1180,9 @@ impl<'a> Still<'a> {
             }
             t = gas.temperature_from_h(total - 0.5 * w * w, y, t);
             p = reservoir.pressure * ((gas.entropy(t, y) - entropy) / r).exp();
+            // The total pressure drawn from is `p0 - k rho w^2 / 2`, `rho` being
+            // that on the face, so the face pressure solves itself.
+            p /= 1.0 + 0.5 * k * p * w * w / (r * t * reservoir.pressure);
             let (jump, slope) = gas.wave_jump_and_slope(inside, g, c, p);
             let mismatch = leaving - jump + w;
             if mismatch.abs() <= 1e-12 * c || (w >= choked && mismatch <= 0.0) {
@@ -1172,7 +1194,8 @@ impl<'a> Still<'a> {
                 low = w;
             }
             // Along the isentrope the pressure falls as `dp/dw = -rho w`.
-            let next = w - mismatch / (1.0 + slope * p * w / (r * t));
+            // The loss steepens it: near enough `-(1 + k) rho w` at low speed.
+            let next = w - mismatch / (1.0 + slope * p * w * (1.0 + k) / (r * t));
             w = if next > low && next < high {
                 next
             } else if next >= high && !bounded {

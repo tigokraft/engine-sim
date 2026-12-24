@@ -2,9 +2,10 @@ use super::build::*;
 use super::GasIntake;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
-use crate::physics::engine_block::EngineBlock;
-use crate::physics::gas_duct::{Ideal, Primitive};
+use crate::physics::engine_block::{EngineBlock, FiringOrder};
+use crate::physics::gas_duct::{End, Ideal, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
+use crate::physics::gas_valve::ValveCylinder;
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
 
 const AIR: Ideal = Ideal {
@@ -28,9 +29,25 @@ fn system(throttle: ThrottleLayout) -> IntakeSystem {
         throttle,
         airbox: Some(PipeSection::from_diameter(0.50, 0.143, 300.0)),
         snorkel: Some(PipeSection::from_diameter(0.40, 0.065, 300.0)),
+        filter_box: None,
+        tube: None,
         trumpet_flanged: false,
     }
 }
+
+/// Fits a filter box and the tube from it.
+fn fit_parts(geometry: &mut IntakeSystem) {
+    geometry.filter_box = Some(PipeSection::from_diameter(0.30, 0.206, 300.0));
+    geometry.tube = Some(PipeSection::from_diameter(0.35, 0.090, 300.0));
+}
+
+/// An inline row of `n` cylinders.
+fn row(n: u8) -> FiringOrder {
+    FiringOrder::new(&(1..=n).collect::<Vec<_>>(), &|_| 0)
+}
+
+/// Bore spacing of the rows built here [m].
+const SPACING: f64 = 0.098;
 
 /// Lets the network ring for `seconds` and returns the frequency of the
 /// strongest line of what `probe` reads, between `low` and `high` hertz.
@@ -78,7 +95,15 @@ fn raised(pressure: f64) -> Primitive {
 fn a_trumpet_on_a_shut_valve_rings_at_a_quarter_wave() {
     let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
     geometry.airbox = None;
-    let mut ducts = build(&geometry, 4, AIR, AMBIENT, Grid::default(), false);
+    let mut ducts = build(
+        &geometry,
+        &row(4),
+        SPACING,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
     assert_eq!(ducts.mouths.len(), 4);
     let runner = ducts.runners[0];
     for i in 0..ducts.network.duct(runner).cells() {
@@ -107,7 +132,15 @@ fn an_airbox_and_its_inlet_are_a_helmholtz_resonator() {
     geometry.runners = vec![PipeSection::from_diameter(0.08, 0.020, 300.0)];
     let inlet = PipeSection::from_diameter(0.40, 0.050, 300.0);
     geometry.snorkel = Some(inlet);
-    let mut ducts = build(&geometry, 1, AIR, AMBIENT, Grid::default(), false);
+    let mut ducts = build(
+        &geometry,
+        &row(1),
+        SPACING,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
     let chamber = ducts.chamber.expect("an airbox");
     let mut state = ducts.network.junction_state(chamber);
     state.pressure = 1.001 * AMBIENT.pressure;
@@ -132,17 +165,28 @@ fn every_layout_builds() {
     let single = ThrottleLayout::Single { bore: 0.070 };
     let bodies = ThrottleLayout::IndividualBodies { bore: 0.048 };
     for throttle in [single, bodies] {
-        for airbox in [true, false] {
+        for (airbox, parts) in [(true, false), (true, true), (false, false), (false, true)] {
             for snorkel in [true, false] {
                 for forced in [true, false] {
                     let mut geometry = system(throttle);
+                    if parts {
+                        fit_parts(&mut geometry);
+                    }
                     if !airbox {
                         geometry.airbox = None;
                     }
                     if !snorkel {
                         geometry.snorkel = None;
                     }
-                    let mut ducts = build(&geometry, 4, AIR, AMBIENT, Grid::default(), forced);
+                    let mut ducts = build(
+                        &geometry,
+                        &row(4),
+                        SPACING,
+                        AIR,
+                        AMBIENT,
+                        Grid::default(),
+                        forced,
+                    );
                     ducts.set_throttle(1.0e-3);
                     for _ in 0..50 {
                         ducts.network.advance(f64::INFINITY).unwrap();
@@ -298,4 +342,446 @@ fn every_preset_runs_a_second() {
         }
         println!("{}: {:.1} s", preset.name, started.elapsed().as_secs_f64());
     }
+}
+
+#[test]
+fn an_airbox_duct_holds_the_boxs_volume() {
+    let geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    let airbox = geometry.airbox.expect("an airbox");
+    let vee = FiringOrder::new(&[1, 5, 4, 8, 7, 2, 6, 3], &|c| u8::from(c > 4));
+    // A row that fits the box, and one spread over it for want of length.
+    for spacing in [SPACING, 0.3] {
+        let ducts = build(
+            &geometry,
+            &vee,
+            spacing,
+            AIR,
+            AMBIENT,
+            Grid::default(),
+            false,
+        );
+        // The banks share the places along the box.
+        assert_eq!(ducts.places.len(), 4);
+        let pipes: f64 = ducts
+            .box_ducts
+            .iter()
+            .map(|&id| {
+                let duct = ducts.network.duct(id);
+                duct.cells() as f64 * duct.dx() * duct.cell_area(0)
+            })
+            .sum();
+        let chambers: f64 = ducts
+            .places
+            .iter()
+            .map(|&id| ducts.network.junction_volume(id))
+            .sum();
+        let found = pipes + chambers;
+        assert!(
+            (found / (airbox.area * airbox.length) - 1.0).abs() < 1e-9,
+            "{found} m^3 at {spacing} m"
+        );
+    }
+}
+
+#[test]
+fn a_runners_pulse_reaches_the_near_runner_first() {
+    let spacing = 0.4;
+    let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    geometry.airbox = Some(PipeSection::from_diameter(2.0, 0.143, 300.0));
+    let mut ducts = build(
+        &geometry,
+        &row(4),
+        spacing,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
+    for i in 0..4 {
+        ducts
+            .network
+            .duct_mut(ducts.runners[0])
+            .set_cell(i, raised(1.01 * AMBIENT.pressure));
+    }
+    // At each of the other runners' valves, the time the wave is half way up
+    // its first crest.
+    let mut records = [Vec::new(), Vec::new()];
+    let mut time = 0.0;
+    while time < 0.008 {
+        time += ducts.network.advance(f64::INFINITY).unwrap();
+        for (record, runner) in records.iter_mut().zip([1, 3]) {
+            let p = ducts.network.duct(ducts.runners[runner]).cell(0).pressure;
+            record.push((time, p - AMBIENT.pressure));
+        }
+    }
+    let [near, far] = records.map(|record: Vec<(f64, f64)>| {
+        let mut crest = 0.0;
+        for &(_, p) in &record {
+            if p > crest {
+                crest = p;
+            } else if crest > 20.0 && p < 0.8 * crest {
+                break;
+            }
+        }
+        record.iter().find(|(_, p)| *p >= 0.5 * crest).unwrap().0
+    });
+    let expected = 2.0 * spacing / sound_speed();
+    let found = far - near;
+    println!("near {near} s, far {far} s, {expected} s apart expected");
+    assert!(
+        (found / expected - 1.0).abs() < 0.10,
+        "{found} s against {expected}"
+    );
+}
+
+/// Amplitude of the mouth's volume flow at each harmonic of the engine cycle up
+/// to the second firing order.
+fn mouth_harmonics(block: &mut EngineBlock, rpm: f64) -> Vec<f64> {
+    let mut intake = GasIntake::new(block, RATE, Grid::default());
+    intake.set_cycle_hz(rpm / 120.0);
+    run(block, &mut intake, rpm, 20.0 * 120.0 / rpm);
+    let samples = (8.0 * 120.0 / rpm * RATE).round() as usize;
+    let mut flow = vec![0.0; intake.mouths()];
+    let mut record = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        intake.next_sample(&mut flow).unwrap();
+        record.push(intake.volume_flow(0));
+    }
+    (1..=16)
+        .map(|k| {
+            let step = std::f64::consts::TAU * f64::from(k) * rpm / 120.0 / RATE;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, q) in record.iter().enumerate() {
+                re += q * (step * i as f64).cos();
+                im += q * (step * i as f64).sin();
+            }
+            re.hypot(im) / samples as f64
+        })
+        .collect()
+}
+
+#[test]
+fn runners_at_their_places_put_half_orders_in_the_mouth() {
+    let preset = s65();
+    let mut block = preset.block(Environment::default());
+    block.throttle = 1.0;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 6000.0);
+    }
+    // The odd harmonics of the cycle are the half orders of the crank, and the
+    // eighth is the firing order.
+    let half = |h: &[f64]| h.iter().step_by(2).map(|a| a * a).sum::<f64>().sqrt() / h[7];
+    let placed = half(&mouth_harmonics(&mut block, 6000.0));
+    // A bank to each cylinder puts every runner at the one place.
+    for (i, cylinder) in block.firing.cylinders.iter_mut().enumerate() {
+        cylinder.bank = i as u8;
+    }
+    let point = half(&mouth_harmonics(&mut block, 6000.0));
+    println!("half orders over the firing order: placed {placed:.5}, at a point {point:.5}");
+    // What is left at a point is the valves' timing falling on substeps.
+    assert!(point < 0.1, "at a point {point}");
+    assert!(placed > 10.0 * point, "{placed} against {point}");
+}
+
+#[test]
+fn a_short_end_of_the_box_is_part_of_the_chamber_beside_it() {
+    let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    let airbox = PipeSection::from_diameter(0.20, 0.143, 300.0);
+    geometry.airbox = Some(airbox);
+    // A row longer than the box: its ends are a quarter of a place apart.
+    let ducts = build(
+        &geometry,
+        &row(4),
+        0.3,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
+    let shortest = MERGE_CELLS * Grid::default().cell_length;
+    let mut pipes = 0.0;
+    for &id in &ducts.box_ducts {
+        let duct = ducts.network.duct(id);
+        let length = duct.cells() as f64 * duct.dx();
+        // Only what lies between two places may be this short.
+        assert!(length < shortest, "{length}");
+        pipes += length * duct.cell_area(0);
+    }
+    assert_eq!(ducts.box_ducts.len(), 3);
+    let chambers: f64 = ducts
+        .places
+        .iter()
+        .map(|&id| ducts.network.junction_volume(id))
+        .sum();
+    let found = pipes + chambers;
+    assert!(
+        (found / (airbox.area * airbox.length) - 1.0).abs() < 1e-9,
+        "{found}"
+    );
+}
+
+/// Volume of every duct but the runners and what lies between them and the
+/// plates, and of the chambers [m^3].
+fn tract_volume(ducts: &IntakeDucts, runners: usize) -> f64 {
+    let pipes: f64 = ducts
+        .ducts
+        .iter()
+        .skip(runners)
+        .map(|info| {
+            let duct = ducts.network.duct(info.duct);
+            duct.cells() as f64 * duct.dx() * duct.cell_area(0)
+        })
+        .sum();
+    let chambers: f64 = ducts
+        .places
+        .iter()
+        .map(|&id| ducts.network.junction_volume(id))
+        .sum();
+    pipes + chambers
+}
+
+#[test]
+fn a_filter_box_and_tube_keep_their_volume() {
+    let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    fit_parts(&mut geometry);
+    // A box short enough that both its ends are part of their chambers.
+    for length in [0.50, 0.20] {
+        geometry.airbox = Some(PipeSection::from_diameter(length, 0.2019, 300.0));
+        let ducts = build(
+            &geometry,
+            &row(4),
+            SPACING,
+            AIR,
+            AMBIENT,
+            Grid::default(),
+            false,
+        );
+        let inlet = geometry.snorkel.unwrap();
+        let mouth_end = 0.6133 * 0.5 * inlet.diameter() * inlet.area;
+        let sections = [
+            geometry.airbox,
+            geometry.filter_box,
+            geometry.tube,
+            Some(inlet),
+        ];
+        let expected: f64 = sections
+            .into_iter()
+            .flatten()
+            .map(|s| s.area * s.length)
+            .sum::<f64>()
+            + mouth_end;
+        // A runner is two ducts, one each side of its plate.
+        let found = tract_volume(&ducts, 8);
+        assert!(
+            (found / expected - 1.0).abs() < 1e-9,
+            "{found} m^3 against {expected}"
+        );
+    }
+}
+
+/// A complex number as `[re, im]`.
+type Complex = [f64; 2];
+
+fn times(a: Complex, b: Complex) -> Complex {
+    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+}
+
+/// A 2x2 matrix from a section's downstream pressure and volume flow to its
+/// upstream ones.
+type Acoustic = [[Complex; 2]; 2];
+
+fn cascade(a: Acoustic, b: Acoustic) -> Acoustic {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let (p, q) = (times(a[i][0], b[0][j]), times(a[i][1], b[1][j]));
+            [p[0] + q[0], p[1] + q[1]]
+        })
+    })
+}
+
+/// How fast both records are faded out [1/s], and the plane waves solved at the
+/// same complex frequency. The box rings for tens of seconds: a record cut off
+/// while it does is 5 dB out in the dips. Faded, the two are the same
+/// transform of the same system however long it rings, and what is left after
+/// `RECORD` seconds is below `e^-15`.
+const FADE: f64 = 6.0;
+const RECORD: f64 = 2.5;
+
+/// Mouth over valve volume flow by plane waves, for one cylinder halfway along
+/// the airbox of `geometry`: runner, the closed and open halves of the box, the
+/// chamber's volume, then whatever leads to the open end.
+fn predicted(geometry: &IntakeSystem, grid: Grid, hz: f64) -> f64 {
+    use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
+    let c = sound_speed();
+    let rho = AIR.density(AMBIENT.pressure, AMBIENT.temperature);
+    let s = [FADE, std::f64::consts::TAU * hz];
+    let (one, none) = ([1.0, 0.0], [0.0, 0.0]);
+    // cosh and sinh of `s length / c`.
+    let waves = |length: f64| {
+        let [a, b] = [s[0] * length / c, s[1] * length / c];
+        (
+            [a.cosh() * b.cos(), a.sinh() * b.sin()],
+            [a.sinh() * b.cos(), a.cosh() * b.sin()],
+        )
+    };
+    let pipe = |length: f64, area: f64| {
+        let (cosh, sinh) = waves(length);
+        let z = rho * c / area;
+        [[cosh, sinh.map(|v| v * z)], [sinh.map(|v| v / z), cosh]]
+    };
+    let shunt = |admittance: Complex| [[one, none], [admittance, one]];
+    let series = |r: f64| [[one, [r, 0.0]], [none, one]];
+    let filter =
+        |area: f64| series(f64::from(FILTER_MEDIUM_RAYLS) / (f64::from(FILTER_PLEAT_RATIO) * area));
+
+    let runner = geometry.runners[0];
+    let airbox = geometry.airbox.unwrap();
+    let slice = 2.0 * (runner.area / std::f64::consts::PI).sqrt();
+    let end = 0.5 * (airbox.length - slice);
+    let inlet = geometry.snorkel.unwrap();
+    let open = inlet.length + 0.6133 * 0.5 * inlet.diameter();
+    let stub = STUB_CELLS as f64 * grid.cell_length;
+    // The box beyond the chamber is closed: admittance `tanh(s l / c) / Z`.
+    let closed = {
+        let (cosh, sinh) = waves(end);
+        let norm = cosh[0] * cosh[0] + cosh[1] * cosh[1];
+        times(sinh, [cosh[0], -cosh[1]]).map(|v| v * airbox.area / (rho * c * norm))
+    };
+
+    let mut chain = vec![
+        pipe(runner.length, runner.area),
+        shunt(closed),
+        shunt(s.map(|v| v * airbox.area * slice / (rho * c * c))),
+        pipe(end, airbox.area),
+    ];
+    match geometry.filter_box.zip(geometry.tube) {
+        Some((filter_box, tube)) => chain.extend([
+            pipe(tube.length, tube.area),
+            pipe(0.5 * filter_box.length, filter_box.area),
+            filter(filter_box.area),
+            pipe(0.5 * filter_box.length, filter_box.area),
+            pipe(open, inlet.area),
+        ]),
+        None => chain.extend([
+            pipe(stub, inlet.area),
+            filter(airbox.area),
+            pipe(open - stub, inlet.area),
+        ]),
+    }
+    let whole = chain.into_iter().reduce(cascade).unwrap();
+    // No pressure at the open end.
+    1.0 / whole[1][1][0].hypot(whole[1][1][1])
+}
+
+/// The same from the network: a short pulse through the valve, and the ratio of
+/// the spectra of what passes the mouth and the valve. The pulse is 20 Pa: the
+/// box amplifies its resonances near twenty times, and from 2 kPa their jets
+/// and steepening took 3.4 dB off the plane waves beside them.
+fn transmitted(geometry: &IntakeSystem, grid: Grid, frequencies: &[f64]) -> Vec<f64> {
+    let mut ducts = build(geometry, &row(1), SPACING, AIR, AMBIENT, grid, false);
+    let (valve, mouth) = (ducts.valves[0], ducts.mouths[0]);
+    ducts.network.set_cylinder(
+        valve,
+        ValveCylinder {
+            pressure: AMBIENT.pressure + 20.0,
+            temperature: AMBIENT.temperature,
+            burned_fraction: 0.0,
+        },
+    );
+    let open = 0.5e-3;
+    let mut record = Vec::new();
+    let mut time = 0.0;
+    while time < RECORD {
+        let pulse = if time < open {
+            (std::f64::consts::PI * time / open).sin().powi(2)
+        } else {
+            0.0
+        };
+        ducts.network.set_valve_area(valve, 2.0e-4 * pulse);
+        let dt = ducts.network.advance(2.0e-5).unwrap();
+        time += dt;
+        let middle = time - 0.5 * dt;
+        let weight = dt * (-FADE * middle).exp();
+        record.push((
+            middle,
+            weight * ducts.network.valve_flow(valve).mass,
+            weight * ducts.network.end_flux((mouth, End::Right)).mass,
+        ));
+    }
+    frequencies
+        .iter()
+        .map(|&hz| {
+            let mut sums = [0.0; 4];
+            for &(t, taken, out) in &record {
+                let (sin, cos) = (std::f64::consts::TAU * hz * t).sin_cos();
+                for (sum, x) in
+                    sums.iter_mut()
+                        .zip([taken * cos, taken * sin, out * cos, out * sin])
+                {
+                    *sum += x;
+                }
+            }
+            sums[2].hypot(sums[3]) / sums[0].hypot(sums[1])
+        })
+        .collect()
+}
+
+/// Checks the network's transmission from 200 to 1000 Hz against plane waves
+/// and returns it.
+///
+/// The second-order scheme misplaces a frequency by about `(k dx)^2 / 6`, which
+/// at 1 kHz on the 20 mm grid is 2 %. It is compared where the plane waves
+/// move under 3 dB in 3 %, so away from resonances, where that error is worth
+/// at most 2 dB.
+fn as_plane_waves(geometry: &IntakeSystem) -> Vec<f64> {
+    let grid = Grid::default();
+    let frequencies: Vec<f64> = (200..=1000).step_by(5).map(f64::from).collect();
+    let found = transmitted(geometry, grid, &frequencies);
+    let mut compared = 0;
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    for (&hz, &h) in frequencies.iter().zip(&found) {
+        let p = predicted(geometry, grid, hz);
+        let flat = [0.97, 1.03]
+            .iter()
+            .all(|k| (20.0 * (predicted(geometry, grid, k * hz) / p).log10()).abs() < 3.0);
+        if flat {
+            compared += 1;
+            let db = 20.0 * (h / p).log10();
+            if db.abs() > worst.0.abs() {
+                worst = (db, hz);
+            }
+        }
+    }
+    println!(
+        "worst {:+.2} dB at {} Hz of {compared} frequencies compared",
+        worst.0, worst.1
+    );
+    assert!(compared > frequencies.len() / 4, "{compared}");
+    assert!(worst.0.abs() < 2.0, "{} dB at {} Hz", worst.0, worst.1);
+    found
+}
+
+/// The S65's airbox and inlet duct alone, without its filter box and tube.
+fn s65_one_chamber() -> IntakeSystem {
+    let mut geometry = s65().intake;
+    geometry.filter_box = None;
+    geometry.tube = None;
+    geometry
+}
+
+#[test]
+fn an_airbox_transmits_as_plane_waves_say() {
+    as_plane_waves(&s65_one_chamber());
+}
+
+#[test]
+fn a_second_chamber_cuts_what_reaches_the_mouth_as_plane_waves_say() {
+    let power = |h: Vec<f64>| h.iter().map(|h| h * h).sum::<f64>();
+    let one = power(as_plane_waves(&s65_one_chamber()));
+    let two = power(as_plane_waves(&s65().intake));
+    println!(
+        "two chambers {:+.1} dB against one",
+        10.0 * (two / one).log10()
+    );
+    assert!(two < one, "{two} against {one}");
 }

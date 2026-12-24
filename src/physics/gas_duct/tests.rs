@@ -788,3 +788,34 @@ fn a_steady_stream_leaves_a_radiating_end_at_the_outside_pressure() {
         "exit pressure",
     );
 }
+
+/// Draws through a pipe from the air at 101325 Pa into a lower pressure and
+/// returns, at its mouth, the total pressure lost [Pa] and the dynamic head.
+fn entry_loss(k: f64) -> (f64, f64) {
+    let gas = Ideal {
+        gamma: 1.4,
+        gas_constant: 287.0,
+    };
+    let mut duct = GasDuct::new(0.5, &[0.01; 26], gas);
+    duct.set_boundary(End::Left, open(101_325.0, 300.0));
+    duct.set_boundary(End::Right, open(97_000.0, 300.0));
+    duct.set_inflow_loss(End::Left, k);
+    // Long enough for the start-up wave to leave through the two ends.
+    for _ in 0..100 {
+        duct.step(2.0e-3).unwrap();
+    }
+    let w = duct.cell(0);
+    let mach_squared = w.velocity * w.velocity * w.density / (1.4 * w.pressure);
+    let total = w.pressure * (1.0 + 0.2 * mach_squared).powf(3.5);
+    (101_325.0 - total, 0.5 * w.density * w.velocity * w.velocity)
+}
+
+#[test]
+fn air_coming_in_an_open_end_loses_its_share_of_the_dynamic_head() {
+    for k in [0.0, 0.05, 0.5] {
+        let (lost, head) = entry_loss(k);
+        println!("k {k}: lost {lost:.1} Pa of a {head:.1} Pa head");
+        assert!(head > 1000.0, "{head}");
+        assert!((lost / head - k).abs() < 0.03, "{lost} Pa at k {k}");
+    }
+}
