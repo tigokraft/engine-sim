@@ -331,3 +331,142 @@ fn every_preset_runs_a_second() {
         println!("{}: {:.1} s", preset.name, started.elapsed().as_secs_f64());
     }
 }
+
+#[test]
+fn an_airbox_duct_holds_the_boxs_volume() {
+    let geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    let airbox = geometry.airbox.expect("an airbox");
+    let vee = FiringOrder::new(&[1, 5, 4, 8, 7, 2, 6, 3], &|c| u8::from(c > 4));
+    // A row that fits the box, and one spread over it for want of length.
+    for spacing in [SPACING, 0.3] {
+        let ducts = build(
+            &geometry,
+            &vee,
+            spacing,
+            AIR,
+            AMBIENT,
+            Grid::default(),
+            false,
+        );
+        // The banks share the places along the box.
+        assert_eq!(ducts.places.len(), 4);
+        let pipes: f64 = ducts
+            .box_ducts
+            .iter()
+            .map(|&id| {
+                let duct = ducts.network.duct(id);
+                duct.cells() as f64 * duct.dx() * duct.cell_area(0)
+            })
+            .sum();
+        let chambers: f64 = ducts
+            .places
+            .iter()
+            .map(|&id| ducts.network.junction_volume(id))
+            .sum();
+        let found = pipes + chambers;
+        assert!(
+            (found / (airbox.area * airbox.length) - 1.0).abs() < 1e-9,
+            "{found} m^3 at {spacing} m"
+        );
+    }
+}
+
+#[test]
+fn a_runners_pulse_reaches_the_near_runner_first() {
+    let spacing = 0.4;
+    let mut geometry = system(ThrottleLayout::IndividualBodies { bore: 0.048 });
+    geometry.airbox = Some(PipeSection::from_diameter(2.0, 0.143, 300.0));
+    let mut ducts = build(
+        &geometry,
+        &row(4),
+        spacing,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        false,
+    );
+    for i in 0..4 {
+        ducts
+            .network
+            .duct_mut(ducts.runners[0])
+            .set_cell(i, raised(1.01 * AMBIENT.pressure));
+    }
+    // At each of the other runners' valves, the time the wave is half way up
+    // its first crest.
+    let mut records = [Vec::new(), Vec::new()];
+    let mut time = 0.0;
+    while time < 0.008 {
+        time += ducts.network.advance(f64::INFINITY).unwrap();
+        for (record, runner) in records.iter_mut().zip([1, 3]) {
+            let p = ducts.network.duct(ducts.runners[runner]).cell(0).pressure;
+            record.push((time, p - AMBIENT.pressure));
+        }
+    }
+    let [near, far] = records.map(|record: Vec<(f64, f64)>| {
+        let mut crest = 0.0;
+        for &(_, p) in &record {
+            if p > crest {
+                crest = p;
+            } else if crest > 20.0 && p < 0.8 * crest {
+                break;
+            }
+        }
+        record.iter().find(|(_, p)| *p >= 0.5 * crest).unwrap().0
+    });
+    let expected = 2.0 * spacing / sound_speed();
+    let found = far - near;
+    println!("near {near} s, far {far} s, {expected} s apart expected");
+    assert!(
+        (found / expected - 1.0).abs() < 0.10,
+        "{found} s against {expected}"
+    );
+}
+
+/// Amplitude of the mouth's volume flow at each harmonic of the engine cycle up
+/// to the second firing order.
+fn mouth_harmonics(block: &mut EngineBlock, rpm: f64) -> Vec<f64> {
+    let mut intake = GasIntake::new(block, RATE, Grid::default());
+    intake.set_cycle_hz(rpm / 120.0);
+    run(block, &mut intake, rpm, 20.0 * 120.0 / rpm);
+    let samples = (8.0 * 120.0 / rpm * RATE).round() as usize;
+    let mut flow = vec![0.0; intake.mouths()];
+    let mut record = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        intake.next_sample(&mut flow).unwrap();
+        record.push(intake.volume_flow(0));
+    }
+    (1..=16)
+        .map(|k| {
+            let step = std::f64::consts::TAU * f64::from(k) * rpm / 120.0 / RATE;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, q) in record.iter().enumerate() {
+                re += q * (step * i as f64).cos();
+                im += q * (step * i as f64).sin();
+            }
+            re.hypot(im) / samples as f64
+        })
+        .collect()
+}
+
+#[test]
+fn runners_at_their_places_put_half_orders_in_the_mouth() {
+    let preset = s65();
+    let mut block = preset.block(Environment::default());
+    block.throttle = 1.0;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 6000.0);
+    }
+    // The odd harmonics of the cycle are the half orders of the crank, and the
+    // eighth is the firing order.
+    let half = |h: &[f64]| h.iter().step_by(2).map(|a| a * a).sum::<f64>().sqrt() / h[7];
+    let placed = half(&mouth_harmonics(&mut block, 6000.0));
+    // A bank to each cylinder puts every runner at the one place.
+    for (i, cylinder) in block.firing.cylinders.iter_mut().enumerate() {
+        cylinder.bank = i as u8;
+    }
+    let point = half(&mouth_harmonics(&mut block, 6000.0));
+    println!("half orders over the firing order: placed {placed:.5}, at a point {point:.5}");
+    // What is left at a point is the valves' timing falling on substeps.
+    assert!(point < 0.1, "at a point {point}");
+    assert!(placed > 10.0 * point, "{placed} against {point}");
+}
