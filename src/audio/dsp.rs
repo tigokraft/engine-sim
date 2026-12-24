@@ -92,7 +92,7 @@ use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
-use crate::audio::gas_force::{read_spline, spline, BendingBlock, Crossover};
+use crate::audio::gas_force::{read_spline, spline, Crossover, LowBand};
 use crate::audio::gas_path::{GasPath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::impacts::{
     drive_points, Casting, CastingRadiator, ValveImpacts, ValveSize, BORE_CENTRE,
@@ -3463,14 +3463,14 @@ pub struct EngineSynth {
     /// What each cylinder's burn phasing this cycle adds to the pressure
     /// slope over the cycle [Pa/cycle].
     burn_change: Vec<[f32; CYCLE_TABLE]>,
-    /// Gas force on each cylinder's head this sample [N].
-    gas_force: Vec<f32>,
-    /// How far each cylinder's force has come in, `0..1` [-].
+    /// Gas pressure in each cylinder this sample, above atmosphere [Pa].
+    gas_pressure: Vec<f32>,
+    /// What scales each gas pressure out when its cylinder stops firing [-].
     force_gate: Vec<f32>,
-    /// Keeps each gas force above the crossover for the casting.
+    /// Keeps each cylinder's gas force above the crossover for the casting.
     head_pass: Vec<Crossover>,
-    /// The block's bending under the same forces, below it.
-    bending: BendingBlock,
+    /// The block under the summed pressures, below it.
+    low_band: LowBand,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
 }
@@ -3760,15 +3760,10 @@ impl EngineSynth {
             structure: StructuralPath::new(fs, &config.structure.modes()),
             knocking: 0,
             burn_change: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
-            gas_force: vec![0.0; config.cylinders.len()],
+            gas_pressure: vec![0.0; config.cylinders.len()],
             force_gate: vec![0.0; config.cylinders.len()],
             head_pass: vec![Crossover::above(fs); config.cylinders.len()],
-            bending: BendingBlock::new(
-                fs,
-                &config.structure,
-                Casting::of(&config.structure, config.bank_count).surface,
-                &config.cylinders.iter().map(|t| t.bank).collect::<Vec<_>>(),
-            ),
+            low_band: LowBand::new(fs),
             fade_in: Smoothed::new(0.0, fs, 0.015),
             config,
         };
@@ -3916,10 +3911,10 @@ impl EngineSynth {
         }
         self.casting.reset();
         self.burn_change.fill([0.0; CYCLE_TABLE]);
-        self.gas_force.fill(0.0);
+        self.gas_pressure.fill(0.0);
         self.force_gate.fill(0.0);
         self.head_pass.iter_mut().for_each(Crossover::reset);
-        self.bending.reset();
+        self.low_band.reset();
         self.starter.reset();
         self.knock.reset();
         self.propagation.reset();
@@ -4278,7 +4273,7 @@ impl EngineSynth {
     /// the master cycle — which is the audio-side statement of the same thing
     /// the phase ring does on the physics side.
     ///
-    /// Leaves each cylinder's gas force in `gas_force` and returns the
+    /// Leaves each cylinder's gas pressure in `gas_pressure` and returns the
     /// reciprocating shaking-force resultant of all of them [N].
     #[inline(always)]
     fn fill_excitations(&mut self, turning: bool, cycle_hz: f32) -> f32 {
@@ -4313,16 +4308,14 @@ impl EngineSynth {
             // A stopped engine has its valves wherever the crank left them, and
             // leaving the last frame's areas in place is as good an answer as
             // any; what matters is that they stop moving with nothing driving
-            // them. The gas force dies away as it does on a cut.
+            // them. The gas pressure dies away as it does on a cut.
             let fade = 1.0 - 1.0 / (FORCE_GATE_SECONDS * fs);
-            self.gas_force.iter_mut().for_each(|f| *f *= fade);
+            self.gas_pressure.iter_mut().for_each(|p| *p *= fade);
             self.force_gate.iter_mut().for_each(|g| *g = 0.0);
             return 0.0;
         }
         let phase = self.cycle_phase();
         let mut shake = 0.0;
-        let bore = self.config.structure.bore as f32;
-        let piston = std::f32::consts::FRAC_PI_4 * bore * bore;
         let gate_step = 1.0 / (FORCE_GATE_SECONDS * fs);
         // Crank angular speed, `cycles/s * rad/cycle`, matching the master
         // cycle's own phase convention — a "cycle" here is the full 720-degree
@@ -4373,7 +4366,7 @@ impl EngineSynth {
             *gate = (*gate + if alive { gate_step } else { -gate_step }).clamp(0.0, 1.0);
             let pressure = self.cycle.pressure_at(cylinder, blend)
                 + read_spline(&self.burn_change[index], cylinder);
-            self.gas_force[index] = pressure * piston * *gate;
+            self.gas_pressure[index] = pressure * *gate;
             // Reciprocating inertia force, at the bare cylinder phase rather
             // than `combustion`'s: the piston does not wait for the flame to
             // develop, so this term is not retarded by cycle-to-cycle
@@ -4554,36 +4547,37 @@ impl EngineSynth {
         let drive = shaking_drive(shake)
             + self.mechanical.process(&mut self.noise) * self.config.mechanical_level as f32
             + self.starter.process(&mut self.noise) * self.config.starter_level as f32;
-        // Valve seatings and the gas force come out in pascals: seatings and
-        // the head's share above the crossover from the casting, the bending
-        // of the whole block below it.
+        // Valve seatings and the gas pressure come out in pascals: seatings and
+        // the head's answer to the gas above the crossover from the casting,
+        // the gas below it from the low band.
         self.head_forces.fill(0.0);
         if let Some(impacts) = &mut self.impacts {
             impacts.step(turned, cycle_hz);
             self.head_forces.copy_from_slice(impacts.forces());
         }
-        for (cylinder, (&force, pass)) in
-            self.gas_force.iter().zip(&mut self.head_pass).enumerate()
+        let bore = self.config.structure.bore as f32;
+        let piston = std::f32::consts::FRAC_PI_4 * bore * bore;
+        for (cylinder, (&pressure, pass)) in self
+            .gas_pressure
+            .iter()
+            .zip(&mut self.head_pass)
+            .enumerate()
         {
-            self.head_forces[cylinder * POINTS_PER_CYLINDER + BORE_CENTRE] += pass.process(force);
+            self.head_forces[cylinder * POINTS_PER_CYLINDER + BORE_CENTRE] +=
+                pass.process(pressure * piston);
         }
         // Knock is a pressure in the chamber like any other, so it pushes on
         // the same head: its amplitude over the whole bore.
-        let bore = self.config.structure.bore as f32;
-        let knock = self.knock.process(&mut self.noise)
-            * KNOCK_PRESSURE_AMPLITUDE
-            * std::f32::consts::FRAC_PI_4
-            * bore
-            * bore;
+        let knock = self.knock.process(&mut self.noise) * KNOCK_PRESSURE_AMPLITUDE;
         if let Some(force) = self
             .head_forces
             .get_mut(self.knocking * POINTS_PER_CYLINDER + BORE_CENTRE)
         {
-            *force += knock;
+            *force += knock * piston;
         }
         let casing = (self.config.structure_level / STRUCTURE_LEVEL) as f32;
         let struck = (self.casting.process(&self.head_forces)
-            + self.bending.process(&self.gas_force))
+            + self.low_band.process(self.gas_pressure.iter().sum::<f32>() + knock))
             * casing
             / PASCALS_PER_UNIT;
         let block_rad = struck

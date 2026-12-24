@@ -19,9 +19,9 @@
 //! # What is modelled here
 //!
 //! Combustion, knock and valve seatings no longer pass through this bank: they
-//! are forces in newtons, radiated by [`crate::audio::gas_force`] and
-//! [`crate::audio::impacts`]. The bank carries what is still a normalised
-//! drive, and the block's mode frequencies serve both.
+//! are pressures and forces in SI units, radiated by
+//! [`crate::audio::gas_force`] and [`crate::audio::impacts`]. The bank carries
+//! what is still a normalised drive.
 //!
 //! A filterbank of six resonances standing for three physical members, driven
 //! in parallel and summed:

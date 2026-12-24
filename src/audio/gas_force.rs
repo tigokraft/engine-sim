@@ -1,45 +1,80 @@
-//! The gas force of each cylinder, and what it does to the block.
+//! The gas pressure of each cylinder, and what of it reaches the listener.
 //!
-//! Gas at pressure `p` pushes on the head face with `F = p A` and, through the
-//! piston, rod and crank, on the main bearings with the same force the other
-//! way. Nothing here is a level: a pressure, a bore, a mass and a geometry.
+//! Gas pushes on the head face with `F = p A` and, through the piston, rod and
+//! crank, on the main bearings with the same force the other way. The head is
+//! bolted down and the force is reacted inside the structure, so how much of it
+//! the surfaces let out is not to be had from a free plate or a free beam: both
+//! came out 14 to 19 dB over measured blocks at 0.5 to 2 kHz. What is used is
+//! a measured one, [`ATTENUATION`], and each cylinder's share of it,
+//! [`cylinder_share`].
 //!
 //! # Two bands, one crossover
 //!
 //! Above [`CROSSOVER_HZ`] the head is what answers: the force on it goes into
 //! the modes of the casting by the energy balance, as a valve seating does (see
-//! [`crate::audio::impacts`]). Only the head's force is used there; the
-//! bearings' goes into the crankcase, which has no modes here.
+//! [`crate::audio::impacts`]).
 //!
-//! Below it the casting has no modes, and the block answers as one body in its
-//! three bending modes. There both forces are kept, because they cancel but
-//! for the bending between them: with `phi` the shape of a free-free beam,
-//! `xi` the cylinder's place along the deck and `h` half a bore spacing over
-//! the deck's length, a cylinder drives mode `n` with
-//!
-//! ```text
-//! F_n = F [phi_n(xi) - (phi_n(xi - h) + phi_n(xi + h)) / 2]
-//! v_n / F_n = j w / (M (w_n^2 - w^2 + j eta w_n^2))
-//! ```
-//!
-//! which is stiffness controlled below `w_n` and mass controlled above. A
-//! compact body shaking radiates as a dipole, `W = rho c sigma S v^2` with
-//! `sigma = (ka)^4 / (4 + (ka)^4)` and `a` the radius of the sphere of the
-//! same surface, and `p^2 = rho c W / (2 pi R^2)`. The root of that `sigma` is
-//! a second-order Butterworth high pass at `ka = sqrt(2)`.
+//! Below it the casting has no modes, and [`LowBand`] puts the curve on the
+//! cylinders' summed pressures.
 //!
 //! Both bands are cut by a fourth-order Linkwitz-Riley at the crossover, so
-//! neither is counted twice. The rigid body is not driven: the two forces are
-//! equal and opposite.
+//! neither is counted twice.
 
 use crate::audio::filters::{Biquad, BiquadCoeffs};
-use crate::audio::impacts::{AIR_IMPEDANCE, AIR_SOUND_SPEED};
-use crate::audio::structure::{StructuralSpec, BEAM_EIGENVALUES, BLOCK_LOSS_FACTOR};
 use crate::physics::engine_block::CYCLE_TABLE;
-use std::f64::consts::{PI, SQRT_2, TAU};
 
 /// Frequency where the block's bending hands over to the casting's modes [Hz].
 pub const CROSSOVER_HZ: f64 = crate::audio::impacts::CASTING_BAND_HZ.0;
+
+/// The structure attenuation: sound pressure at one metre over cylinder
+/// pressure, both in pascals, as `(Hz, dB)`, not A-weighted.
+///
+/// The AVL generic curve, read from Figs. 9 and 20 of SAE 2014-01-1272
+/// (<https://www.osti.gov/servlets/purl/1123537>). It relates one cylinder's
+/// pressure to the noise of the whole engine.
+pub const ATTENUATION: [(f64, f64); 21] = [
+    (100.0, -141.8),
+    (125.0, -137.8),
+    (160.0, -133.2),
+    (200.0, -128.9),
+    (250.0, -123.9),
+    (315.0, -118.3),
+    (400.0, -112.6),
+    (500.0, -107.7),
+    (630.0, -103.3),
+    (800.0, -99.4),
+    (1_000.0, -96.4),
+    (1_250.0, -93.6),
+    (1_600.0, -90.9),
+    (2_000.0, -89.9),
+    (2_500.0, -90.1),
+    (3_150.0, -91.5),
+    (4_000.0, -94.8),
+    (5_000.0, -99.8),
+    (6_300.0, -107.6),
+    (8_000.0, -119.2),
+    (10_000.0, -132.9),
+];
+
+/// Cylinders of the engine [`ATTENUATION`] is taken to stand for [-]. Our
+/// inference: the source does not say which engine its curve sums over.
+pub const REFERENCE_CYLINDERS: f64 = 4.0;
+
+/// [`ATTENUATION`] at `hz` [dB], straight in dB over log frequency and
+/// continuing the end slopes beyond its ends.
+pub fn attenuation_db(hz: f64) -> f64 {
+    let above = ATTENUATION.partition_point(|&(f, _)| f < hz);
+    let i = above.clamp(1, ATTENUATION.len() - 1);
+    let ((low, from), (high, to)) = (ATTENUATION[i - 1], ATTENUATION[i]);
+    from + (to - from) * (hz / low).ln() / (high / low).ln()
+}
+
+/// Mean square pressure at one metre per mean square pressure in one cylinder
+/// at `hz` [-]: its share of [`ATTENUATION`], an equal one for each of the
+/// [`REFERENCE_CYLINDERS`]. That share is our inference too.
+pub fn cylinder_share(hz: f64) -> f64 {
+    10f64.powf(attenuation_db(hz) / 10.0) / REFERENCE_CYLINDERS
+}
 
 /// Coefficients of the periodic cubic spline through a cycle table.
 ///
@@ -112,92 +147,48 @@ impl Crossover {
     }
 }
 
-/// Shape of bending mode `n` of a free-free beam at `xi` of its length, its
-/// mean square one.
-pub fn beam_shape(n: usize, xi: f64) -> f64 {
-    let beta = f64::from(BEAM_EIGENVALUES[n]);
-    let sigma = (beta.cosh() - beta.cos()) / (beta.sinh() - beta.sin());
-    let x = beta * xi;
-    x.cosh() + x.cos() - sigma * (x.sinh() + x.sin())
-}
+/// Corner, sharpness and passband level of the second-order high pass that
+/// follows [`cylinder_share`] below the crossover [Hz, -, dB]: fitted to the
+/// curve from 100 to 300 Hz, within 0.2 dB there.
+const LOW_BAND_CORNER_HZ: f64 = 485.0;
+const LOW_BAND_Q: f32 = 2.75;
+const LOW_BAND_GAIN_DB: f64 = -120.87;
 
-/// The block's three bending modes under the cylinders' forces: newtons at
-/// each cylinder, pascals at one metre out.
+/// The block below the crossover: the cylinders' pressures summed, in pascals,
+/// to pascals at one metre out.
 #[derive(Debug, Clone)]
-pub struct BendingBlock {
-    modes: [Biquad; 3],
-    /// Velocity per modal force at resonance [m/(N s)].
-    peak: [f32; 3],
-    /// Each cylinder's share of its force that drives each mode [-].
-    coupling: [Vec<f32>; 3],
-    radiation: Biquad,
-    /// Pascals per metre a second of surface velocity, where it radiates
-    /// fully [Pa s/m].
-    pascals: f32,
+pub struct LowBand {
+    shape: Biquad,
+    /// Passband pressure per pascal in a cylinder [-].
+    gain: f32,
     crossover: Crossover,
 }
 
-impl BendingBlock {
-    /// The block of `spec`, radiating from `surface` [m^2], with cylinders
-    /// that sit on `banks` and follow one another along the crank.
-    pub fn new(sample_rate: f32, spec: &StructuralSpec, surface: f64, banks: &[usize]) -> Self {
-        let mass = spec.dressed_mass.max(1.0);
-        let mut peak = [0.0; 3];
-        let modes = std::array::from_fn(|n| {
-            let hz = f64::from(spec.bending_hz(n));
-            peak[n] = (1.0 / (f64::from(BLOCK_LOSS_FACTOR) * mass * TAU * hz)) as f32;
-            Biquad::new(BiquadCoeffs::bandpass(
-                sample_rate,
-                hz as f32,
-                1.0 / BLOCK_LOSS_FACTOR,
-            ))
-        });
-        let coupling = std::array::from_fn(|n| {
-            (0..banks.len())
-                .map(|cylinder| {
-                    let same = |b: &&usize| **b == banks[cylinder];
-                    let along = banks[..cylinder].iter().filter(same).count();
-                    let of = banks.iter().filter(same).count();
-                    let xi = (along as f64 + 1.0) / (of as f64 + 1.0);
-                    let h = 0.5 / (of as f64 + 1.0);
-                    (beam_shape(n, xi) - 0.5 * (beam_shape(n, xi - h) + beam_shape(n, xi + h)))
-                        as f32
-                })
-                .collect()
-        });
-        let radius = (surface / (4.0 * PI)).sqrt();
-        let corner = SQRT_2 * AIR_SOUND_SPEED / (TAU * radius.max(1e-3));
+impl LowBand {
+    /// The low band at `sample_rate`.
+    pub fn new(sample_rate: f32) -> Self {
         Self {
-            modes,
-            peak,
-            coupling,
-            radiation: Biquad::new(BiquadCoeffs::highpass(
+            shape: Biquad::new(BiquadCoeffs::highpass(
                 sample_rate,
-                corner.min(0.45 * f64::from(sample_rate)) as f32,
-                (0.5f32).sqrt(),
+                LOW_BAND_CORNER_HZ as f32,
+                LOW_BAND_Q,
             )),
-            pascals: (AIR_IMPEDANCE * (surface / TAU).sqrt()) as f32,
+            gain: 10f64.powf(LOW_BAND_GAIN_DB / 20.0) as f32,
             crossover: Crossover::below(sample_rate),
         }
     }
 
-    /// Pressure at one metre over this sample for a force at each cylinder
-    /// [Pa].
+    /// Pressure at one metre over this sample for the sum of the cylinders'
+    /// pressures [Pa].
     #[inline]
-    pub fn process(&mut self, forces: &[f32]) -> f32 {
-        let mut velocity = 0.0;
-        for ((mode, coupling), peak) in self.modes.iter_mut().zip(&self.coupling).zip(self.peak) {
-            let force: f32 = coupling.iter().zip(forces).map(|(c, f)| c * f).sum();
-            velocity += mode.process(force) * peak;
-        }
-        let pressure = self.radiation.process(velocity) * self.pascals;
-        self.crossover.process(pressure)
+    pub fn process(&mut self, pressure: f32) -> f32 {
+        let shaped = self.shape.process(pressure) * self.gain;
+        self.crossover.process(shaped)
     }
 
-    /// Stills the block.
+    /// Stills it.
     pub fn reset(&mut self) {
-        self.modes.iter_mut().for_each(Biquad::reset);
-        self.radiation.reset();
+        self.shape.reset();
         self.crossover.reset();
     }
 }
@@ -205,6 +196,7 @@ impl BendingBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
 
     const FS: f32 = 48_000.0;
 
@@ -227,55 +219,39 @@ mod tests {
     }
 
     #[test]
-    fn the_beam_shapes_have_a_mean_square_of_one_and_no_net_force() {
-        for n in 0..3 {
-            let (mut square, mut mean) = (0.0, 0.0);
-            for i in 0..10_000 {
-                let y = beam_shape(n, (f64::from(i) + 0.5) / 10_000.0);
-                square += y * y / 10_000.0;
-                mean += y / 10_000.0;
-            }
-            assert!((square - 1.0).abs() < 1e-3, "mode {n}: {square}");
-            assert!(mean.abs() < 1e-3, "mode {n}: {mean}");
+    fn the_curve_is_read_in_db_over_log_frequency() {
+        for (hz, db) in ATTENUATION {
+            assert!((attenuation_db(hz) - db).abs() < 1e-9, "{hz}");
         }
+        let middle = attenuation_db((100.0f64 * 125.0).sqrt());
+        assert!((middle + 139.8).abs() < 1e-9, "{middle}");
+        // The end slopes go on.
+        assert!((attenuation_db(80.0) + 145.8).abs() < 1e-9);
+        assert!((attenuation_db(12_500.0) - (-132.9 - 13.7)).abs() < 0.1);
+        // Four cylinders of equal share add up to the engine.
+        let whole = 10.0 * (4.0 * cylinder_share(1_000.0)).log10();
+        assert!((whole + 96.4).abs() < 1e-9, "{whole}");
     }
 
     #[test]
-    fn a_bending_mode_is_stiffness_controlled_below_its_frequency() {
-        let spec = StructuralSpec::new(202.0, 0.092, 4).with_bore_spacing(0.098);
-        let surface = 1.8;
-        let mut block = BendingBlock::new(FS, &spec, surface, &[0; 4]);
-        // A force at one cylinder, well below every mode and the radiation
-        // corner: each octave down is the velocity halved and the dipole
-        // another twelve decibels.
-        let amplitude = |block: &mut BendingBlock, hz: f64| {
-            block.reset();
-            let mut peak = 0.0f32;
-            for i in 0..FS as usize {
-                let x = (TAU * hz * i as f64 / f64::from(FS)).sin() as f32;
-                let y = block.process(&[1.0e4 * x, 0.0, 0.0, 0.0]);
-                if i > FS as usize / 2 {
-                    peak = peak.max(y.abs());
+    fn the_low_band_follows_the_curve_up_to_the_crossover() {
+        // Its shape alone, since the crossover is made up by the casting.
+        for fs in [44_100.0f32, FS, 96_000.0] {
+            for i in 0..=20 {
+                let hz = 100.0 * (CROSSOVER_HZ / 100.0).powf(f64::from(i) / 20.0);
+                let mut band = LowBand::new(fs);
+                let (mut re, mut im) = (0.0, 0.0);
+                for n in 0..fs as usize {
+                    let impulse = if n == 0 { 1.0 } else { 0.0 };
+                    let y = f64::from(band.shape.process(impulse) * band.gain);
+                    let (s, c) = (TAU * hz * n as f64 / f64::from(fs)).sin_cos();
+                    re += y * c;
+                    im += y * s;
                 }
+                let got = 10.0 * (re * re + im * im).log10();
+                let want = 10.0 * cylinder_share(hz).log10();
+                assert!((got - want).abs() < 2.0, "{fs} {hz}: {got} against {want}");
             }
-            f64::from(peak)
-        };
-        let ratio = amplitude(&mut block, 16.0) / amplitude(&mut block, 8.0);
-        assert!((ratio / 8.0 - 1.0).abs() < 0.1, "{ratio}");
-
-        // And at 8 Hz the level is that of a spring under a dipole.
-        let radius = (surface / (4.0 * PI)).sqrt();
-        let w = TAU * 8.0;
-        let ka = w / AIR_SOUND_SPEED * radius;
-        let velocity: f64 = (0..3)
-            .map(|n| {
-                let wn = TAU * f64::from(spec.bending_hz(n));
-                let c = f64::from(block.coupling[n][0]);
-                1.0e4 * c * w / (202.0 * (wn * wn - w * w))
-            })
-            .sum();
-        let want = AIR_IMPEDANCE * (surface / TAU).sqrt() * ka * ka / 2.0 * velocity.abs();
-        let got = amplitude(&mut block, 8.0);
-        assert!((got / want - 1.0).abs() < 0.05, "{got} against {want}");
+        }
     }
 }
