@@ -2492,8 +2492,13 @@ impl Driveline {
         self.rpm = omega * 30.0 / PI;
         self.torque = gas;
         // Compression ripple alone can carry the crank past the motor's free
-        // speed, so only an engine that is burning something is running.
+        // speed, and an overrun fuel cut can drop firing for a moment, so once
+        // the engine has fired the starter keeps judging it. Before that, a
+        // cranked engine that is not firing resets the overrun timer instead.
         if block.is_firing() {
+            self.starter.caught = true;
+        }
+        if self.starter.caught {
             self.starter.update(self.rpm, dt);
         } else {
             self.starter.overrun_time = 0.0;

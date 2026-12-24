@@ -2366,6 +2366,32 @@ fn an_unfuelled_engine_coasts_to_rest_once_the_starter_is_off() {
 }
 
 #[test]
+fn an_unfuelled_engine_never_catches_and_keeps_its_starter_engaged() {
+    let preset = EnginePreset::turbo_inline_six();
+    let mut block = preset.block(Environment::default());
+    block.cold_start();
+    let mut driveline = Driveline::cranking(&preset, &mut block);
+    block.ecu.limiter_mode = LimiterMode::HardCut;
+    block.ecu.limiter_cut_type = LimiterCut::Fuel;
+    block.ecu.redline = 1.0;
+
+    let dt = 1.0 / 480.0;
+    for _ in 0..(480 * 5) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+    }
+
+    assert!(
+        !driveline.starter.caught,
+        "an engine with no fuel was caught"
+    );
+    assert!(
+        driveline.starter.engaged,
+        "the starter was released with no fuel"
+    );
+}
+
+#[test]
 fn a_fuelled_engine_starts_and_releases_its_starter() {
     let preset = EnginePreset::turbo_inline_six();
     let mut block = preset.block(Environment::default());
