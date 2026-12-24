@@ -2082,9 +2082,20 @@ impl Driveline {
         block.prime_ring(Self::SEED_RPM);
         let mut driveline = Self::new(preset);
         driveline.rpm = 0.0;
+        // What a crank at rest has to push against: a full compression, and
+        // the drag the engine has before it moves at all.
+        let compression = block
+            .compression_resistance()
+            .max(block.peak_motored_resistance());
+        let drag = block.friction.torque(
+            block.ring.peak_pressure(),
+            0.0,
+            block.total_displacement(),
+            block.thermal.oil_temperature(),
+        ) + preset.load.0;
         driveline.starter = Starter::for_engine(
             block.total_displacement(),
-            block.peak_motored_resistance(),
+            compression + drag,
             preset.inertia,
         );
         driveline.starter.engage();
