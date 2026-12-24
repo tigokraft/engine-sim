@@ -2216,6 +2216,7 @@ impl Driveline {
                 let target = self.idle_target(block);
                 let bypass = self.idle_governor.update(target, self.rpm, dt);
                 block.idle_bypass = bypass;
+                block.ecu.set_idle_target(target);
                 // Only meaningful while the governor is the thing holding the
                 // speed. A driver on the pedal swings the engine far harder
                 // than any lope, and calling that a limit cycle would be a
@@ -2267,6 +2268,7 @@ impl Driveline {
             }
             DynoMode::RpmHold { target_rpm } => {
                 block.ecu.motoring = false;
+                block.ecu.idle_target_rpm = 0.0;
                 let slew = 1.0 - (-dt / 0.12).exp();
                 self.throttle += (self.throttle_target - self.throttle) * slew;
 
@@ -2305,6 +2307,7 @@ impl Driveline {
                 rate_rpm_s,
             } => {
                 block.ecu.motoring = false;
+                block.ecu.idle_target_rpm = 0.0;
                 self.dyno_hold_integral = 0.0;
 
                 if self.active_pull.is_none() {

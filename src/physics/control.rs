@@ -646,6 +646,8 @@ pub struct EngineControlUnit {
     pub dfco_rpm_threshold: f64,
     /// Recovery engine speed below which DFCO disengages to maintain idle [rev/min].
     pub dfco_recover_threshold: f64,
+    /// Speed the idle spark control is holding [rev/min], or `0` for none.
+    pub idle_target_rpm: f64,
     /// Closed-throttle threshold under which pedal is considered lifted [-].
     pub dfco_throttle_threshold: f64,
     /// Current state of DFCO.
@@ -769,6 +771,7 @@ impl EngineControlUnit {
             dfco_enabled: true,
             dfco_rpm_threshold: 1_400.0,
             dfco_recover_threshold: 1_200.0,
+            idle_target_rpm: 0.0,
             dfco_throttle_threshold: 0.03,
             dfco_active: false,
             dfco_tip_in: false,
@@ -870,6 +873,16 @@ impl EngineControlUnit {
         self.anti_lag
             && throttle <= self.dfco_throttle_threshold
             && rpm >= self.anti_lag_rpm_threshold
+    }
+
+    /// Tells the ECU the speed the engine is meant to idle at [rev/min].
+    ///
+    /// Fuel cut is placed above it, with enough hysteresis that the fuel comes
+    /// back while there is still speed to catch the engine with.
+    pub fn set_idle_target(&mut self, rpm: f64) {
+        self.idle_target_rpm = rpm;
+        self.dfco_rpm_threshold = rpm * 1.5 + 500.0;
+        self.dfco_recover_threshold = rpm * 1.25 + 300.0;
     }
 
     /// Returns the operational health of cylinder `i`.
