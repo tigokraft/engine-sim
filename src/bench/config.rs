@@ -30,8 +30,8 @@ use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
 use crate::physics::plumbing::{
-    Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube, PipeSection, Silencer,
-    ThrottleLayout, TurbineGeometry, TurbineScrolls,
+    Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube,
+    PipeSection, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
 };
 use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
