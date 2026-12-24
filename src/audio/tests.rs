@@ -285,8 +285,7 @@ fn a_fitted_turbo_is_audible_without_drowning_the_engine() {
         }
         .sanitized();
 
-        let mut base = SynthConfig::uniform(48_000.0, 6, 1).with_induction(induction);
-        base.car_around_engine = false;
+        let base = SynthConfig::uniform(48_000.0, 6, 1).with_induction(induction);
 
         let mut turbo_only = base.clone();
         turbo_only.exhaust_level = 0.0;
@@ -545,9 +544,7 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
     );
 
     // Render audio through EngineSynth and measure peak level
-    // A claim about the source: listen without the car body around it.
-    let mut fuel_config = SynthConfig::from_block(&block, 48_000.0);
-    fuel_config.car_around_engine = false;
+    let fuel_config = SynthConfig::from_block(&block, 48_000.0);
     let mut fuel_synth = EngineSynth::new(fuel_config);
     let mut buffer = vec![0.0f32; 200 * 2];
     let mut fuel_peak = 0.0f32;
@@ -568,8 +565,7 @@ fn fuel_cut_cannot_backfire_while_spark_cut_does() {
         spark_cut_snap.unburnt_fuel_mass > 0.0,
         "spark-cut limiter must deliver unburnt fuel into the exhaust"
     );
-    let mut config = SynthConfig::from_block(&block, 48_000.0);
-    config.car_around_engine = false;
+    let config = SynthConfig::from_block(&block, 48_000.0);
     assert!(
         spark_cut_snap.unburnt_fuel_mass as f64 > config.backfire_fuel_threshold,
         "spark-cut unburnt fuel ({:.1} mg) must exceed backfire threshold ({:.1} mg)",
