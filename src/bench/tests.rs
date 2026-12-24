@@ -2231,3 +2231,16 @@ fn a_valve_count_round_trips_and_defaults_to_one() {
     let loaded = EnginePreset::from_toml(&single).unwrap();
     assert_eq!(loaded.model.valves.exhaust.count, 1);
 }
+
+/// The S65 file describes the engine BMW does: 3999 cc, two valves of each kind
+/// and a cross-plane crank, whose banks fire unevenly.
+#[test]
+fn the_bmw_s65_file_is_the_engine_bmw_describes() {
+    let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    let litres = preset.model.geometry.displacement() * preset.firing.len() as f64 * 1e3;
+    assert!((litres - 3.999).abs() < 0.002, "{litres} l");
+    assert_eq!(preset.model.valves.intake.count, 2);
+    assert_eq!(preset.model.valves.exhaust.count, 2);
+    let gaps = preset.firing.bank_gaps(0);
+    assert!(gaps.iter().any(|gap| (gap - gaps[0]).abs() > 1.0), "{gaps:?}");
+}

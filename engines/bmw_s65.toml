@@ -1,0 +1,258 @@
+# BMW S65B40, the E92 M3's V8, stock road car.
+#
+# Every value is marked: [BMW] is the BMW technical training document
+# "S65B40 Engine" (ST709, 1/08), [pub] a published specification figure,
+# [est] an estimate or typical value that no source was found for.
+#
+# At full load the model makes about 330 Nm at 3900 rpm and 250 kW at 8300
+# against the published 400 Nm and 309 kW. Nothing here is fitted to close that.
+#
+# The crank is cross-plane: [BMW] gives a 90 degree crank pin offset and the
+# firing order 1-5-4-8-7-2-6-3, which fires each bank unevenly.
+
+[identity]
+name = "BMW S65"
+note = "E92 M3: 4.0 litre cross-plane V8, eight throttle bodies."
+
+[block]
+mass = 202.0             # [pub] engine weight as quoted by BMW
+bore_spacing = 0.098     # [BMW]
+inertia = 0.3            # [est]
+redline = 8400.0         # [pub]
+idle = 790.0             # speed of the recording it is compared with
+load = [5.0, 0.014, 0.000065] # [est] as the other V8s
+anti_lag = false
+limiter_mode = "RotatingStutter"
+limiter_cut = "Spark"
+
+[block.governor]
+proportional = 0.00004
+integral = 0.00012
+actuator_lag = 0.18
+authority = 1.0
+
+[cylinder]
+bore = 0.092             # [pub]
+stroke = 0.0752          # [pub] 3999 cc with the bore
+rod_length = 0.1405      # [est]
+compression_ratio = 12.0 # [pub]
+reciprocating_mass = 0.63 # [BMW] 0.48 kg piston, pin and rings; [est] 0.15 kg of rod
+# Cams: [BMW] both 256 degrees, intake spread variable 72 to 130 degrees after
+# gas exchange TDC, exhaust 81 to 129 before it. The model has one fixed timing:
+# [est] 115 and 115, inside both ranges.
+intake_open_deg = 707.0
+intake_duration_deg = 256.0
+intake_lift = 0.0113     # [est]
+intake_diameter = 0.035  # [pub]
+intake_valves = 2        # [BMW] four valves per cylinder
+intake_discharge_coeff = 0.65 # [est]
+exhaust_open_deg = 477.0
+exhaust_duration_deg = 256.0
+exhaust_lift = 0.011     # [est]
+exhaust_diameter = 0.030 # [pub] 30 mm; 30.5 is also quoted
+exhaust_valves = 2       # [BMW]
+exhaust_discharge_coeff = 0.62 # [est]
+cam_aggressiveness = 0.4 # [est]
+
+[combustion]
+type = "Spark"
+spark_angle_deg = 338.0  # [est]
+duration_deg = 50.0      # [est]
+efficiency_parameter = 5.0
+form_factor = 2.1
+combustion_efficiency = 0.97
+fuel_lhv = 44000000.0
+air_fuel_ratio = 14.7
+
+# [BMW] cylinders 1 to 4 on the first bank, 5 to 8 on the second.
+[firing]
+sequence = [1, 5, 4, 8, 7, 2, 6, 3]
+banks = [0, 1, 0, 1, 1, 0, 1, 0]
+
+# [BMW] per bank a 4-into-1 manifold, a catalyst about 20 cm behind it, then a
+# main catalyst, a front silencer and one 35 litre rear muffler shared by both
+# banks, the silencers of absorption design, and four tips. No pipe dimension
+# was found: every length and diameter here is [est].
+[exhaust]
+tailpipe_flanged = false
+cutout = false
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[[exhaust.primaries]]
+length = 0.50
+diameter = 0.044
+temperature = 880.0
+
+[exhaust.collector]
+inlets = 4
+outlet_diameter = 0.063
+taper_length = 0.15
+
+# The factory X [pub], its place [est].
+[exhaust.crossover]
+type = "XPipe"
+position = 1.3
+
+# Front silencer. The gas solver takes an absorptive one's core only.
+[[exhaust.silencers]]
+type = "Absorptive"
+length = 0.4
+diameter = 0.063
+packing_thickness = 0.04
+packing_absorption = 0.6
+
+# Rear muffler: half of the 35 litres [BMW] to each bank. A chamber, because the
+# solver would give an absorptive can no volume.
+[[exhaust.silencers]]
+type = "ExpansionChamber"
+length = 0.5
+area_ratio = 11.0
+stages = 1
+
+# Two tips per bank, taken as one mouth.
+[exhaust.tailpipe]
+length = 0.8
+diameter = 0.07
+temperature = 600.0
+
+[intake]
+plenum_volume = 0.0
+trumpet_flanged = false
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.25
+diameter = 0.048
+temperature = 310.0
+
+[intake.throttle]
+type = "IndividualBodies" # [BMW]
+bore = 0.047             # [est]
+
+[induction]
+type = "NaturallyAspirated"
+
+[mechanical.intake_valve]
+timing = "per_cylinder"
+order = 0.0
+level = 0.5
+
+[mechanical.exhaust_valve]
+timing = "per_cylinder"
+order = 0.0
+level = 0.5
+
+[mechanical.piston_slap]
+timing = "per_cylinder"
+order = 0.0
+level = 0.4
+
+[mechanical.injector]
+timing = "per_cylinder"
+order = 0.0
+level = 0.35
+
+[mechanical.timing_chain]
+timing = "crank_order"
+order = 24.0
+level = 0.22
+
+[mechanical.gear_whine]
+timing = "crank_order"
+order = 36.0
+level = 0.25
+
+[mechanical.accessory]
+timing = "crank_order"
+order = 1.37
+level = 0.2
+
+# Metres: x right, y forward, z up. [est], an E92 with two pairs of tips.
+[acoustics]
+tailpipes = [[-0.45, -2.3, 0.35], [0.45, -2.3, 0.35]]
+intake = [0.0, 1.3, 0.75]
+block = [0.0, 1.1, 0.55]
+
+[driveline.gearbox]
+ratios = [4.06, 2.4, 1.58, 1.19, 1.0, 0.87]
+final_drive = 3.85
+gear = "Neutral"
+
+[driveline.road_load]
+vehicle_mass = 1650.0
+rolling_resistance = 0.012
+drag_area = 0.7
+wheel_radius = 0.33
+grade = 0.0
+
+[driveline.clutch]
+torque_capacity = 500.0
+engagement = 1.0
