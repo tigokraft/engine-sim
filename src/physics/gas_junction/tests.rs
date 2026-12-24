@@ -659,58 +659,59 @@ fn blowdown_trace(gas: Gas) -> Vec<f64> {
 }
 
 /// [`blowdown_trace`] and [`manifold_trace`] on [`perfect_exhaust`], as the
-/// plain scalar solver of commit a32c97b produced them.
+/// plain scalar solver of commit cd25418 produced them once its chambers had
+/// been made to step at the midpoint, written there from the equations.
 const BLOWDOWN_REFERENCE: [f64; 20] = [
-    576531.9981506539,
-    166001.6778074064,
+    576531.998150654,
+    166001.67780740623,
     101325.0,
     0.0006233481292870668,
-    419158.98749968637,
-    246739.77971119626,
-    152920.11716703523,
-    0.0005529360404512956,
-    251410.7177422273,
-    185306.31523921655,
-    104639.82238383216,
-    0.0001942106476577432,
-    148121.47770718968,
-    88567.9306908112,
-    98034.96290000038,
-    0.00012593086477770648,
-    86457.97723508133,
-    73539.72398108839,
-    99268.26451826422,
-    0.00011874785012098087,
+    419158.9874996869,
+    246739.77971119614,
+    152920.11716703468,
+    0.000552936040451296,
+    251410.7177422276,
+    185306.3152392166,
+    104639.82238383398,
+    0.00019421064765774324,
+    148121.4777071897,
+    88567.93069081141,
+    98034.9629000005,
+    0.00012593086477770654,
+    86457.97723508127,
+    73539.72398108842,
+    99268.26451826435,
+    0.0001187478501209807,
 ];
 const MANIFOLD_REFERENCE: [f64; 24] = [
-    0.00410132561920269,
-    2793.887993954358,
-    111049.78230241743,
-    116411.5302845123,
-    112564.979383068,
-    116061.11142750937,
-    0.0038245654631315486,
-    2622.685065768382,
-    117036.16596525205,
-    111420.46538607359,
-    99125.63578008523,
-    114122.88639894365,
-    0.003544002219717862,
-    2439.5121604460646,
-    103026.29340941797,
-    100438.24571544275,
-    96670.06068907332,
-    102072.99580172024,
-    0.003507166441862599,
-    2473.6505395236363,
-    103615.15996065184,
-    101672.65938715082,
-    100204.54737696912,
-    101847.57990169476,
+    0.0041012839587566945,
+    2793.878118463147,
+    111051.47170124082,
+    116411.98080942634,
+    112569.57699678806,
+    116140.25370085225,
+    0.0038245614410832526,
+    2622.6830364621505,
+    117006.72572825254,
+    111429.89332762992,
+    99130.6486850615,
+    114265.23739112838,
+    0.003544018756682426,
+    2439.528732025875,
+    103021.75207761335,
+    100435.29164442165,
+    96672.94130979886,
+    102085.49500490718,
+    0.003507161468882988,
+    2473.648261760399,
+    103619.1794674305,
+    101670.29589662339,
+    100189.05701149751,
+    101879.14785699402,
 ];
 
-/// The same two runs on the cylinder's mixture, as recorded when the solver
-/// took it up: not checked against anything else, only against itself.
+/// The same two runs on the cylinder's mixture, from the same scalar solver:
+/// not checked against anything else, only against itself.
 const MIXTURE_BLOWDOWN_REFERENCE: [f64; 20] = [
     579214.489441088,
     165548.96265811348,
@@ -734,30 +735,30 @@ const MIXTURE_BLOWDOWN_REFERENCE: [f64; 20] = [
     0.00010663101962341357,
 ];
 const MIXTURE_MANIFOLD_REFERENCE: [f64; 24] = [
-    0.004065234221069559,
-    1493.1360874398802,
-    111273.1591462056,
-    116407.44555809695,
-    112207.23185269123,
-    116059.46873761958,
-    0.003787903236919022,
-    1420.9517478026928,
-    116877.80064786276,
-    112012.4412223417,
-    98813.64786060012,
-    114564.38523795942,
-    0.0034986581261808756,
-    1332.310102439776,
-    102794.59454194512,
-    100531.39004474404,
-    96604.93944612343,
-    101766.77425139277,
-    0.003449814831231517,
-    1383.1210818095647,
-    103100.46776159093,
-    101092.0566121718,
-    99709.19128222048,
-    101676.03187334325,
+    0.004065196811155515,
+    1493.140727107668,
+    111268.83691302793,
+    116407.52496605956,
+    112218.00367275206,
+    116140.3631026518,
+    0.0037879039628834683,
+    1420.9538461514571,
+    116872.8434053261,
+    112025.05153908792,
+    98822.13295251953,
+    114656.47713517152,
+    0.003498689247064608,
+    1332.3299248017809,
+    102808.35290940516,
+    100521.82996599846,
+    96621.07629036052,
+    101790.38470830378,
+    0.003449801948244802,
+    1383.1165794818528,
+    103103.51639279677,
+    101093.0361939465,
+    99699.6552685956,
+    101702.98833909426,
 ];
 
 /// A rearranged solver does the same arithmetic in another order, so it may
@@ -924,4 +925,222 @@ fn a_steady_flow_loses_the_borda_carnot_head() {
         let speed = (-b + (b * b + 4.0 * a * drop).sqrt()) / (2.0 * a);
         assert_close(mass, rho * speed * PIPE, 0.04, "steady flow");
     }
+}
+
+/// Volumes of the chambers in the stability tests [m^3]: one smaller than a
+/// pipe's end cells, one of an airbox's duct, one of an airbox.
+const CHAMBERS: [f64; 3] = [0.05e-3, 1.5e-3, 15e-3];
+const NECK: f64 = 0.2;
+const STUB: f64 = 0.02;
+const FINE: f64 = 0.005;
+
+/// Sets a duct to a smooth isentropic pressure hump of `peak` pascals.
+fn hump(duct: &mut GasDuct, peak: f64) {
+    let ambient = still(P0, 300.0);
+    let c = AIR.sound_speed(P0, ambient.density);
+    let n = duct.cells();
+    for i in 0..n {
+        let x = (i as f64 + 0.5) / n as f64;
+        let p = peak * (std::f64::consts::PI * x).sin().powi(2);
+        duct.set_cell(
+            i,
+            Primitive {
+                density: ambient.density + p / (c * c),
+                velocity: 0.0,
+                pressure: P0 + p,
+                burned_fraction: 0.0,
+            },
+        );
+    }
+}
+
+/// A chamber with a neck open to the air and a short closed stub.
+fn resonator(volume: f64) -> GasNetwork {
+    let mut network = GasNetwork::new(AIR);
+    let neck = network.add_duct(duct(NECK, (NECK / FINE).round() as usize, PIPE));
+    let stub = network.add_duct(duct(STUB, (STUB / FINE).round() as usize, PIPE));
+    network.duct_mut(neck).set_boundary(
+        End::Left,
+        Boundary::Open {
+            pressure: P0,
+            temperature: 300.0,
+            burned_fraction: 0.0,
+        },
+    );
+    network.add_junction(volume, &[(neck, End::Right), (stub, End::Left)]);
+    hump(network.duct_mut(neck), 200.0);
+    network
+}
+
+/// A chamber between two ducts closed at their far ends.
+fn between_ducts(volume: f64) -> GasNetwork {
+    let mut network = GasNetwork::new(AIR);
+    let a = network.add_duct(duct(0.26, 52, PIPE));
+    let b = network.add_duct(duct(0.46, 92, PIPE));
+    network.add_junction(volume, &[(a, End::Right), (b, End::Left)]);
+    hump(network.duct_mut(a), 200.0);
+    network
+}
+
+/// Acoustic energy about the pressure `rest`, in ducts of area `PIPE` and the
+/// one chamber [J].
+fn acoustic_energy(network: &GasNetwork, ducts: usize, rest: f64) -> f64 {
+    let ambient = still(P0, 300.0);
+    let c = AIR.sound_speed(P0, ambient.density);
+    let stiffness = ambient.density * c * c;
+    let chamber = network.junction_state(0).pressure - rest;
+    let mut energy = 0.5 * network.junction_volume(0) * chamber * chamber / stiffness;
+    for id in 0..ducts {
+        let duct = network.duct(id);
+        for i in 0..duct.cells() {
+            let w = duct.cell(i);
+            let p = w.pressure - rest;
+            energy +=
+                0.5 * PIPE * duct.dx() * (p * p / stiffness + w.density * w.velocity * w.velocity);
+        }
+    }
+    energy
+}
+
+/// The acoustic energy the pulse put in, then the largest in each tenth of a
+/// second.
+fn energy_history(mut network: GasNetwork, rest: f64, seconds: f64) -> (f64, Vec<f64>) {
+    let start = acoustic_energy(&network, 2, rest);
+    let mut peaks = vec![0.0; (seconds / 0.1).round() as usize];
+    let mut time = 0.0;
+    while time < seconds {
+        time += network.advance(f64::INFINITY).unwrap();
+        let energy = acoustic_energy(&network, 2, rest);
+        if let Some(peak) = peaks.get_mut((time / 0.1) as usize) {
+            *peak = f64::max(*peak, energy);
+        }
+    }
+    (start, peaks)
+}
+
+/// Nothing here feeds sound in after the pulse, so the acoustic energy may
+/// never exceed what the pulse put in.
+#[test]
+fn a_chamber_never_gains_acoustic_energy() {
+    let mut grown = Vec::new();
+    for volume in CHAMBERS {
+        let closed = between_ducts(volume);
+        let held = 0.72 * PIPE + volume;
+        let rest = 0.4 * closed.total_energy() / held;
+        for (name, (start, history)) in [
+            ("resonator", energy_history(resonator(volume), P0, 2.0)),
+            ("two ducts", energy_history(closed, rest, 2.0)),
+        ] {
+            let first = history[0];
+            let most = history.iter().copied().fold(0.0, f64::max);
+            let last = history[history.len() - 1];
+            // Amplitude grows as the square root of the energy.
+            let rate = 0.5 * (last / first).ln() / (0.1 * (history.len() - 1) as f64);
+            println!(
+                "{name}, {} L: pulse {start:e} J, first 0.1 s {first:e} J, most {most:e} J, last {last:e} J, amplitude {rate:+.3} /s",
+                1e3 * volume
+            );
+            if most > 1.001 * start {
+                grown.push(format!("{name} {volume} m^3: {}", most / start));
+            }
+        }
+    }
+    assert!(grown.is_empty(), "{grown:?}");
+}
+
+/// The lowest frequency at which the plane waves in the neck and the stub and
+/// the chamber's compliance balance:
+/// `-A cot(kL) + A tan(kl) + kV = 0`.
+fn resonator_frequency(volume: f64) -> f64 {
+    let c = AIR.sound_speed(P0, still(P0, 300.0).density);
+    let balance = |k: f64| -PIPE / (k * NECK).tan() + PIPE * (k * STUB).tan() + k * volume;
+    // It rises from minus infinity and is positive at the neck's quarter wave.
+    let (mut low, mut high) = (1e-6, std::f64::consts::FRAC_PI_2 / NECK);
+    for _ in 0..60 {
+        let k = 0.5 * (low + high);
+        if balance(k) < 0.0 {
+            low = k;
+        } else {
+            high = k;
+        }
+    }
+    low * c / std::f64::consts::TAU
+}
+
+/// The strongest line of a windowed record of `(time, value)` near `expected`.
+fn strongest_line(record: &[(f64, f64)], seconds: f64, expected: f64) -> f64 {
+    let power = |hz: f64| {
+        let (mut re, mut im, mut last) = (0.0, 0.0, 0.0);
+        for &(t, p) in record {
+            let window = 0.5 - 0.5 * (std::f64::consts::TAU * t / seconds).cos();
+            let weight = p * window * (t - last);
+            last = t;
+            let (sin, cos) = (std::f64::consts::TAU * hz * t).sin_cos();
+            re += weight * cos;
+            im += weight * sin;
+        }
+        re * re + im * im
+    };
+    let steps = 801;
+    (0..=steps)
+        .map(|i| expected * (0.8 + 0.4 * f64::from(i) / f64::from(steps)))
+        .max_by(|&a, &b| power(a).total_cmp(&power(b)))
+        .unwrap()
+}
+
+/// The grid cannot place a pipe's end better than a cell, and the frequency of
+/// these resonators goes at most as one over the neck's length (a quarter wave;
+/// a Helmholtz resonator goes as its square root), so the tolerance is one cell
+/// in the neck. The scheme's dispersion, `(k dx)^2 / 6`, is below 0.05 % here.
+#[test]
+fn a_chamber_and_neck_resonate_where_plane_waves_say() {
+    for volume in CHAMBERS {
+        let mut network = resonator(volume);
+        let expected = resonator_frequency(volume);
+        let seconds = 0.5;
+        let mut record = Vec::new();
+        let mut time = 0.0;
+        while time < seconds {
+            time += network.advance(f64::INFINITY).unwrap();
+            record.push((time, network.junction_state(0).pressure - P0));
+        }
+        let found = strongest_line(&record, seconds, expected);
+        println!(
+            "{} L: {found:.2} Hz, plane waves {expected:.2} Hz",
+            1e3 * volume
+        );
+        assert_close(found, expected, FINE / NECK, "resonance");
+    }
+}
+
+#[test]
+fn closed_chambers_of_every_size_conserve_mass_and_energy() {
+    for volume in CHAMBERS {
+        let mut network = between_ducts(volume);
+        churn(&mut network, 0, 0.0);
+        churn(&mut network, 1, 0.4);
+        assert_conserves(&mut network, 500);
+    }
+}
+
+/// Too long a substep empties the chamber by half way through it, and has to
+/// be turned down there, before anything is solved against no gas.
+#[test]
+fn a_chamber_emptied_half_way_turns_the_substep_down() {
+    let mut network = between_ducts(CHAMBERS[0]);
+    network.set_junction_state(
+        0,
+        JunctionState {
+            pressure: 4.0 * P0,
+            temperature: 300.0,
+            burned_fraction: 0.0,
+        },
+    );
+    network.advance(1e-9).unwrap();
+    let gas = network.gas;
+    let junction = &mut network.junctions[0];
+    let held = junction.charge;
+    assert!(!solve_junction(&gas, junction, 1.0));
+    assert_eq!(junction.charge.mass.to_bits(), held.mass.to_bits());
+    assert_eq!(junction.charge.energy.to_bits(), held.energy.to_bits());
 }
