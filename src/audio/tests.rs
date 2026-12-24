@@ -285,7 +285,8 @@ fn a_fitted_turbo_is_audible_without_drowning_the_engine() {
         }
         .sanitized();
 
-        let base = SynthConfig::uniform(48_000.0, 6, 1).with_induction(induction);
+        let mut base = SynthConfig::uniform(48_000.0, 6, 1).with_induction(induction);
+        base.car_around_engine = false;
 
         let mut turbo_only = base.clone();
         turbo_only.exhaust_level = 0.0;
