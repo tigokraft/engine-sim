@@ -3,8 +3,9 @@ use super::GasIntake;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
 use crate::physics::engine_block::{EngineBlock, FiringOrder};
-use crate::physics::gas_duct::{Ideal, Primitive};
+use crate::physics::gas_duct::{End, Ideal, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
+use crate::physics::gas_valve::ValveCylinder;
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
 
 const AIR: Ideal = Ideal {
@@ -576,4 +577,199 @@ fn a_filter_box_and_tube_keep_their_volume() {
             "{found} m^3 against {expected}"
         );
     }
+}
+
+/// A complex number as `[re, im]`.
+type Complex = [f64; 2];
+
+fn times(a: Complex, b: Complex) -> Complex {
+    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
+}
+
+/// A 2x2 matrix from a section's downstream pressure and volume flow to its
+/// upstream ones.
+type Acoustic = [[Complex; 2]; 2];
+
+fn cascade(a: Acoustic, b: Acoustic) -> Acoustic {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let (p, q) = (times(a[i][0], b[0][j]), times(a[i][1], b[1][j]));
+            [p[0] + q[0], p[1] + q[1]]
+        })
+    })
+}
+
+/// How fast both records are faded out [1/s], and the plane waves solved at the
+/// same complex frequency. The box rings for tens of seconds: a record cut off
+/// while it does is 5 dB out in the dips. Faded, the two are the same
+/// transform of the same system however long it rings, and what is left after
+/// `RECORD` seconds is below `e^-15`.
+const FADE: f64 = 6.0;
+const RECORD: f64 = 2.5;
+
+/// Mouth over valve volume flow by plane waves, for one cylinder halfway along
+/// the airbox of `geometry`: runner, the closed and open halves of the box, the
+/// chamber's volume, then whatever leads to the open end.
+fn predicted(geometry: &IntakeSystem, grid: Grid, hz: f64) -> f64 {
+    use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
+    let c = sound_speed();
+    let rho = AIR.density(AMBIENT.pressure, AMBIENT.temperature);
+    let s = [FADE, std::f64::consts::TAU * hz];
+    let (one, none) = ([1.0, 0.0], [0.0, 0.0]);
+    // cosh and sinh of `s length / c`.
+    let waves = |length: f64| {
+        let [a, b] = [s[0] * length / c, s[1] * length / c];
+        (
+            [a.cosh() * b.cos(), a.sinh() * b.sin()],
+            [a.sinh() * b.cos(), a.cosh() * b.sin()],
+        )
+    };
+    let pipe = |length: f64, area: f64| {
+        let (cosh, sinh) = waves(length);
+        let z = rho * c / area;
+        [[cosh, sinh.map(|v| v * z)], [sinh.map(|v| v / z), cosh]]
+    };
+    let shunt = |admittance: Complex| [[one, none], [admittance, one]];
+    let series = |r: f64| [[one, [r, 0.0]], [none, one]];
+    let filter =
+        |area: f64| series(f64::from(FILTER_MEDIUM_RAYLS) / (f64::from(FILTER_PLEAT_RATIO) * area));
+
+    let runner = geometry.runners[0];
+    let airbox = geometry.airbox.unwrap();
+    let slice = 2.0 * (runner.area / std::f64::consts::PI).sqrt();
+    let end = 0.5 * (airbox.length - slice);
+    let inlet = geometry.snorkel.unwrap();
+    let open = inlet.length + 0.6133 * 0.5 * inlet.diameter();
+    let stub = STUB_CELLS as f64 * grid.cell_length;
+    // The box beyond the chamber is closed: admittance `tanh(s l / c) / Z`.
+    let closed = {
+        let (cosh, sinh) = waves(end);
+        let norm = cosh[0] * cosh[0] + cosh[1] * cosh[1];
+        times(sinh, [cosh[0], -cosh[1]]).map(|v| v * airbox.area / (rho * c * norm))
+    };
+
+    let mut chain = vec![
+        pipe(runner.length, runner.area),
+        shunt(closed),
+        shunt(s.map(|v| v * airbox.area * slice / (rho * c * c))),
+        pipe(end, airbox.area),
+    ];
+    match geometry.filter_box.zip(geometry.tube) {
+        Some((filter_box, tube)) => chain.extend([
+            pipe(tube.length, tube.area),
+            pipe(0.5 * filter_box.length, filter_box.area),
+            filter(filter_box.area),
+            pipe(0.5 * filter_box.length, filter_box.area),
+            pipe(open, inlet.area),
+        ]),
+        None => chain.extend([
+            pipe(stub, inlet.area),
+            filter(airbox.area),
+            pipe(open - stub, inlet.area),
+        ]),
+    }
+    let whole = chain.into_iter().reduce(cascade).unwrap();
+    // No pressure at the open end.
+    1.0 / whole[1][1][0].hypot(whole[1][1][1])
+}
+
+/// The same from the network: a short pulse through the valve, and the ratio of
+/// the spectra of what passes the mouth and the valve. The pulse is 20 Pa: the
+/// box amplifies its resonances near twenty times, and from 2 kPa their jets
+/// and steepening took 3.4 dB off the plane waves beside them.
+fn transmitted(geometry: &IntakeSystem, grid: Grid, frequencies: &[f64]) -> Vec<f64> {
+    let mut ducts = build(geometry, &row(1), SPACING, AIR, AMBIENT, grid, false);
+    let (valve, mouth) = (ducts.valves[0], ducts.mouths[0]);
+    ducts.network.set_cylinder(
+        valve,
+        ValveCylinder {
+            pressure: AMBIENT.pressure + 20.0,
+            temperature: AMBIENT.temperature,
+            burned_fraction: 0.0,
+        },
+    );
+    let open = 0.5e-3;
+    let mut record = Vec::new();
+    let mut time = 0.0;
+    while time < RECORD {
+        let pulse = if time < open {
+            (std::f64::consts::PI * time / open).sin().powi(2)
+        } else {
+            0.0
+        };
+        ducts.network.set_valve_area(valve, 2.0e-4 * pulse);
+        let dt = ducts.network.advance(2.0e-5).unwrap();
+        time += dt;
+        let middle = time - 0.5 * dt;
+        let weight = dt * (-FADE * middle).exp();
+        record.push((
+            middle,
+            weight * ducts.network.valve_flow(valve).mass,
+            weight * ducts.network.end_flux((mouth, End::Right)).mass,
+        ));
+    }
+    frequencies
+        .iter()
+        .map(|&hz| {
+            let mut sums = [0.0; 4];
+            for &(t, taken, out) in &record {
+                let (sin, cos) = (std::f64::consts::TAU * hz * t).sin_cos();
+                for (sum, x) in
+                    sums.iter_mut()
+                        .zip([taken * cos, taken * sin, out * cos, out * sin])
+                {
+                    *sum += x;
+                }
+            }
+            sums[2].hypot(sums[3]) / sums[0].hypot(sums[1])
+        })
+        .collect()
+}
+
+/// Checks the network's transmission from 200 to 1000 Hz against plane waves
+/// and returns it.
+///
+/// The second-order scheme misplaces a frequency by about `(k dx)^2 / 6`, which
+/// at 1 kHz on the 20 mm grid is 2 %. It is compared where the plane waves
+/// move under 3 dB in 3 %, so away from resonances, where that error is worth
+/// at most 2 dB.
+fn as_plane_waves(geometry: &IntakeSystem) -> Vec<f64> {
+    let grid = Grid::default();
+    let frequencies: Vec<f64> = (200..=1000).step_by(5).map(f64::from).collect();
+    let found = transmitted(geometry, grid, &frequencies);
+    let mut compared = 0;
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    for (&hz, &h) in frequencies.iter().zip(&found) {
+        let p = predicted(geometry, grid, hz);
+        let flat = [0.97, 1.03]
+            .iter()
+            .all(|k| (20.0 * (predicted(geometry, grid, k * hz) / p).log10()).abs() < 3.0);
+        if flat {
+            compared += 1;
+            let db = 20.0 * (h / p).log10();
+            if db.abs() > worst.0.abs() {
+                worst = (db, hz);
+            }
+        }
+    }
+    println!(
+        "worst {:+.2} dB at {} Hz of {compared} frequencies compared",
+        worst.0, worst.1
+    );
+    assert!(compared > frequencies.len() / 4, "{compared}");
+    assert!(worst.0.abs() < 2.0, "{} dB at {} Hz", worst.0, worst.1);
+    found
+}
+
+/// The S65's airbox and inlet duct alone, without its filter box and tube.
+fn s65_one_chamber() -> IntakeSystem {
+    let mut geometry = s65().intake;
+    geometry.filter_box = None;
+    geometry.tube = None;
+    geometry
+}
+
+#[test]
+fn an_airbox_transmits_as_plane_waves_say() {
+    as_plane_waves(&s65_one_chamber());
 }
