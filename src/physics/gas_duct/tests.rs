@@ -693,3 +693,98 @@ fn the_ghost_beyond_a_face_cannot_carry_burnt_fraction_out_of_range() {
     let reconstructed = 0.9 - 0.5 * slope;
     assert!((0.9..=1.0).contains(&reconstructed), "{reconstructed}");
 }
+
+/// A pulse sent along a pipe and back off its radiating end, against the same
+/// off a wall in the same place, so that what the grid loses cancels: the
+/// reflection has the load's size and its end correction.
+#[test]
+fn a_radiating_end_reflects_as_its_load() {
+    let radius = 0.053;
+    let (length, dx) = (4.0, 0.01);
+    let n = (length / dx) as usize;
+    let rest = still(AIR, P0, 300.0);
+    let c = AIR.sound_speed(P0, rest.density);
+    let dt = 0.5 * dx / c;
+    for flanged in [false, true] {
+        let record = |radiates: bool| -> Vec<f64> {
+            let area = std::f64::consts::PI * radius * radius;
+            let mut duct = GasDuct::new(length, &areas(n, |_| area), AIR);
+            for i in 0..n {
+                let x = (i as f64 + 0.5) * dx;
+                let p = 100.0 * (-((x - 1.0) / 0.04).powi(2)).exp();
+                duct.set_cell(
+                    i,
+                    Primitive {
+                        density: rest.density + p / (c * c),
+                        velocity: p / (rest.density * c),
+                        pressure: P0 + p,
+                        burned_fraction: 0.0,
+                    },
+                );
+            }
+            if radiates {
+                duct.set_boundary(End::Right, open(P0, 300.0));
+                duct.set_radiation(End::Right, flanged);
+            }
+            // The echo alone passes 2.5 m: from 3 m of travel to 8 m.
+            (0..(8.0 / c / dt) as usize)
+                .map(|k| {
+                    duct.step(dt).unwrap();
+                    let echo = k as f64 * dt * c >= 3.0;
+                    if echo {
+                        duct.cell(250).pressure - P0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        };
+        let (open, closed) = (record(true), record(false));
+        let load = mouth_load::MouthLoad::of(flanged);
+        for ka in [0.1, 0.5, 1.0, 2.0] {
+            let omega = ka * c / radius;
+            let at = |x: &[f64]| {
+                x.iter().enumerate().fold((0.0, 0.0), |sum, (k, p)| {
+                    let (s, co) = (omega * k as f64 * dt).sin_cos();
+                    (sum.0 + p * co, sum.1 - p * s)
+                })
+            };
+            let (a, b) = (at(&open), at(&closed));
+            // open / closed = (zeta - 1) / (zeta + 1).
+            let square = b.0 * b.0 + b.1 * b.1;
+            let got = (
+                (a.0 * b.0 + a.1 * b.1) / square,
+                (a.1 * b.0 - a.0 * b.1) / square,
+            );
+            let (re, im) = load.impedance(ka);
+            let under = (re + 1.0).powi(2) + im * im;
+            let theory = ((re * re + im * im - 1.0) / under, 2.0 * im / under);
+            let size = got.0.hypot(got.1) - theory.0.hypot(theory.1);
+            let turn =
+                (got.1 * theory.0 - got.0 * theory.1).atan2(got.0 * theory.0 + got.1 * theory.1);
+            let ends = turn / (2.0 * ka);
+            println!("flanged {flanged}, ka {ka}: |R| off by {size:.4}, end by {ends:.4} a");
+            assert!(size.abs() <= 0.02 && ends.abs() <= 0.05, "{size} {ends}");
+        }
+    }
+}
+
+/// A steady stream feels no load: it leaves at the outside pressure.
+#[test]
+fn a_steady_stream_leaves_a_radiating_end_at_the_outside_pressure() {
+    let n = 50;
+    let mut duct = GasDuct::new(1.0, &areas(n, |_| 0.008), AIR);
+    duct.set_boundary(End::Left, open(1.3 * P0, 300.0));
+    duct.set_boundary(End::Right, open(P0, 300.0));
+    duct.set_radiation(End::Right, false);
+    for _ in 0..5000 {
+        duct.step(2e-5).unwrap();
+    }
+    assert!(duct.end_state(End::Right).velocity > 50.0);
+    assert_close(
+        duct.end_state(End::Right).pressure,
+        P0,
+        1e-4,
+        "exit pressure",
+    );
+}

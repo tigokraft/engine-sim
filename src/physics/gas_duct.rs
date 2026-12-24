@@ -19,6 +19,7 @@
 mod gas;
 mod isa;
 mod kernel;
+pub mod mouth_load;
 pub(crate) mod porous;
 mod source;
 
@@ -32,6 +33,9 @@ use isa::Isa;
 #[cfg(test)]
 use kernel::monotonised_central;
 use kernel::{Factors, Quad, Side, WallTerms};
+use mouth_load::{MouthLoad, Radiator};
+
+use super::gas_junction::{bracketed_root, secant};
 
 /// Default fraction of the CFL limit a substep may use.
 pub(super) const DEFAULT_CFL: f64 = 0.8;
@@ -137,9 +141,11 @@ impl End {
 pub enum Boundary {
     /// A rigid wall.
     Closed,
-    /// An ideal open end onto a still reservoir. The reservoir pressure is
-    /// imposed on the end face itself, so there is no end correction: a caller
-    /// wanting one lengthens the duct. Outflow keeps the duct's entropy and
+    /// An open end onto a still reservoir. By itself the reservoir pressure is
+    /// imposed on the end face, an ideal pressure release;
+    /// [`GasDuct::set_radiation`] adds to it the reaction of the air outside,
+    /// which is what gives a mouth its end correction and takes the radiated
+    /// sound out of the pipe. Outflow keeps the duct's entropy and
     /// chokes at Mach 1; inflow expands isentropically from the reservoir.
     Open {
         /// Reservoir pressure [Pa].
@@ -253,6 +259,10 @@ pub struct GasDuct {
     /// End face states of the substep being tried.
     trial_end_state: [Primitive; 2],
     end_flux: [Flux; 2],
+    /// The load of the outside air on an open end that radiates.
+    radiation: [Option<Radiator>; 2],
+    /// Length of the substep being tried [s].
+    substep: f64,
     wall: Wall,
     /// Ends whose flux is supplied by a network.
     coupled: [bool; 2],
@@ -325,6 +335,8 @@ impl GasDuct {
             end_state: [Primitive::default(); 2],
             trial_end_state: [Primitive::default(); 2],
             end_flux: [Flux::default(); 2],
+            radiation: [None; 2],
+            substep: 0.0,
             wall: Wall::default(),
             coupled: [false; 2],
             fallbacks: 0,
@@ -354,6 +366,31 @@ impl GasDuct {
     pub fn set_boundary(&mut self, end: End, boundary: Boundary) {
         self.boundary[end as usize] = boundary;
         self.end_state[end as usize] = self.cell(self.end_cell(end));
+    }
+
+    /// Makes an open end a mouth in the open air: the pressure outside its
+    /// face is the reservoir's plus the reaction of the [`MouthLoad`], on a
+    /// circle of the face's area. The load starts at rest.
+    ///
+    /// # Panics
+    ///
+    /// If the end has no [`Boundary::Open`].
+    pub fn set_radiation(&mut self, end: End, flanged: bool) {
+        let Boundary::Open {
+            pressure,
+            temperature,
+            burned_fraction: y,
+        } = self.boundary[end as usize]
+        else {
+            panic!("only an open end radiates");
+        };
+        let radius = (self.face_area(end) / std::f64::consts::PI).sqrt();
+        self.radiation[end as usize] = Some(Radiator::new(
+            MouthLoad::of(flanged),
+            radius,
+            self.gas.density(pressure, temperature, y),
+            (self.gas.gamma(temperature, y) * self.gas.r(y) * temperature).sqrt(),
+        ));
     }
 
     pub fn set_wall(&mut self, wall: Wall) {
@@ -579,6 +616,7 @@ impl GasDuct {
     /// Half-step face states, and the fluxes through every face that is not
     /// coupled to something outside the duct.
     pub(super) fn reconstruct(&mut self, h: f64) {
+        self.substep = h;
         for end in [End::Left, End::Right] {
             if !self.is_coupled(end) {
                 let ghost = self.ghost(end);
@@ -701,6 +739,17 @@ impl GasDuct {
     /// Accepts the update last tried by [`settle`](Self::settle).
     pub(super) fn commit(&mut self, h: f64) {
         self.end_state = self.trial_end_state;
+        for end in [End::Left, End::Right] {
+            // The gas in the last cell, not on the face: the face's jumps from
+            // the duct's to the reservoir's with the sign of the velocity, so
+            // a pipe at rest would settle its load by rounding noise.
+            let cell = self.cell(self.end_cell(end));
+            let u = end.outward() * self.end_state[end as usize].velocity;
+            let open = matches!(self.boundary[end as usize], Boundary::Open { .. });
+            if let (true, Some(radiator)) = (open, &mut self.radiation[end as usize]) {
+                radiator.advance(h, u, cell.density, self.gas.sound_speed(&cell));
+            }
+        }
         let Wall {
             friction_factor,
             heat_transfer_coefficient,
@@ -878,16 +927,7 @@ impl GasDuct {
                 temperature,
                 burned_fraction,
             } => {
-                let reservoir = Primitive {
-                    density: self.gas.density(pressure, temperature, burned_fraction),
-                    velocity: 0.0,
-                    pressure,
-                    burned_fraction,
-                };
-                let last = -end.outward() * self.end_state[end as usize].velocity;
-                let out = departing(&self.gas, &inside, pressure, end.outward());
-                let face =
-                    Still::new(&self.gas, reservoir).open_end(&inside, end.outward(), last, out);
+                let face = self.open_face(&inside, end, pressure, temperature, burned_fraction);
                 (physical_flux(&self.gas, &face, area), face)
             }
             Boundary::Flux(flux) => (flux, inside.w),
@@ -895,6 +935,56 @@ impl GasDuct {
         let face = self.end_face_index(end);
         self.flux.set(face, flux.as_array());
         self.trial_end_state[end as usize] = state;
+    }
+
+    /// The face state of an open end. Behind a radiating mouth the outside
+    /// pressure depends on the velocity it gives, `q = p + rest + resistance
+    /// u(q)`, and the two are solved together: `u` falls as `q` rises, so there
+    /// is one root.
+    fn open_face(
+        &self,
+        inside: &State,
+        end: End,
+        pressure: f64,
+        temperature: f64,
+        burned_fraction: f64,
+    ) -> Primitive {
+        let gas = &self.gas;
+        let outward = end.outward();
+        let last = -outward * self.end_state[end as usize].velocity;
+        let against = |pressure: f64| {
+            let reservoir = Primitive {
+                density: gas.density(pressure, temperature, burned_fraction),
+                velocity: 0.0,
+                pressure,
+                burned_fraction,
+            };
+            let out = departing(gas, inside, pressure, outward);
+            Still::new(gas, reservoir).open_end(inside, outward, last, out)
+        };
+        let Some(radiator) = &self.radiation[end as usize] else {
+            return against(pressure);
+        };
+        let (resistance, rest) = radiator.over(self.substep);
+        // A mouth cannot pull the air outside down to nothing.
+        let floor = 0.1 * pressure;
+        let mismatch = |q: f64| {
+            let u = outward * against(q.max(floor)).velocity;
+            pressure + rest - q + resistance * u
+        };
+        let impedance = (inside.gamma * inside.w.pressure * inside.w.density).sqrt();
+        let guess = (pressure + rest - resistance * last).max(floor);
+        let mut slope = -1.0 - resistance / impedance;
+        let tolerance = 1e-9 * pressure;
+        let q = secant(guess, &mut slope, tolerance, mismatch).unwrap_or_else(|| {
+            bracketed_root(
+                floor,
+                2.0 * pressure.max(inside.w.pressure),
+                tolerance,
+                mismatch,
+            )
+        });
+        against(q.max(floor))
     }
 }
 

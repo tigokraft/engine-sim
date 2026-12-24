@@ -25,7 +25,6 @@
 //!   ambient pressure.
 
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
-use crate::audio::radiation::end_correction;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::gas_junction::{GasNetwork, Port};
@@ -128,17 +127,20 @@ impl Builder {
         (STUB_CELLS as f64 * self.grid.cell_length).min(0.5 * length)
     }
 
-    fn open(&mut self, id: usize) {
+    /// Opens a duct's right end to the air, which lengthens it acoustically
+    /// and takes the sound out of it.
+    fn open(&mut self, id: usize, flanged: bool) {
         let boundary = Boundary::Open {
             pressure: self.ambient.pressure,
             temperature: self.ambient.temperature,
             burned_fraction: 0.0,
         };
-        self.network.duct_mut(id).set_boundary(End::Right, boundary);
+        let duct = self.network.duct_mut(id);
+        duct.set_boundary(End::Right, boundary);
+        duct.set_radiation(End::Right, flanged);
     }
 
-    /// A duct to the open air, `section.length` long before the end
-    /// correction, with a filter of `resistance` one stub along it. Returns the
+    /// A duct to the open air, `section.length` long, with a filter of `resistance` one stub along it. Returns the
     /// end still to be connected and the duct that is the mouth.
     fn inlet(
         &mut self,
@@ -146,7 +148,7 @@ impl Builder {
         flanged: bool,
         resistance: Option<f64>,
     ) -> (Port, usize) {
-        let length = section.length + end_correction(0.5 * bore(section.area), flanged);
+        let length = section.length;
         let wall = section.wall_temperature;
         let (from, mouth) = match resistance {
             Some(resistance) => {
@@ -165,7 +167,7 @@ impl Builder {
                 (mouth, mouth)
             }
         };
-        self.open(mouth);
+        self.open(mouth, flanged);
         ((from, End::Left), mouth)
     }
 }
@@ -218,18 +220,13 @@ pub fn build(
         runners.push(runner);
         let mut end = runner;
         if individual {
-            let beyond = if open_trumpets {
-                stub + end_correction(0.5 * bore(spec.area), intake.trumpet_flanged)
-            } else {
-                stub
-            };
-            end = b.duct(beyond, spec.area, share, wall);
+            end = b.duct(stub, spec.area, share, wall);
             throttles.push(
                 b.network
                     .add_restriction((runner, End::Right), (end, End::Left)),
             );
             if open_trumpets {
-                b.open(end);
+                b.open(end, intake.trumpet_flanged);
                 mouths.push(end);
             }
         }
@@ -278,13 +275,7 @@ pub fn build(
             let inner = b.duct(stub, area, 1.0, warm);
             ends.push((inner, End::Left));
             chamber = Some(b.network.add_junction(plenum_volume, &ends));
-            let fitted = !forced && (intake.airbox.is_some() || intake.snorkel.is_some());
-            let beyond = if forced || fitted {
-                stub
-            } else {
-                stub + end_correction(0.5 * throat, intake.trumpet_flanged)
-            };
-            let outer = b.duct(beyond, area, 1.0, warm);
+            let outer = b.duct(stub, area, 1.0, warm);
             throttles.push(
                 b.network
                     .add_restriction((inner, End::Right), (outer, End::Left)),
@@ -300,7 +291,7 @@ pub fn build(
                         mouths.push(mouth);
                     }
                     (None, None) => {
-                        b.open(outer);
+                        b.open(outer, intake.trumpet_flanged);
                         mouths.push(outer);
                     }
                     (airbox, snorkel) => {

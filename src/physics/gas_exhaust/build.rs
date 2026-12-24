@@ -39,7 +39,6 @@
 //!   the ambient pressure, so it reflects everything. The loss to radiation is
 //!   missing inside the pipe.
 
-use crate::audio::radiation::end_correction;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
 use crate::physics::gas_elements::channel_diameter;
 use crate::physics::gas_junction::{GasNetwork, Port};
@@ -484,7 +483,6 @@ pub fn build(
     // Turbine, secondaries and the silencers each bank has to itself, then a
     // shared muffler if there is one, and what follows it on each way out.
     let tail = exhaust.tailpipe;
-    let mouth = end_correction(0.5 * tail.diameter(), exhaust.tailpipe_flanged);
     let bypass = open_cutout && exhaust.cutout_fitted;
     let silencers: &[Silencer] = if bypass { &[] } else { &exhaust.silencers };
     let shared = silencers
@@ -550,7 +548,7 @@ pub fn build(
         for silencer in after {
             b.silencer(pending, silencer, outlet, cool);
         }
-        let id = b.pipe(pending, tail.length + mouth, tail.area, Station::Tail, cool);
+        let id = b.pipe(pending, tail.length, tail.area, Station::Tail, cool);
         for info in &mut b.ducts[first..] {
             info.share = 1.0 / mouths as f64;
         }
@@ -562,6 +560,10 @@ pub fn build(
                 burned_fraction: 0.0,
             },
         );
+        // The air outside lengthens the pipe and takes the sound out of it.
+        b.network
+            .duct_mut(id)
+            .set_radiation(End::Right, exhaust.tailpipe_flanged);
         b.entries.push((id, End::Right));
         tailpipes.push(id);
     }
