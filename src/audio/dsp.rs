@@ -1042,9 +1042,9 @@ pub struct SynthConfig {
     /// Where the listener stands and what surrounds them.
     pub listening: Listening,
     /// Whether the car's body stands around the engine, between its sources and
-    /// the listener. On for every real car. Off for a test of what the engine
-    /// itself makes: the level the listener hears is then the source's own,
-    /// not what the body lets through.
+    /// the listener. The body belongs to the scene, not the engine, so it is
+    /// off here and everything that renders for a listener switches it on;
+    /// without it the level heard is the source's own.
     pub car_around_engine: bool,
 }
 
@@ -1143,7 +1143,7 @@ impl SynthConfig {
                 AperturePositions::front_engine_single()
             },
             listening: Listening::default(),
-            car_around_engine: true,
+            car_around_engine: false,
         }
     }
 

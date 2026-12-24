@@ -241,6 +241,7 @@ impl EnginePreset {
         config.structure = config.structure.with_bore_spacing(self.bore_spacing);
         config.aperture_positions = self.aperture_positions.clone();
         config.listening = self.listening;
+        config.car_around_engine = true;
         config
     }
 

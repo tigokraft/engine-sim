@@ -25,7 +25,10 @@
 //!
 //! let mut block = EngineBlock::cross_plane_v8(Environment::default());
 //! // The stream replaces `sample_rate` with whatever the device negotiates.
-//! let mut audio = EngineAudio::start(SynthConfig::from_block(&block, 48_000.0))?;
+//! let mut config = SynthConfig::from_block(&block, 48_000.0);
+//! // Heard from outside, so the car stands round the engine.
+//! config.car_around_engine = true;
+//! let mut audio = EngineAudio::start(config)?;
 //! let mut source = SnapshotSource::new(&block);
 //!
 //! let (dt, rpm) = (1.0 / 240.0, 3_000.0);

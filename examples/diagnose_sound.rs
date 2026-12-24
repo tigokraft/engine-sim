@@ -108,7 +108,8 @@ fn main() -> Result<()> {
         },
     );
 
-    let default_cfg = SynthConfig::from_block(&base_block, FS);
+    let mut default_cfg = SynthConfig::from_block(&base_block, FS);
+    default_cfg.car_around_engine = true;
     let layers = [
         ("Full Mix (Default)", 1.0, 1.0, 1.0, 1.0, 1.0, true),
         ("Exhaust Only", 1.0, 0.0, 0.0, 0.0, 0.0, true),
@@ -210,7 +211,8 @@ fn main() -> Result<()> {
     );
 
     // Run 0.5s of normal, then 0.5s of cut
-    let cfg = SynthConfig::from_block(&cut_block, FS);
+    let mut cfg = SynthConfig::from_block(&cut_block, FS);
+    cfg.car_around_engine = true;
     let mut synth = EngineSynth::new(cfg);
     synth.set_snapshot(&normal_snap);
 

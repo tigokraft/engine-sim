@@ -128,6 +128,7 @@ fn run_live(preset: EnginePreset, seconds: f64, gain: f64) -> Result<()> {
     let mut config = SynthConfig::from_block(&block, 48_000.0).with_induction(preset.induction);
     config.master_gain *= gain;
     config.listening = preset.listening;
+    config.car_around_engine = true;
 
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
     let info = audio.info().clone();

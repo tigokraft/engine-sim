@@ -330,7 +330,8 @@ fn main() -> Result<()> {
         block.update(dt, IDLE_RPM);
     }
 
-    let config = SynthConfig::from_block(&block, 48_000.0).with_induction(DEMO_INDUCTION);
+    let mut config = SynthConfig::from_block(&block, 48_000.0).with_induction(DEMO_INDUCTION);
+    config.car_around_engine = true;
     let source = SnapshotSource::with_induction(&block, DEMO_INDUCTION);
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
     let info = audio.info().clone();

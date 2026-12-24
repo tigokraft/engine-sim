@@ -1252,6 +1252,15 @@ fn a_presets_shaft_and_its_voice_always_agree() {
 }
 
 #[test]
+fn the_shipping_configuration_has_the_car_around_the_engine() {
+    for preset in EnginePreset::catalogue() {
+        let block = preset.block(Environment::default());
+        let config = preset.synth_config(&block, 48_000.0);
+        assert!(config.car_around_engine, "{}", preset.name);
+    }
+}
+
+#[test]
 fn induction_hardware_is_fitted_across_presets() {
     let v8 = EnginePreset::cross_plane_v8();
     assert!(
