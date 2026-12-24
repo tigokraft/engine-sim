@@ -41,8 +41,8 @@
 //!   intake noise ── bandpass(m_dot, throttle) ───────────────> centre ──┐
 //!   turbo whistle + surge flutter ──[if fitted]──────────────> centre ──┤
 //!   valvetrain clicks + FMEP rumble ──┐                                 │
-//!   gas force per cylinder ──> casting and bending block ──> centre ──┤
-//!   knock burst ──────────────────────┘    (bending, pan, bore walls)   │
+//!   gas force, knock and seatings ──> casting and block ────> centre ──┤
+//!   starter ──────────────────────────┘    (bending, pan, bore walls)   │
 //!                                                                       ▼
 //!                                    DC block ─> soft clip ─> out
 //! ```
@@ -101,7 +101,7 @@ use crate::audio::impacts::{
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
-use crate::audio::structure::{combustion_drive, shaking_drive, StructuralPath, StructuralSpec};
+use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
 use crate::physics::burn;
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
@@ -3137,10 +3137,9 @@ pub const KNOCK_Q: f32 = 20.0;
 /// light knock lands at a couple of bar and a heavy one at the top of the range,
 /// which is where the audible band of the phenomenon is.
 ///
-/// What matters structurally is that it is a *pressure with a frequency*: the
-/// wall is driven by the product of the two, so the same oscillation ringing at
-/// 6 kHz in a small bore hammers the block harder than at 4 kHz in a large one.
-/// That is why a small engine's knock sounds so much sharper than a big one's.
+/// The head feels it as a force, the pressure over the bore. The force of a
+/// first transverse mode nets to nothing over a whole round face, so this is
+/// an upper bound.
 pub const KNOCK_PRESSURE_AMPLITUDE: f32 = 1.5e6;
 
 /// Resonances of burned gas ringing inside the cylinder bore cavity.
@@ -3154,8 +3153,8 @@ pub const KNOCK_PRESSURE_AMPLITUDE: f32 = 1.5e6;
 /// The voice is excited on cylinder firing events by a noise burst whose
 /// amplitude scales with how far past 1.0 the Livengood-Wu knock integral went,
 /// decaying in 2-5 ms. Its output is a normalised pressure oscillation inside
-/// the bore, and it reaches the listener only through
-/// [`crate::audio::structure`] — knock is a sound heard *through the block*, and
+/// the bore, and it reaches the listener only through the head casting
+/// ([`crate::audio::impacts`]) — knock is a sound heard *through the block*, and
 /// none of it goes out of the exhaust port, which is shut when it happens.
 #[derive(Debug, Clone)]
 pub struct KnockVoice {
@@ -3457,11 +3456,8 @@ pub struct EngineSynth {
     clipper: [OversampledClipper; 2],
     /// The block as a radiating body: modes of the casting, pan and bore walls.
     structure: StructuralPath,
-    /// Structural drive per unit of knock voice output [-].
-    ///
-    /// Recomputed at the control rate because it follows the knock mode
-    /// frequency, which follows bore and charge temperature.
-    knock_scale: f32,
+    /// The cylinder the knock voice was last struck in.
+    knocking: usize,
     /// What each cylinder's burn phasing this cycle adds to the pressure
     /// slope over the cycle [Pa/cycle].
     burn_change: Vec<[f32; CYCLE_TABLE]>,
@@ -3752,7 +3748,7 @@ impl EngineSynth {
             // is filled in by being *radiated*, from a body the combustion is
             // hammering, rather than by an equaliser sitting on the exhaust.
             structure: StructuralPath::new(fs, &config.structure.modes()),
-            knock_scale: 0.0,
+            knocking: 0,
             burn_change: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             gas_force: vec![0.0; config.cylinders.len()],
             force_gate: vec![0.0; config.cylinders.len()],
@@ -4031,13 +4027,6 @@ impl EngineSynth {
         self.intake_network.set_throttle(throttle);
         self.knock
             .tune(self.snapshot.bore, gamma, gas_constant, temperature);
-        // What the bore wall feels is the rate of the knock oscillation, so the
-        // voice's normalised output becomes a structural drive by way of its own
-        // frequency and the amplitude a knocking cycle actually reaches.
-        self.knock_scale = combustion_drive(
-            TAU * self.knock.mode_frequencies()[0] * KNOCK_PRESSURE_AMPLITUDE,
-            self.config.structure.bore as f32,
-        );
         // Nothing to tune on an atmospheric engine: the voice is left cold and
         // never asked for a sample, rather than run at a level of zero.
         if self.config.turbo.is_some() {
@@ -4189,6 +4178,7 @@ impl EngineSynth {
             let ahead = (tap.evo_phase - previous).rem_euclid(1.0);
             if ahead < increment && alive {
                 self.knock.trigger();
+                self.knocking = index;
                 if self.snapshot.anti_lag {
                     // Anti-lag pops are periodic and locked to firing rather
                     // than the Poisson cut process `BackfireVoice` runs, and
@@ -4543,7 +4533,7 @@ impl EngineSynth {
             None => 0.0,
         };
         self.intake_network.step(&self.intake_excitations);
-        // Reciprocating inertia, the mechanical rig and knock all
+        // Reciprocating inertia, the mechanical rig and the starter all
         // arrive at the block as one force, because the block cannot tell them
         // apart: a skirt landing on a bore, a flame front arriving at the
         // piston crown and a piston reversing at the top of its stroke are all
@@ -4553,8 +4543,7 @@ impl EngineSynth {
         // there is one structure, not four.
         let drive = shaking_drive(shake)
             + self.mechanical.process(&mut self.noise) * self.config.mechanical_level as f32
-            + self.starter.process(&mut self.noise) * self.config.starter_level as f32
-            + self.knock.process(&mut self.noise) * self.knock_scale;
+            + self.starter.process(&mut self.noise) * self.config.starter_level as f32;
         // Valve seatings and the gas force come out in pascals: seatings and
         // the head's share above the crossover from the casting, the bending
         // of the whole block below it.
@@ -4567,6 +4556,20 @@ impl EngineSynth {
             self.gas_force.iter().zip(&mut self.head_pass).enumerate()
         {
             self.head_forces[cylinder * POINTS_PER_CYLINDER + BORE_CENTRE] += pass.process(force);
+        }
+        // Knock is a pressure in the chamber like any other, so it pushes on
+        // the same head: its amplitude over the whole bore.
+        let bore = self.config.structure.bore as f32;
+        let knock = self.knock.process(&mut self.noise)
+            * KNOCK_PRESSURE_AMPLITUDE
+            * std::f32::consts::FRAC_PI_4
+            * bore
+            * bore;
+        if let Some(force) = self
+            .head_forces
+            .get_mut(self.knocking * POINTS_PER_CYLINDER + BORE_CENTRE)
+        {
+            *force += knock;
         }
         let casing = (self.config.structure_level / STRUCTURE_LEVEL) as f32;
         let struck = (self.casting.process(&self.head_forces)
