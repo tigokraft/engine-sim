@@ -4,6 +4,9 @@ Rust real-time engine simulator: a 0D thermodynamic solver whose output is
 synthesised into audio. `src/physics` solves the cycle, `src/audio` turns it into
 sound, `src/ui` draws it, `src/bench` holds the engine catalogue.
 
+The current plan is [docs/PHYSICS_PLAN.md](docs/PHYSICS_PLAN.md); it comes first where an older plan
+disagrees.
+
 The implementation roadmap lives in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 Read the stage you are working on before touching code; each stage carries its own
 prompt, file list, formulas and required tests.

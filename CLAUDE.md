@@ -1,6 +1,7 @@
 # Claude Code
 
 Canonical working agreement: [AGENTS.md](AGENTS.md).
+Physics plan (comes first): [docs/PHYSICS_PLAN.md](docs/PHYSICS_PLAN.md).
 Implementation roadmap: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 Timbre roadmap: [docs/TIMBRE_PLAN.md](docs/TIMBRE_PLAN.md).
 Mechanism roadmap: [docs/MECHANISM_PLAN.md](docs/MECHANISM_PLAN.md).

@@ -1,3 +1,5 @@
+> [PHYSICS_PLAN.md](PHYSICS_PLAN.md) comes first where the two disagree.
+
 # Timbre plan
 
 A second plan, narrower than [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
