@@ -3,17 +3,83 @@
 //! Every button sends the command its key sends, so the window and the terminal
 //! dashboard stay in step. Each button's hover text names its key.
 
-use eframe::egui::{Button, Color32, RichText, Ui, Vec2};
+use eframe::egui::{self, Button, Color32, Key, RichText, Ui, Vec2};
 use rust_engine_sim::bench::DynoMode;
 use rust_engine_sim::physics::control::{CylinderHealth, LimiterCut, LimiterMode};
 use rust_engine_sim::ui::telemetry::{Command, Telemetry};
 
 use crate::bench::row;
 
+/// Keys that send a command when pressed, and the command each sends.
+///
+/// Held-pedal keys and the engine step keys `[` and `]` are not here: the pedal
+/// is a level, not a press, and the engine step wraps around the catalogue.
+pub const KEYS: [(Key, Command); 16] = [
+    (Key::E, Command::StartEngine),
+    (Key::Space, Command::ToggleCut),
+    (Key::M, Command::ToggleMute),
+    (Key::G, Command::ToggleExhaust),
+    (Key::P, Command::TriggerDynoPull),
+    (Key::H, Command::ToggleRpmHold),
+    (Key::Plus, Command::AdjustHeldRpm(100.0)),
+    (Key::Equals, Command::AdjustHeldRpm(100.0)),
+    (Key::Minus, Command::AdjustHeldRpm(-100.0)),
+    (Key::J, Command::TrimSpark(1.0)),
+    (Key::K, Command::TrimSpark(-1.0)),
+    (Key::U, Command::TrimAfr(0.2)),
+    (Key::I, Command::TrimAfr(-0.2)),
+    (Key::R, Command::ResetTrims),
+    (Key::L, Command::CycleLimiterMode),
+    (Key::C, Command::CycleLimiterCut),
+];
+
 /// Cylinder button fill when the cylinder is healthy.
 const LIT: Color32 = Color32::from_rgb(60, 140, 90);
 /// Cylinder button fill when the cylinder is failed.
 const DIM_RED: Color32 = Color32::from_rgb(120, 45, 45);
+
+/// The commands whose keys were pressed this frame.
+pub fn pressed(input: &egui::InputState) -> Vec<Command> {
+    KEYS.iter()
+        .filter(|(key, _)| input.key_pressed(*key))
+        .map(|(_, command)| *command)
+        .collect()
+}
+
+/// The index `delta` places from `current` in a list of `count`, wrapping at both ends.
+///
+/// `None` for an empty list, so there is nothing to step to.
+pub fn step_index(current: usize, delta: isize, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let count = count as isize;
+    let next = (current as isize + delta).rem_euclid(count);
+    usize::try_from(next).ok()
+}
+
+/// The limiter strategy as the button shows it.
+pub fn limiter_mode_label(mode: LimiterMode) -> &'static str {
+    match mode {
+        LimiterMode::HardCut => "hard cut",
+        LimiterMode::SoftCut => "soft cut",
+        LimiterMode::RotatingStutter => "rotating",
+    }
+}
+
+/// The limiter cut mechanism as the button shows it.
+pub fn limiter_cut_label(cut: LimiterCut) -> &'static str {
+    match cut {
+        LimiterCut::Spark => "spark",
+        LimiterCut::Fuel => "fuel",
+        LimiterCut::None => "none",
+    }
+}
+
+/// Whether a cylinder has both its spark and its fuel.
+pub fn is_healthy(health: CylinderHealth) -> bool {
+    health.spark_ok && health.fuel_ok
+}
 
 /// The dyno section: the two modes, the held speed and the absorber torque.
 pub fn dyno(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
@@ -73,7 +139,12 @@ pub fn tuning(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
             commands.push(Command::TrimSpark(1.0));
         }
     });
-    row(ui, "mixture trim", format!("{:+.2}", telemetry.afr_trim), "");
+    row(
+        ui,
+        "mixture trim",
+        format!("{:+.2}", telemetry.afr_trim),
+        "",
+    );
     ui.horizontal(|ui| {
         if ui.button("-").on_hover_text("Key I").clicked() {
             commands.push(Command::TrimAfr(-0.2));
@@ -103,24 +174,6 @@ pub fn tuning(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
     }
 }
 
-/// The limiter strategy as the button shows it.
-pub fn limiter_mode_label(mode: LimiterMode) -> &'static str {
-    match mode {
-        LimiterMode::HardCut => "hard cut",
-        LimiterMode::SoftCut => "soft cut",
-        LimiterMode::RotatingStutter => "rotating",
-    }
-}
-
-/// The limiter cut mechanism as the button shows it.
-pub fn limiter_cut_label(cut: LimiterCut) -> &'static str {
-    match cut {
-        LimiterCut::Spark => "spark",
-        LimiterCut::Fuel => "fuel",
-        LimiterCut::None => "none",
-    }
-}
-
 /// The cylinder section: one numbered switch per cylinder, lit when healthy.
 pub fn cylinders(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>) {
     ui.label(RichText::new("Cylinders").strong());
@@ -143,11 +196,6 @@ pub fn cylinders(ui: &mut Ui, telemetry: &Telemetry, commands: &mut Vec<Command>
     });
 }
 
-/// Whether a cylinder has both its spark and its fuel.
-pub fn is_healthy(health: CylinderHealth) -> bool {
-    health.spark_ok && health.fuel_ok
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +208,21 @@ mod tests {
         assert_eq!(limiter_cut_label(LimiterCut::Spark), "spark");
         assert_eq!(limiter_cut_label(LimiterCut::Fuel), "fuel");
         assert_eq!(limiter_cut_label(LimiterCut::None), "none");
+    }
+
+    #[test]
+    fn stepping_wraps_at_both_ends() {
+        assert_eq!(step_index(0, -1, 5), Some(4));
+        assert_eq!(step_index(4, 1, 5), Some(0));
+        assert_eq!(step_index(2, 1, 5), Some(3));
+        assert_eq!(step_index(2, -1, 5), Some(1));
+        assert_eq!(step_index(0, 1, 1), Some(0));
+    }
+
+    #[test]
+    fn stepping_an_empty_list_goes_nowhere() {
+        assert_eq!(step_index(0, 1, 0), None);
+        assert_eq!(step_index(0, -1, 0), None);
     }
 
     #[test]

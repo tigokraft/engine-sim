@@ -43,6 +43,9 @@ pub struct Bench {
     /// Last pedal position sent to the engine.
     sent: f64,
     hold: bool,
+    /// Whether the engine list was open at the end of the last frame. Command keys
+    /// stand down while it is, because the list owns the keyboard then.
+    picker_open: bool,
     shot: Option<Shot>,
     /// Set when the picture could not be saved; read after the window closes.
     failure: Arc<Mutex<Option<String>>>,
@@ -73,6 +76,7 @@ impl Bench {
             pedal: pinned.unwrap_or(0.0),
             sent: 0.0,
             hold: pinned.is_some(),
+            picker_open: false,
             shot,
             failure,
         }
@@ -150,36 +154,32 @@ impl eframe::App for Bench {
         self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
         self.analyzer.update(self.scope.as_mut(), dt as f32);
-        let (pedal_key, start, cut, mute, exhaust, pull) = ui.input(|i| {
-            (
-                i.key_down(Key::W) || i.key_down(Key::ArrowUp),
-                i.key_pressed(Key::E),
-                i.key_pressed(Key::Space),
-                i.key_pressed(Key::M),
-                i.key_pressed(Key::G),
-                i.key_pressed(Key::P),
-            )
+        let picker_open = self.picker_open;
+        let (pedal_key, mut commands, step) = ui.input(|i| {
+            let pedal_key = i.key_down(Key::W) || i.key_down(Key::ArrowUp);
+            if picker_open {
+                return (pedal_key, Vec::new(), 0);
+            }
+            let step = if i.key_pressed(Key::OpenBracket) {
+                -1
+            } else if i.key_pressed(Key::CloseBracket) {
+                1
+            } else {
+                0
+            };
+            (pedal_key, controls::pressed(i), step)
         });
         if pedal_key || !self.hold {
             self.pedal = throttle::ramp(self.pedal, dt, pedal_key);
         }
-
-        let mut commands = Vec::new();
-        if start {
-            commands.push(Command::StartEngine);
+        if step != 0 {
+            if let Some(index) =
+                controls::step_index(self.telemetry.preset, step, self.presets.len())
+            {
+                commands.push(Command::SelectPreset(index));
+            }
         }
-        if cut {
-            commands.push(Command::ToggleCut);
-        }
-        if mute {
-            commands.push(Command::ToggleMute);
-        }
-        if exhaust {
-            commands.push(Command::ToggleExhaust);
-        }
-        if pull {
-            commands.push(Command::TriggerDynoPull);
-        }
+        let mut picker_now = false;
 
         let telemetry = &self.telemetry;
         let presets = &self.presets;
@@ -187,7 +187,7 @@ impl eframe::App for Bench {
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut chosen = telemetry.preset;
-                egui::ComboBox::from_id_salt("engine")
+                let picker = egui::ComboBox::from_id_salt("engine")
                     .width(200.0)
                     .selected_text(telemetry.preset_name.as_str())
                     .show_ui(ui, |ui| {
@@ -195,18 +195,19 @@ impl eframe::App for Bench {
                             ui.selectable_value(&mut chosen, index, *name);
                         }
                     });
+                picker_now = egui::ComboBox::is_open(ui.ctx(), picker.response.id);
                 if chosen != telemetry.preset {
                     commands.push(Command::SelectPreset(chosen));
                 }
-                if ui.button("Start").clicked() {
+                if ui.button("Start").on_hover_text("Key E").clicked() {
                     commands.push(Command::StartEngine);
                 }
                 let cut_button = egui::Button::new("Cut ignition").selected(telemetry.manual_cut);
-                if ui.add(cut_button).clicked() {
+                if ui.add(cut_button).on_hover_text("Key Space").clicked() {
                     commands.push(Command::ToggleCut);
                 }
                 let mute_button = egui::Button::new("Mute").selected(telemetry.muted);
-                if ui.add(mute_button).clicked() {
+                if ui.add(mute_button).on_hover_text("Key M").clicked() {
                     commands.push(Command::ToggleMute);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -237,6 +238,7 @@ impl eframe::App for Bench {
         if let Some(position) = set {
             self.pedal = position;
         }
+        self.picker_open = picker_now;
         self.send_pedal();
         for command in commands {
             self.send(command);
