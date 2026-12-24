@@ -647,10 +647,10 @@ mod tests {
     fn repeated_dry_spells_keep_the_waveguide_on() {
         let (mut ring, mut tap) = tap();
         for _ in 0..STRIKES {
-            for _ in 0..1_000 {
+            for _ in 0..2_000 {
                 ring.push([0.5; MAX_BANKS]).unwrap();
             }
-            for _ in 0..2_000 {
+            for _ in 0..3_000 {
                 tap.mix(&mut [0.0], 1.0, &[0.0]);
             }
         }
