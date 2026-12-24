@@ -290,6 +290,9 @@ fn simulation_thread(
             match commands.try_recv() {
                 Ok(Command::Quit) => quit = true,
                 Ok(Command::Throttle(delta)) => rig.driveline.nudge_throttle(delta),
+                Ok(Command::SetThrottle(position)) => {
+                    rig.driveline.throttle_target = position.clamp(0.0, 1.0);
+                }
                 Ok(Command::ToggleCut) => {
                     // A toggle, not a hold: terminals report key presses, not a
                     // key being held down, so tracking it as a hold would either
@@ -683,6 +686,22 @@ mod tests {
             assert!(Instant::now() < limit, "the telemetry never changed");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// An exact pedal position is clamped into travel, not passed through.
+    #[test]
+    fn set_throttle_is_clamped_to_the_pedal() {
+        let session = Session::start().expect("the thread starts");
+        let _ = session.commands().send(Command::SetThrottle(2.0));
+        wait_for(&session, |t| t.throttle_target == 1.0);
+        let _ = session.commands().send(Command::SetThrottle(-1.0));
+        wait_for(&session, |t| t.throttle_target == 0.0);
+        let (done, stopped) = mpsc::channel();
+        thread::spawn(move || done.send(session.stop()));
+        stopped
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the session stops")
+            .expect("the thread ends cleanly");
     }
 
     /// Runs with or without a sound device: the audio either opens or is

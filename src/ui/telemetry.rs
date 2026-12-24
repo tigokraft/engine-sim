@@ -36,6 +36,8 @@ pub type SharedTelemetry = Arc<Mutex<Telemetry>>;
 pub enum Command {
     /// Move the pedal by a delta, clamped into `0..=1` at the far end.
     Throttle(f64),
+    /// Set the pedal target to an exact position, clamped into `0..=1`.
+    SetThrottle(f64),
     /// Toggle the driver's ignition cut (launch control / two-step).
     ToggleCut,
     /// Load catalogue entry `n`, rebuilding the block and the audio stream.
