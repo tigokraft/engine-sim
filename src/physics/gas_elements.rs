@@ -291,6 +291,10 @@ impl Lining {
 struct Monolith {
     duct: usize,
     resistivity: f64,
+    /// Momentum taken from each cell in a substep, and nothing of the rest
+    /// [kg m/s].
+    momentum: Vec<f64>,
+    none: Vec<f64>,
 }
 
 /// The elements fitted to a network's ducts.
@@ -306,10 +310,12 @@ pub(crate) struct Elements {
 }
 
 impl Elements {
-    pub(crate) fn add_monolith(&mut self, duct: usize, channel_diameter: f64) {
+    pub(crate) fn add_monolith(&mut self, id: usize, duct: &GasDuct, channel_diameter: f64) {
         self.monoliths.push(Monolith {
-            duct,
+            duct: id,
             resistivity: monolith_resistivity(channel_diameter),
+            momentum: vec![0.0; duct.cells()],
+            none: vec![0.0; duct.cells()],
         });
     }
 
@@ -416,15 +422,18 @@ impl Elements {
         for lining in &mut self.linings {
             lining.exchange(&mut ducts[lining.duct], h);
         }
-        for monolith in &self.monoliths {
+        for monolith in &mut self.monoliths {
             let duct = &mut ducts[monolith.duct];
-            for i in 0..duct.cells() {
-                let w = duct.cell(i);
-                let mass = w.density * duct.cell_area(i) * duct.dx();
+            let w = duct.sources_view();
+            let volume = duct.dx();
+            for (i, taken) in monolith.momentum.iter_mut().enumerate() {
+                let mass = w.density[i] * duct.cell_area(i) * volume;
                 // The kinetic energy taken becomes heat in the same cell.
-                let lost = (-monolith.resistivity * h / w.density).exp_m1();
-                duct.add_to_cell(i, [0.0, mass * w.velocity * lost, 0.0, 0.0]);
+                let lost = (-monolith.resistivity * h / w.density[i]).exp_m1();
+                *taken = mass * w.velocity[i] * lost;
             }
+            let none = &monolith.none;
+            duct.add_to_cells([none, &monolith.momentum, none, none]);
         }
     }
 }
