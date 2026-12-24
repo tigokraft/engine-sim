@@ -270,3 +270,43 @@ fn format_hz(hz: f64) -> String {
         format!("{hz:.0}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firing_frequency_is_one_pulse_per_cylinder_every_two_revolutions() {
+        assert_eq!(firing_frequency(750.0, 8), 50.0);
+        assert!((firing_frequency(6000.0, 4) - 200.0).abs() < 1e-12);
+        assert_eq!(firing_frequency(0.0, 6), 0.0);
+    }
+
+    #[test]
+    fn the_firing_harmonics_are_whole_multiples_of_the_firing_frequency() {
+        let firing = firing_frequency(3000.0, 4);
+        assert!((firing * 2.0 - 200.0).abs() < 1e-12);
+        assert!((firing * 3.0 - 300.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_log_axis_puts_a_decade_one_unit_apart() {
+        assert!((log_hz(1_000.0) - 3.0).abs() < 1e-12);
+        assert!((log_hz(100.0) - 2.0).abs() < 1e-12);
+        assert!((log_hz(10_000.0) - log_hz(1_000.0) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn equal_frequency_ratios_are_equal_distances_on_the_log_axis() {
+        let octave = log_hz(2_000.0) - log_hz(1_000.0);
+        assert!((log_hz(400.0) - log_hz(200.0) - octave).abs() < 1e-12);
+        assert!((log_hz(16_000.0) - log_hz(8_000.0) - octave).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_display_range_spans_about_two_point_nine_decades() {
+        let span = log_hz(16_000.0) - log_hz(20.0);
+        assert!((span - (800.0_f64).log10()).abs() < 1e-12);
+        assert!((span - 2.903).abs() < 1e-3);
+    }
+}
