@@ -27,6 +27,7 @@ pub mod engine_block;
 pub mod gas_crew;
 pub mod gas_duct;
 pub mod gas_elements;
+pub mod gas_engine;
 pub mod gas_exhaust;
 pub mod gas_intake;
 pub mod gas_junction;
