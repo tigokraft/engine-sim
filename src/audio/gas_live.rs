@@ -6,7 +6,7 @@
 //! ```
 //!
 //! The solver keeps the ring [`MARGIN`] samples ahead of one callback's worth,
-//! about 20 ms in all, and sleeps while it is full, so the engine's state is
+//! about 26 ms in all, and sleeps while it is full, so the engine's state is
 //! heard that much later than through the waveguide. The callback only reads.
 //!
 //! The waveguide keeps running underneath. It is what plays until the gas is
@@ -48,7 +48,7 @@ pub const LIVE_GRIDS: [Grid; 2] = [
 ];
 
 /// How far ahead of one callback the solver runs [samples].
-const MARGIN: usize = 480;
+const MARGIN: usize = 720;
 /// Samples solved between looks at the engine's state.
 const CHUNK: usize = 32;
 /// Room in the ring [samples].
@@ -56,10 +56,10 @@ const CAPACITY: usize = 8_192;
 /// Samples solved and thrown away when a grid starts from gas at rest.
 const WARM_UP: usize = 2_400;
 /// Samples over which a measurement of the solver's speed is taken.
-const WINDOW: usize = 24_000;
+const WINDOW: usize = 12_000;
 /// A grid is given up when it runs slower than this against real time, twice
-/// running.
-const COMFORT: f64 = 1.1;
+/// running, or at all slower than real time.
+const COMFORT: f64 = 1.15;
 /// Seconds over which a change between the two exhausts is faded.
 const FADE_SECONDS: f32 = 0.02;
 /// Seconds over which a held sample is faded out when the ring runs dry.
@@ -342,6 +342,8 @@ impl Solver {
         let mut still = 0usize;
         let mut warming = 0usize;
         let mut out = [0.0f32; MAX_BANKS];
+        // Underruns already counted when this grid was taken up.
+        let mut late = 0;
 
         while !self.shared.stop.load(Ordering::Relaxed) {
             if let Ok(state) = self.shared.state.try_lock() {
@@ -363,7 +365,6 @@ impl Solver {
                 thread::park_timeout(Duration::from_millis(5));
                 continue;
             };
-            self.stats.idle.store(false, Ordering::Relaxed);
             if CAPACITY - self.ring.slots() >= self.stats.target() {
                 thread::park_timeout(Duration::from_micros(700));
                 continue;
@@ -379,9 +380,12 @@ impl Solver {
                 self.stats.grid.store(grid, Ordering::Relaxed);
                 current = Some(wanted);
                 warming = WARM_UP;
+                late = self.stats.underruns();
                 cycle_hz = target_hz;
                 (busy, measured, slow) = (Duration::ZERO, 0, 0);
             }
+            // A ring that runs dry while a grid warms up is nobody's fault.
+            self.stats.idle.store(warming > 0, Ordering::Relaxed);
             let path = &mut self.paths[wanted.0][wanted.1];
             path.set_frame(frame);
             path.set_variation(variation as f32);
@@ -421,11 +425,20 @@ impl Solver {
                 self.stats
                     .speed_bits
                     .store((speed as f32).to_bits(), Ordering::Relaxed);
-                slow = if speed < COMFORT { slow + 1 } else { 0 };
+                slow = match speed {
+                    s if s < 1.0 => 2,
+                    s if s < COMFORT => slow + 1,
+                    _ => 0,
+                };
                 if slow >= 2 && grid + 1 < self.paths.len() {
                     grid += 1;
                 }
                 (busy, measured) = (Duration::ZERO, 0);
+            }
+            // Fast enough on average and still late: the machine is uneven, and
+            // a coarser grid buys it room.
+            if self.stats.underruns() >= late + 2 && grid + 1 < self.paths.len() {
+                grid += 1;
             }
         }
     }
@@ -506,10 +519,13 @@ impl GasTap {
             if self.share <= 0.0 && self.ring.pop().is_ok() {
                 self.stats.played.fetch_add(1, Ordering::Relaxed);
             }
-        } else if !self.flowing
-            && self.lockout == 0
-            && self.ring.slots() >= self.stats.target().saturating_sub(MARGIN / 2)
-        {
+        } else if self.lockout > 0 {
+            // Taken and dropped, so that the solver goes on running and its
+            // speed goes on being measured.
+            if self.share <= 0.0 && self.ring.pop().is_ok() {
+                self.stats.played.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if !self.flowing && self.ring.slots() >= self.stats.target().saturating_sub(CHUNK) {
             self.flowing = true;
         }
 
