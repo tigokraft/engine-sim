@@ -970,6 +970,7 @@ mod tests {
     use super::*;
     use crate::analysis::script;
     use crate::analysis::script::Segment;
+    use crate::audio::dsp::MAX_CYLINDERS;
 
     /// The claim the whole harness rests on: a rerun is the same run.
     ///
@@ -1249,6 +1250,43 @@ mod tests {
         assert!(dipped < slowest - 50.0, "the load was not felt");
         assert!((after - target).abs() < 0.05 * target, "{after} rpm");
         assert!(!idle.stalled());
+    }
+
+    #[test]
+    fn a_solved_cylinders_knock_retards_that_cylinder_alone() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::new(&idling(&preset, &script)).unwrap();
+        for _ in 0..24 {
+            idle.frame();
+        }
+        assert!(
+            idle.block.cylinder_spark_angle(0).is_some(),
+            "no knock reported"
+        );
+        assert_eq!(idle.block.ecu.cylinder_knock_retard, [0.0; MAX_CYLINDERS]);
+        // One knock in the third cylinder, as if solved.
+        let mut knocks = idle.synth.solved_knocks().unwrap();
+        knocks[2] += 1;
+        idle.block.report_cylinder_knocks(&knocks);
+        // The frame that acts on it, and after the assertions on the retard
+        // the next one, whose spark it sets.
+        idle.frame();
+
+        let retard = idle.block.ecu.cylinder_knock_retard;
+        assert!(retard[2] > 1.9 && retard[2] <= 2.0, "{retard:?}");
+        assert!(retard.iter().enumerate().all(|(i, &r)| i == 2 || r == 0.0));
+        idle.frame();
+        let spark: Vec<f64> = idle
+            .engine()
+            .cylinders()
+            .iter()
+            .map(|c| c.model().combustion.commanded_angle().to_degrees())
+            .collect();
+        for i in [0, 1, 3] {
+            // Retarded is nearer top dead centre, a later angle.
+            assert!((spark[2] - spark[i] - retard[2]).abs() < 1e-9, "{spark:?}");
+        }
     }
 
     #[test]
