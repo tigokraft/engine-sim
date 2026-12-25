@@ -170,6 +170,12 @@ fn a_loss_below_zero_is_refused() {
         radiates: true,
     });
     refused(&with("mouth", loss), "entry loss");
+    let unknown = Kind::Mouth(Mouth {
+        flanged: false,
+        entry_loss: f64::NAN,
+        radiates: true,
+    });
+    refused(&with("mouth", unknown), "entry loss");
 }
 
 #[test]
