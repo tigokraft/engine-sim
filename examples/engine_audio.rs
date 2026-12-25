@@ -28,7 +28,8 @@
 //! Offline mode needs no audio hardware, so it is the mode to run in CI.
 //!
 //! Offline only: `--gas` plays the exhaust from the gas solver (`--cell-mm L`
-//! sets its grid, 20 by default), `--preset NAME` takes a catalogue engine or
+//! sets its grid, 20 by default, `--no-walls` mutes the sound through the
+//! exhaust's walls), `--preset NAME` takes a catalogue engine or
 //! an engine file (`.toml`) instead of the demo's, and `--rpm R` holds that speed at `--throttle T`
 //! (0.06 by default) instead of running the drive cycle.
 
@@ -220,6 +221,7 @@ fn main() -> Result<()> {
     let mut offline: Option<String> = None;
     let mut listening = Listening::default();
     let mut gas = false;
+    let mut walls = true;
     let mut cell_mm: f64 = 20.0;
     let mut named: Option<String> = None;
     let mut rpm: Option<f64> = None;
@@ -238,6 +240,7 @@ fn main() -> Result<()> {
                 listening.environment = args.next().context("--env needs a value")?.parse()?
             }
             "--gas" => gas = true,
+            "--no-walls" => walls = false,
             "--cell-mm" => cell_mm = args.next().context("--cell-mm needs a value")?.parse()?,
             "--preset" => named = Some(args.next().context("--preset needs a name")?),
             "--rpm" => rpm = Some(args.next().context("--rpm needs a value")?.parse()?),
@@ -245,7 +248,7 @@ fn main() -> Result<()> {
             "--help" | "-h" => {
                 println!(
                     "engine_audio [--offline FILE] [--seconds N] [--gain G] \
-                     [--listen NAME|x,y,z] [--env NAME] [--gas] [--cell-mm L] \
+                     [--listen NAME|x,y,z] [--env NAME] [--gas] [--no-walls] [--cell-mm L] \
                      [--preset NAME] [--rpm R] [--throttle T]"
                 );
                 return Ok(());
@@ -289,6 +292,9 @@ fn main() -> Result<()> {
                 .with_induction(preset.induction)
                 .with_gain(gain);
             if gas {
+                if !walls {
+                    plan = plan.without_walls();
+                }
                 plan = plan.with_gas_exhaust(Grid {
                     cell_length: cell_mm * 1e-3,
                     ..Grid::default()

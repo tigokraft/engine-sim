@@ -24,6 +24,7 @@ use std::f32::consts::TAU;
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
+use crate::audio::wall_noise::WallVoice;
 use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
@@ -225,6 +226,7 @@ pub struct GasPath {
     exhaust: GasExhaust,
     tailpipes: Tailpipes,
     flow: Vec<f64>,
+    walls: WallVoice,
     failure: Option<DuctError>,
 }
 
@@ -248,7 +250,13 @@ impl GasPath {
             sample_rate,
             (0..banks).map(|bank| (exhaust.mouth_area(bank), exhaust.mouth_gas(bank))),
         );
+        let walls = WallVoice::new(
+            exhaust.wall_groups(),
+            f64::from(sample_rate),
+            block.environment.pressure,
+        );
         Self {
+            walls,
             exhaust,
             tailpipes,
             flow: vec![0.0; banks],
@@ -294,6 +302,17 @@ impl GasPath {
         }
     }
 
+    /// Lets the exhaust's walls be heard or not; they are from the start.
+    pub fn set_walls(&mut self, on: bool) {
+        self.walls.set_on(on);
+    }
+
+    /// The exhaust's walls, and their pressures at one metre at the last
+    /// sample.
+    pub fn walls(&self) -> &WallVoice {
+        &self.walls
+    }
+
     /// Why the gas solver stopped, if it did. The path is silent from then on.
     pub fn failure(&self) -> Option<DuctError> {
         self.failure
@@ -312,6 +331,9 @@ impl GasPath {
             self.failure = Some(error);
             return;
         }
+        let exhaust = &self.exhaust;
+        self.walls
+            .step(exhaust.wall_pressures(), |tap| exhaust.wall_gas(tap));
         let (mouths, places) = (self.mouths(), out.len());
         for bank in 0..mouths {
             let pressure = self.tailpipes.radiate(
@@ -433,6 +455,7 @@ pub struct EnginePath {
     engine: GasEngine,
     tailpipes: Tailpipes,
     trumpets: Trumpets,
+    walls: WallVoice,
     intake_flow: Vec<f64>,
     exhaust_flow: Vec<f64>,
     /// Seconds a sample.
@@ -455,6 +478,11 @@ impl EnginePath {
         let (intake, exhaust) = engine.mouths();
         let lip = |mouth: MouthState| (mouth.area, mouth.gas);
         Ok(Self {
+            walls: WallVoice::new(
+                engine.wall_groups(),
+                f64::from(sample_rate),
+                block.environment.pressure,
+            ),
             tailpipes: Tailpipes::new(
                 block,
                 sample_rate,
@@ -502,6 +530,17 @@ impl EnginePath {
     /// [`GasEngine::set_noise`].
     pub fn set_noise(&mut self, on: bool) {
         self.engine.set_noise(on);
+    }
+
+    /// Lets the exhaust's walls be heard or not; they are from the start.
+    pub fn set_walls(&mut self, on: bool) {
+        self.walls.set_on(on);
+    }
+
+    /// The exhaust's walls, and their pressures at one metre at the last
+    /// sample.
+    pub fn walls(&self) -> &WallVoice {
+        &self.walls
     }
 
     /// Solves on `threads` threads; see [`GasEngine::set_threads`].
@@ -606,7 +645,12 @@ impl EnginePath {
             .engine
             .next_sample(&mut self.intake_flow, &mut self.exhaust_flow);
         match done {
-            Ok(()) => self.taken += 1,
+            Ok(()) => {
+                self.taken += 1;
+                let engine = &self.engine;
+                self.walls
+                    .step(engine.wall_pressures(), |tap| engine.wall_gas(tap));
+            }
             Err(error) => self.failure = Some(error),
         }
         self.failure.is_none()
@@ -646,9 +690,12 @@ impl EnginePath {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::render::RenderPlan;
+    use crate::analysis::script::{RenderScript, Segment};
     use crate::audio::intake_voice::IntakeNetwork;
     use crate::bench::EnginePreset;
     use crate::environment::Environment;
+    use crate::physics::gas_exhaust::walls::{Part, Tap};
     use std::f32::consts::PI;
 
     /// The solved intake stands in the linear one's place in the mix, so it
@@ -969,5 +1016,73 @@ mod tests {
     fn a_render_of_the_s65_from_the_coupled_engine_is_sound() {
         let (_, loudest) = driven(Grid::default(), 6000.0, 6000.0, 1.0);
         assert!(loudest > 0.01, "silent: {loudest}");
+    }
+
+    /// The walls are heard from the coupled engine until they are muted, and
+    /// what they radiate is a small part of the sound inside the pipes, so
+    /// that leaving it out of the gas's energy is justified.
+    #[test]
+    fn the_walls_radiate_a_little_of_what_is_inside_and_can_be_muted() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let mut block = preset.block(Environment::default());
+        block.throttle = 1.0;
+        for _ in 0..2_000 {
+            block.update(1.0 / 1_000.0, 6000.0);
+        }
+        let mut path = primed(&block, true, true);
+        let count = path.walls().groups().len();
+        let mut inside = vec![(0.0, 0.0); 8];
+        let mut outside = 0.0;
+        let (mut exhaust, mut intake) = ([0.0; 2], [0.0; 8]);
+        let n = 4 * CYCLE;
+        for _ in 0..n {
+            path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
+            for (sum, &p) in inside.iter_mut().zip(path.engine().wall_pressures()) {
+                sum.0 += p;
+                sum.1 += p * p;
+            }
+            for &p in path.walls().pressures() {
+                outside += f64::from(p * PASCALS_PER_UNIT).powi(2) / n as f64;
+            }
+        }
+        // Acoustic power out of the eight ports, as a travelling wave of the
+        // swing of the pressure in each primary.
+        let primaries: Vec<Tap> = path
+            .walls()
+            .groups()
+            .iter()
+            .filter(|g| g.part == Part::Header)
+            .flat_map(|g| g.taps.clone())
+            .collect();
+        let inside: f64 = inside
+            .iter()
+            .zip(&primaries)
+            .map(|(&(sum, square), tap)| {
+                let (c, rho) = path.engine().wall_gas(tap);
+                let swing = square / n as f64 - (sum / n as f64).powi(2);
+                swing * std::f64::consts::PI * 0.022_f64.powi(2) / (rho * c)
+            })
+            .sum();
+        let radiated = 4.0 * std::f64::consts::PI * outside / (1.2 * 343.0);
+        println!(
+            "walls {radiated:.3e} W, inside {inside:.3e} W, ratio {:.2e}",
+            radiated / inside
+        );
+        assert!(count >= 8 && radiated > 0.0);
+        assert!(radiated < 1.0e-2 * inside, "{}", radiated / inside);
+        path.set_walls(false);
+        path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
+        assert!(path.walls().pressures().iter().all(|&p| p == 0.0));
+    }
+
+    /// The walls are in the render that ships, and its switch takes them out.
+    #[test]
+    fn a_render_hears_the_walls_unless_they_are_muted() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let script = RenderScript::new("walls", "", vec![Segment::hold(0.2, 5000.0, 1.0)]);
+        let plan = RenderPlan::new(&preset, &script).with_gas_exhaust(COARSE);
+        let with = plan.render().samples;
+        let without = plan.without_walls().render().samples;
+        assert!(apart(&with, &without) > 1.0e-3);
     }
 }

@@ -77,6 +77,8 @@ pub struct RenderPlan<'a> {
     pub environment: Environment,
     /// The grid of the gas solver's exhaust, or `None` for the waveguide's.
     pub gas_exhaust: Option<Grid>,
+    /// Whether the solved exhaust's walls are heard beside its mouths.
+    pub walls: bool,
     /// Multipliers on the exhaust and on the block's radiation, for hearing
     /// one of them or the intake alone.
     pub mix: (f64, f64),
@@ -96,6 +98,7 @@ impl<'a> RenderPlan<'a> {
             sample_rate: OFFLINE_RATE,
             environment: Environment::default(),
             gas_exhaust: None,
+            walls: true,
             mix: (1.0, 1.0),
             car_around_engine: true,
         }
@@ -110,6 +113,12 @@ impl<'a> RenderPlan<'a> {
     /// [`GasPath`] and, unboosted, [`IntakePath`].
     pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
         self.gas_exhaust = Some(grid);
+        self
+    }
+
+    /// Mutes the sound through the walls of a solved exhaust.
+    pub fn without_walls(mut self) -> Self {
+        self.walls = false;
         self
     }
 
@@ -174,11 +183,14 @@ impl<'a> RenderPlan<'a> {
         if let Some(grid) = self.gas_exhaust {
             match EnginePath::new(&block, self.sample_rate, grid) {
                 Ok(mut path) => {
+                    path.set_walls(self.walls);
                     path.prime(idle);
                     synth.set_engine_path(path);
                 }
                 Err(GasEngineError::Rotary) => {
-                    synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
+                    let mut path = GasPath::new(&block, self.sample_rate, grid);
+                    path.set_walls(self.walls);
+                    synth.set_gas_exhaust(path);
                     // The solved intake with it, where the engine has a mouth
                     // to solve for; live play keeps the linear one.
                     if let Some(intake) = IntakePath::new(&block, self.sample_rate, grid) {

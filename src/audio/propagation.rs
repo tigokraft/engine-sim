@@ -982,6 +982,10 @@ pub struct PropagationModel {
     pub other_intake_paths: Vec<AperturePath>,
     /// Acoustic path from engine block structure.
     pub block_path: AperturePath,
+    /// Acoustic paths from the stretches of the exhaust's walls.
+    pub wall_paths: Vec<AperturePath>,
+    /// What [`Self::with_environment`] was last given.
+    environment: Option<AcousticEnvironment>,
     surroundings: Option<Surroundings>,
     /// Whether the paths above do their own bounce off the road. Every other
     /// environment solves its floor among its surroundings.
@@ -1014,6 +1018,8 @@ impl PropagationModel {
             intake_path,
             other_intake_paths: Vec::new(),
             block_path,
+            wall_paths: Vec::new(),
+            environment: None,
             surroundings: None,
             path_ground: true,
             direct_path: true,
@@ -1053,6 +1059,27 @@ impl PropagationModel {
         self
     }
 
+    /// Adds the exhaust's walls, each a source inside the car or under it,
+    /// and puts them in whatever surroundings there are.
+    pub fn with_walls(mut self, walls: Vec<Aperture>) -> Self {
+        let sample_rate = self.intake_path.sample_rate;
+        self.wall_paths = walls
+            .into_iter()
+            .map(|ap| {
+                let mut path = AperturePath::new(ap, sample_rate).with_body(self.body, false);
+                path.ground_reflection = self.block_path.ground_reflection;
+                path.directivity = self.block_path.directivity;
+                path.diffraction = self.block_path.diffraction;
+                path.velocity = self.block_path.velocity;
+                path
+            })
+            .collect();
+        match self.environment {
+            Some(environment) => self.with_environment(environment),
+            None => self,
+        }
+    }
+
     /// Puts the car and the listener, where they now stand, in `environment`.
     ///
     /// Open air over asphalt is what [`Self::new`] already models. The walls
@@ -1067,6 +1094,7 @@ impl PropagationModel {
             .iter()
             .chain([&self.intake_path, &self.block_path])
             .chain(&self.other_intake_paths)
+            .chain(&self.wall_paths)
             .map(|path| path.aperture)
             .collect();
         let body = self.body.map(|body| (body, self.tailpipe_paths.len()));
@@ -1098,6 +1126,7 @@ impl PropagationModel {
                 sample_rate,
             )))),
         };
+        self.environment = Some(environment);
         self.path_ground = environment == AcousticEnvironment::Asphalt;
         self.direct_path = environment != AcousticEnvironment::Cabin;
         self.set_direct_monitoring(false);
@@ -1114,6 +1143,9 @@ impl PropagationModel {
             path.reset();
         }
         self.block_path.reset();
+        for path in &mut self.wall_paths {
+            path.reset();
+        }
         if let Some(surroundings) = &mut self.surroundings {
             surroundings.reset();
         }
@@ -1129,6 +1161,9 @@ impl PropagationModel {
             path.velocity = velocity;
         }
         self.block_path.velocity = velocity;
+        for path in &mut self.wall_paths {
+            path.velocity = velocity;
+        }
     }
 
     /// Advances the position of all apertures by `dt` seconds according to their velocities.
@@ -1141,6 +1176,9 @@ impl PropagationModel {
             path.update_motion(dt);
         }
         self.block_path.update_motion(dt);
+        for path in &mut self.wall_paths {
+            path.update_motion(dt);
+        }
     }
 
     /// Configures direct monitoring (dyno / open-air / near-field),
@@ -1163,6 +1201,11 @@ impl PropagationModel {
         self.block_path.ground_reflection = ground;
         self.block_path.directivity = !direct;
         self.block_path.diffraction = !direct;
+        for path in &mut self.wall_paths {
+            path.ground_reflection = ground;
+            path.directivity = !direct;
+            path.diffraction = !direct;
+        }
     }
 
     /// Builder for direct monitoring mode.
@@ -1197,6 +1240,19 @@ impl PropagationModel {
         intake_pressures: &[f32],
         block_pressure: f32,
     ) -> (f32, f32) {
+        self.step_all(tailpipe_pressures, intake_pressures, block_pressure, &[])
+    }
+
+    /// [`Self::step_mouths`] with a pressure for each of [`Self::wall_paths`]
+    /// [Pa].
+    #[inline]
+    pub fn step_all(
+        &mut self,
+        tailpipe_pressures: &[f32],
+        intake_pressures: &[f32],
+        block_pressure: f32,
+        wall_pressures: &[f32],
+    ) -> (f32, f32) {
         let mut left = 0.0f32;
         let mut right = 0.0f32;
 
@@ -1229,6 +1285,11 @@ impl PropagationModel {
         emit(tailpipes + 1, block_pressure, &mut self.block_path);
         for (i, path) in self.other_intake_paths.iter_mut().enumerate() {
             emit(tailpipes + 2 + i, mouth(i + 1), path);
+        }
+        let walls = tailpipes + 2 + self.other_intake_paths.len();
+        for (i, path) in self.wall_paths.iter_mut().enumerate() {
+            let sample = wall_pressures.get(i).copied().unwrap_or(0.0);
+            emit(walls + i, sample, path);
         }
 
         if let Some(surroundings) = &mut self.surroundings {

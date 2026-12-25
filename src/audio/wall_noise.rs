@@ -35,10 +35,21 @@
 //! [`WallFilter`] is a first difference, for the rise towards high frequencies
 //! and no standing pressure, and eight first-order shelves fitted by least
 //! squares to what is left of the loss.
+//!
+//! # The sources
+//!
+//! [`WallVoice`] takes each group's solved pressure through its wall and gives
+//! the pressure at one metre of a source that radiates the power of the group's
+//! outside surface, `p_wall^2 / (rho c) * pi D_o L`. Along a pipe those add as
+//! a line source of finite length does. Neighbouring groups keep the timing
+//! the solver gave them, so at wavelengths longer than the gap between them
+//! they add in amplitude, not in power. [`places`] puts them on the car.
 
 use std::f64::consts::PI;
 
+use crate::audio::gas_path::PASCALS_PER_UNIT;
 use crate::materials::Wall;
+use crate::physics::gas_exhaust::walls::{Part, Tap, WallGroup};
 
 /// Speed of sound of the air outside, as the formula takes it [m/s].
 const C_AIR: f64 = 343.0;
@@ -271,6 +282,155 @@ impl WallFilter {
     }
 }
 
+/// Samples between looks at the gas behind the walls.
+const LOOK: u32 = 2_048;
+/// Share of each look taken into the mean state the filters are designed at.
+const SETTLE: f64 = 0.1;
+/// Change of the mean state that is worth a new design.
+const MOVED: f64 = 0.03;
+
+/// The gas behind one group's wall: the state now, the mean, and that the
+/// filter was designed for, each sound speed [m/s] and density [kg/m^3].
+#[derive(Debug, Clone, Copy, Default)]
+struct Behind {
+    mean: (f64, f64),
+    designed: (f64, f64),
+}
+
+/// The exhaust's walls as sources.
+#[derive(Debug, Clone)]
+pub struct WallVoice {
+    groups: Vec<WallGroup>,
+    filters: Vec<WallFilter>,
+    behind: Vec<Behind>,
+    /// Each group's pressure at one metre, in mix units.
+    out: Vec<f32>,
+    /// [Pa].
+    p_air: f64,
+    until_look: u32,
+    on: bool,
+}
+
+impl WallVoice {
+    /// The walls of `groups` heard at `sample_rate`, with `p_air` outside [Pa].
+    pub fn new(groups: &[WallGroup], sample_rate: f64, p_air: f64) -> Self {
+        Self {
+            groups: groups.to_vec(),
+            filters: vec![WallFilter::new(sample_rate); groups.len()],
+            behind: vec![Behind::default(); groups.len()],
+            out: vec![0.0; groups.len()],
+            p_air,
+            until_look: 0,
+            on: true,
+        }
+    }
+
+    /// The stretches of wall, in the order of [`Self::pressures`].
+    pub fn groups(&self) -> &[WallGroup] {
+        &self.groups
+    }
+
+    /// Lets the walls be heard or not; they are from the start.
+    pub fn set_on(&mut self, on: bool) {
+        self.on = on;
+        if !on {
+            self.out.fill(0.0);
+        }
+    }
+
+    /// Follows the gas behind each wall and refits what has moved.
+    fn look(&mut self, gas: impl Fn(&Tap) -> (f64, f64)) {
+        let groups = self.groups.iter().zip(&mut self.filters);
+        for ((group, filter), behind) in groups.zip(&mut self.behind) {
+            let count = group.taps.len() as f64;
+            let (c, rho) = group.taps.iter().fold((0.0, 0.0), |(c, rho), tap| {
+                let here = gas(tap);
+                (c + here.0 / count, rho + here.1 / count)
+            });
+            let first = behind.mean.0 == 0.0;
+            let share = if first { 1.0 } else { SETTLE };
+            behind.mean.0 += share * (c - behind.mean.0);
+            behind.mean.1 += share * (rho - behind.mean.1);
+            let moved = |now: f64, then: f64| (now - then).abs() > MOVED * then;
+            if first
+                || moved(behind.mean.0, behind.designed.0)
+                || moved(behind.mean.1, behind.designed.1)
+            {
+                behind.designed = behind.mean;
+                let shell = PipeShell {
+                    inner_diameter: group.diameter,
+                    wall: group.wall,
+                };
+                let (c2, rho2) = behind.mean;
+                let p_air = self.p_air;
+                filter.design(|f| transmission_loss_db(&shell, f, c2, rho2, p_air));
+            }
+        }
+    }
+
+    /// One sample: `pressures` behind the walls, one for each tap of the
+    /// groups in their order [Pa], and `gas` the sound speed and density at a
+    /// tap.
+    pub fn step(&mut self, pressures: &[f64], gas: impl Fn(&Tap) -> (f64, f64)) {
+        if self.until_look == 0 {
+            self.until_look = LOOK;
+            self.look(gas);
+        }
+        self.until_look -= 1;
+        let mut pressures = pressures.iter();
+        let groups = self.groups.iter().zip(&mut self.filters);
+        for ((group, filter), out) in groups.zip(&mut self.out) {
+            let inside: f64 = group
+                .taps
+                .iter()
+                .zip(&mut pressures)
+                .map(|(tap, &p)| tap.weight * p)
+                .sum();
+            let heard = filter.process(inside) as f32 / PASCALS_PER_UNIT;
+            *out = if self.on { heard } else { 0.0 };
+        }
+    }
+
+    /// Each group's pressure at one metre at the last sample, in mix units.
+    pub fn pressures(&self) -> &[f32] {
+        &self.out
+    }
+}
+
+/// Distance of each header from the car's middle line [m] [est].
+const HEADER_SIDE: f64 = 0.2;
+
+/// Where each group is on a car with its tailpipes at `tailpipes`, its engine
+/// block at `block` and its floor `floor` above the road [m].
+///
+/// The headers are beside the block in the engine bay. Everything else runs
+/// just under the floor, as far from the block towards its own tailpipe as it
+/// is along the exhaust [est].
+pub fn places(
+    groups: &[WallGroup],
+    tailpipes: &[[f64; 3]],
+    block: [f64; 3],
+    floor: f64,
+) -> Vec<[f64; 3]> {
+    let banks = groups.iter().map(|g| g.branch + 1).max().unwrap_or(1);
+    groups
+        .iter()
+        .map(|group| {
+            let tail = tailpipes[group.branch % tailpipes.len()];
+            let side = if banks > 1 {
+                block[0] + HEADER_SIDE.copysign(tail[0])
+            } else {
+                block[0]
+            };
+            if group.part == Part::Header {
+                return [side, block[1], block[2]];
+            }
+            let to = |a: f64, b: f64| a + group.along * (b - a);
+            [to(side, tail[0]), to(block[1], tail[1]), floor - 0.01]
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +555,99 @@ mod tests {
         let got = 20.0 * peak.log10();
         let want = filter.response_db(1_000.0);
         assert!((got - want).abs() < 0.05, "{got} against {want}");
+    }
+
+    /// A straight 63 mm pipe 4 m long with 1 kHz inside, in eight stretches.
+    /// Heard 1 m from its side, the eight add in power to the formula's loss
+    /// spread as from a line source that long.
+    #[test]
+    fn a_pipe_with_a_tone_in_it_is_a_line_source_outside() {
+        let (d, t, length, inside, f) = (0.063, 0.0015, 4.0, 1_000.0, 1_000.0);
+        let (c2, rho2) = (600.0, 0.45);
+        let wall = library_wall(t);
+        let outer = d + 2.0 * t;
+        let pieces = 8;
+        let piece = length / f64::from(pieces);
+        let groups: Vec<WallGroup> = (0..pieces)
+            .map(|i| {
+                let area = PI * outer * piece;
+                WallGroup {
+                    part: Part::Pipe,
+                    branch: 0,
+                    wall,
+                    diameter: d,
+                    length: piece,
+                    area,
+                    along: 0.0,
+                    taps: vec![Tap {
+                        duct: i as usize,
+                        cell: 0,
+                        weight: 0.5 * (area / PI).sqrt(),
+                    }],
+                }
+            })
+            .collect();
+        let sample_rate = 48_000.0;
+        let mut walls = WallVoice::new(&groups, sample_rate, P_STANDARD);
+        let mut square = vec![0.0; groups.len()];
+        for n in 0..48_000 {
+            let p = inside * (2.0 * PI * f * f64::from(n) / sample_rate).sin();
+            walls.step(&vec![p; groups.len()], |_| (c2, rho2));
+            if n >= 24_000 {
+                for (sum, &out) in square.iter_mut().zip(walls.pressures()) {
+                    let pascals = f64::from(out * PASCALS_PER_UNIT);
+                    *sum += pascals * pascals / 24_000.0;
+                }
+            }
+        }
+        // One metre from the wall, beside the middle.
+        let r = 1.0 + 0.5 * outer;
+        let heard: f64 = square
+            .iter()
+            .enumerate()
+            .map(|(i, mean)| {
+                let x = (i as f64 + 0.5) * piece - 0.5 * length;
+                mean / (r * r + x * x)
+            })
+            .sum();
+        let loss = transmission_loss_db(&shell(d, wall), f, c2, rho2, P_STANDARD);
+        let at_wall = 0.5 * inside * inside * 10.0_f64.powf(loss / 10.0);
+        // Of a line source of this length, and of the library's endless one.
+        let finite = at_wall * outer * (0.5 * length / r).atan() / (2.0 * r);
+        let endless = at_wall * outer / (outer + 2.0);
+        for (name, want) in [("finite", finite), ("endless", endless)] {
+            let off = 10.0 * (heard / want).log10();
+            println!(
+                "{name} line: {off:.2} dB, {:.1} dB SPL",
+                10.0 * (heard / 4.0e-10).log10()
+            );
+            assert!(off.abs() < 1.5, "{name}: {off} dB");
+        }
+    }
+
+    /// The headers are by the block and the rest under the floor, further back
+    /// the further along the exhaust, each bank on its own side.
+    #[test]
+    fn the_walls_are_placed_along_the_car() {
+        let group = |part, branch, along| WallGroup {
+            part,
+            branch,
+            wall: library_wall(0.0015),
+            diameter: 0.063,
+            length: 1.0,
+            area: 0.2,
+            along,
+            taps: Vec::new(),
+        };
+        let groups = [
+            group(Part::Header, 0, 0.1),
+            group(Part::Pipe, 0, 0.5),
+            group(Part::Tail, 1, 1.0),
+        ];
+        let tails = [[-0.45, -2.3, 0.35], [0.45, -2.3, 0.35]];
+        let at = places(&groups, &tails, [0.0, 1.1, 0.55], 0.12);
+        assert_eq!(at[0], [-0.2, 1.1, 0.55]);
+        assert!(at[1][1] < 1.1 && at[1][1] > -2.3 && at[1][0] < 0.0 && at[1][2] < 0.12);
+        assert!((at[2][0] - 0.45).abs() < 1e-12 && (at[2][1] + 2.3).abs() < 1e-12);
     }
 }

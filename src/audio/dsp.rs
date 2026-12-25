@@ -101,6 +101,8 @@ use crate::audio::impacts::{
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
+use crate::audio::wall_noise;
+use crate::physics::gas_exhaust::walls::WallGroup;
 use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
 use crate::physics::burn;
@@ -3397,6 +3399,8 @@ pub struct EngineSynth {
     knock: KnockVoice,
     propagation: PropagationModel,
     tailpipe_pressures: Vec<f32>,
+    /// The solved exhaust's walls, one each; empty without the gas solver.
+    wall_pressures: Vec<f32>,
     /// The gas solver's exhaust, which then plays instead of the waveguide's.
     gas: Option<GasPath>,
     /// The solved intake, which then plays in place of `intake_network`.
@@ -3745,6 +3749,7 @@ impl EngineSynth {
             knock: KnockVoice::new(fs),
             propagation,
             tailpipe_pressures: vec![0.0; config.bank_count],
+            wall_pressures: Vec::new(),
             gas: None,
             gas_intake: None,
             engine_path: None,
@@ -3940,6 +3945,7 @@ impl EngineSynth {
         self.knock.reset();
         self.propagation.reset();
         self.tailpipe_pressures.fill(0.0);
+        self.wall_pressures.fill(0.0);
         self.dc = [DcBlocker::default(); 2];
         self.structure.reset();
         self.phase_fixed = 0;
@@ -4539,10 +4545,18 @@ impl EngineSynth {
             for tp in &mut self.tailpipe_pressures {
                 *tp *= exhaust_level;
             }
+            let walls = path.walls().pressures();
+            for (out, &wall) in self.wall_pressures.iter_mut().zip(walls) {
+                *out = wall * exhaust_level;
+            }
         } else if let Some(gas) = &mut self.gas {
             gas.step(cycle_hz, &mut self.tailpipe_pressures);
             for tp in &mut self.tailpipe_pressures {
                 *tp *= exhaust_level;
+            }
+            let walls = gas.walls().pressures();
+            for (out, &wall) in self.wall_pressures.iter_mut().zip(walls) {
+                *out = wall * exhaust_level;
             }
         } else {
             self.step_waveguide(exhaust_level);
@@ -4646,9 +4660,12 @@ impl EngineSynth {
             }
         }
 
-        let (left, right) =
-            self.propagation
-                .step_mouths(&self.tailpipe_pressures, &self.intake_mouths, block_rad);
+        let (left, right) = self.propagation.step_all(
+            &self.tailpipe_pressures,
+            &self.intake_mouths,
+            block_rad,
+            &self.wall_pressures,
+        );
 
         let gain = self.config.master_gain as f32 * self.fade_in.next_value();
         let mut out = [left, right];
@@ -4706,6 +4723,7 @@ impl EngineSynth {
     /// Without it a mix unit means nothing physical, and their levels
     /// stay the ones the configuration asks for.
     pub fn set_gas_exhaust(&mut self, gas: GasPath) {
+        self.place_walls(gas.walls().groups());
         self.gas = Some(gas);
         self.block_gain = BLOCK_PASCALS;
         let pascals = self.intake_network.pascals(self.config.sample_rate);
@@ -4751,7 +4769,26 @@ impl EngineSynth {
         self.block_gain = BLOCK_PASCALS;
         let pascals = self.intake_network.pascals(self.config.sample_rate);
         self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
+        self.place_walls(path.walls().groups());
         self.engine_path = Some(path);
+    }
+
+    /// Puts a source on the car for each stretch of a solved exhaust's walls.
+    fn place_walls(&mut self, groups: &[WallGroup]) {
+        let positions = &self.config.aperture_positions;
+        let tailpipes = if positions.tailpipes.is_empty() {
+            AperturePositions::front_engine_single().tailpipes
+        } else {
+            positions.tailpipes.clone()
+        };
+        let floor = positions.car_body().unwrap_or_default().ground_clearance;
+        let walls = wall_noise::places(groups, &tailpipes, positions.block, f64::from(floor))
+            .into_iter()
+            // Small against every wavelength, like the block.
+            .map(|at| Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]))
+            .collect();
+        self.wall_pressures = vec![0.0; groups.len()];
+        self.propagation = self.propagation.clone().with_walls(walls);
     }
 
     /// Each cylinder's gas pressure now driving the block [Pa].
