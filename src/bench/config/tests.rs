@@ -274,7 +274,12 @@ fn a_value_no_pipe_can_have_is_refused_by_part() {
         wall_thickness: None,
         wall_material: None,
     };
-    let cases: [(&str, String, [&str; 2]); 4] = [
+    let cases: [(&str, String, [&str; 2]); 7] = [
+        (
+            "a runner with no bore",
+            altered(|c| c.intake.runners[1].diameter = Some(0.0)),
+            ["intake.runners[2]", "diameter"],
+        ),
         (
             "no cells",
             altered(|c| c.exhaust.silencers = vec![catalyst(0.0, 0.8)]),
@@ -283,7 +288,21 @@ fn a_value_no_pipe_can_have_is_refused_by_part() {
         (
             "no open area",
             altered(|c| c.exhaust.silencers = vec![catalyst(400.0, 0.0)]),
-            ["exhaust catalyst", "channel diameter"],
+            ["exhaust.silencers[1]", "open_area_ratio"],
+        ),
+        (
+            "less than no open area",
+            altered(|c| {
+                c.exhaust.silencers = vec![SilencerConfig::Straight, catalyst(400.0, -0.5)]
+            }),
+            ["exhaust.silencers[2]", "open_area_ratio"],
+        ),
+        (
+            "more open than the face",
+            altered(|c| {
+                c.exhaust.silencers = vec![SilencerConfig::Straight, catalyst(400.0, 85.0)]
+            }),
+            ["exhaust.silencers[2]", "open_area_ratio"],
         ),
         (
             "a header at 0 K",

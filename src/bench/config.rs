@@ -778,6 +778,17 @@ impl ExhaustConfig {
             let name = |why| format!("exhaust.silencers[{}]: {why}", i + 1);
             let (thickness, material) = silencer.wall_fields();
             Wall::from_file_fields(thickness, material).map_err(name)?;
+            if let SilencerConfig::Catalyst {
+                open_area_ratio: open,
+                ..
+            } = *silencer
+            {
+                if !(open > 0.0 && open <= 1.0) {
+                    return Err(name(format!(
+                        "open_area_ratio must be above 0 and at most 1, not {open}"
+                    )));
+                }
+            }
             if let Some(pipe) = silencer.pipe(self.tailpipe.temperature) {
                 pipe.map_err(name)?;
             }
@@ -850,12 +861,26 @@ pub struct IntakeConfig {
 impl IntakeConfig {
     /// Intake pipes are one straight tube each.
     fn check(&self) -> Result<(), String> {
-        let others = [&self.airbox, &self.snorkel, &self.filter_box, &self.tube];
-        let mut pipes = self.runners.iter().chain(others.into_iter().flatten());
-        if pipes.any(|p| !p.sections.is_empty() || p.length.is_none() || p.diameter.is_none()) {
-            return Err(
-                "every intake pipe takes a length and a diameter, not sections".to_string(),
-            );
+        let runners = self
+            .runners
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("intake.runners[{}]", i + 1), p));
+        let others = [
+            ("airbox", &self.airbox),
+            ("snorkel", &self.snorkel),
+            ("filter_box", &self.filter_box),
+            ("tube", &self.tube),
+        ]
+        .into_iter()
+        .filter_map(|(field, p)| Some((format!("intake.{field}"), p.as_ref()?)));
+        for (name, pipe) in runners.chain(others) {
+            if !pipe.sections.is_empty() || pipe.length.is_none() || pipe.diameter.is_none() {
+                return Err(
+                    "every intake pipe takes a length and a diameter, not sections".to_string(),
+                );
+            }
+            pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
         }
         Ok(())
     }
@@ -2121,20 +2146,18 @@ impl EngineConfig {
 }
 
 /// Refuses a file whose pipes cannot be built: makes the layouts of its intake
-/// and of its exhaust, cutout shut and open, and checks them, at the default
-/// air and grid.
+/// and of its exhaust, and checks them, at the default air and grid. The
+/// exhaust with its cutout open only lacks silencers, so it is not made.
 fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
     let firing = &preset.firing;
     let banks = firing.banks();
     let positions = firing.positions();
     let grid = Grid::default();
-    for open_cutout in [false, true] {
-        let (layout, table) =
-            gas_exhaust::layout::layout(&preset.exhaust, &banks, &positions, grid, open_cutout);
-        layout
-            .check(firing.len())
-            .map_err(|why| exhaust_refusal(&why, &table))?;
-    }
+    let (layout, table) =
+        gas_exhaust::layout::layout(&preset.exhaust, &banks, &positions, grid, false);
+    layout
+        .check(firing.len())
+        .map_err(|why| exhaust_refusal(&why, &table))?;
     let air = Environment::default();
     let ambient = Ambient {
         pressure: air.pressure,
@@ -2228,7 +2251,15 @@ impl EnginePreset {
                 if path_ref.is_relative() {
                     if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
                         let full = Path::new(&manifest).join(path_ref);
-                        fs::read_to_string(full)?
+                        // A file that is there but unreadable is not reported
+                        // as missing because the other place lacks it.
+                        fs::read_to_string(full).map_err(|other| {
+                            if other.kind() == std::io::ErrorKind::NotFound {
+                                e
+                            } else {
+                                other
+                            }
+                        })?
                     } else {
                         return Err(Box::new(e));
                     }
