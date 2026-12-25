@@ -28,8 +28,6 @@ limiter_mode = "RotatingStutter"
 limiter_cut = "Spark"
 
 [block.governor]
-proportional = 0.00004
-integral = 0.00012
 actuator_lag = 0.18
 authority = 1.0
 
