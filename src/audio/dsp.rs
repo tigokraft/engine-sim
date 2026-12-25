@@ -5045,21 +5045,17 @@ impl EngineSynth {
             self.source_inputs[self.source_map.block_left] +=
                 struck + core_structure + turbo + roots + centrifugal + blow_off + wastegate;
         } else {
-            self.source_inputs[self.source_map.sump] += core_structure * CORE_SHARES[0].1.sqrt();
-            self.source_inputs[self.source_map.block_left] +=
-                core_structure * CORE_SHARES[1].1.sqrt();
-            self.source_inputs[self.source_map.block_right] +=
-                core_structure * CORE_SHARES[2].1.sqrt();
-            self.source_inputs[self.source_map.front_cover] +=
-                core_structure * CORE_SHARES[3].1.sqrt();
-            let head_weight =
-                (STRUCK_SHARES[0].1 / self.source_map.head_covers.len().max(1) as f32).sqrt();
+            self.source_inputs[self.source_map.sump] += core_structure * CORE_SHARES[0].1;
+            self.source_inputs[self.source_map.block_left] += core_structure * CORE_SHARES[1].1;
+            self.source_inputs[self.source_map.block_right] += core_structure * CORE_SHARES[2].1;
+            self.source_inputs[self.source_map.front_cover] += core_structure * CORE_SHARES[3].1;
+            let head_weight = STRUCK_SHARES[0].1 / self.source_map.head_covers.len().max(1) as f32;
             for &idx in &self.source_map.head_covers {
                 self.source_inputs[idx] += struck * head_weight;
             }
-            self.source_inputs[self.source_map.block_left] += struck * STRUCK_SHARES[1].1.sqrt();
-            self.source_inputs[self.source_map.block_right] += struck * STRUCK_SHARES[2].1.sqrt();
-            self.source_inputs[self.source_map.sump] += struck * STRUCK_SHARES[3].1.sqrt();
+            self.source_inputs[self.source_map.block_left] += struck * STRUCK_SHARES[1].1;
+            self.source_inputs[self.source_map.block_right] += struck * STRUCK_SHARES[2].1;
+            self.source_inputs[self.source_map.sump] += struck * STRUCK_SHARES[3].1;
             if let Some(idx) = self.source_map.injector {
                 self.source_inputs[idx] =
                     self.structure_injector.process(parts.injector * mech_level) * struct_gain;
