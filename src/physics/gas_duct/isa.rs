@@ -32,6 +32,7 @@ impl Isa {
     }
 
     /// True only on a processor that has AVX2.
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub fn avx2(self) -> bool {
         self.avx2

@@ -11,7 +11,7 @@ use rust_engine_sim::audio::{EngineControls, EngineSynth, SnapshotSource};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::engine_block::EngineBlock;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
+use rust_engine_sim::physics::pipework::build::Grid;
 
 const RATE: f32 = 48_000.0;
 const FRAMES: usize = 512;

@@ -23,7 +23,7 @@ use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::audio::listening::ListeningPosition;
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
+use rust_engine_sim::physics::pipework::build::Grid;
 
 /// Length each speed is held, and the end of it that is measured [s].
 const HOLD: f64 = 2.0;

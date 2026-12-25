@@ -54,7 +54,7 @@ use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use rust_engine_sim::audio::Induction;
 use rust_engine_sim::bench::EnginePreset;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
+use rust_engine_sim::physics::pipework::build::Grid;
 
 /// Time a render runs before it is measured, for the fade-in and for a room to
 /// fill [s].

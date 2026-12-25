@@ -20,6 +20,7 @@ use crate::audio::{
     MechanicalSpec, RootsVoicing, SourceOverride, SourceRate, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
+use crate::environment::Environment;
 use crate::materials::Wall;
 use crate::physics::cam::{CamPhasing, CamSwitch};
 use crate::physics::compressor::FrameSize;
@@ -29,9 +30,13 @@ use crate::physics::cylinder::{
 };
 use crate::physics::engine_block::{CylinderIndex, FiringOrder};
 use crate::physics::gas_engine::cylinder::rings::PistonRings;
+use crate::physics::gas_exhaust;
+use crate::physics::gas_exhaust::walls::Part;
+use crate::physics::gas_intake;
 use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::plumbing::{
     Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube,
     PipeSection, Section, Shape, Shells, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
@@ -775,6 +780,17 @@ impl ExhaustConfig {
             let name = |why| format!("exhaust.silencers[{}]: {why}", i + 1);
             let (thickness, material) = silencer.wall_fields();
             Wall::from_file_fields(thickness, material).map_err(name)?;
+            if let SilencerConfig::Catalyst {
+                open_area_ratio: open,
+                ..
+            } = *silencer
+            {
+                if !(open > 0.0 && open <= 1.0) {
+                    return Err(name(format!(
+                        "open_area_ratio must be above 0 and at most 1, not {open}"
+                    )));
+                }
+            }
             if let Some(pipe) = silencer.pipe(self.tailpipe.temperature) {
                 pipe.map_err(name)?;
             }
@@ -847,12 +863,26 @@ pub struct IntakeConfig {
 impl IntakeConfig {
     /// Intake pipes are one straight tube each.
     fn check(&self) -> Result<(), String> {
-        let others = [&self.airbox, &self.snorkel, &self.filter_box, &self.tube];
-        let mut pipes = self.runners.iter().chain(others.into_iter().flatten());
-        if pipes.any(|p| !p.sections.is_empty() || p.length.is_none() || p.diameter.is_none()) {
-            return Err(
-                "every intake pipe takes a length and a diameter, not sections".to_string(),
-            );
+        let runners = self
+            .runners
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("intake.runners[{}]", i + 1), p));
+        let others = [
+            ("airbox", &self.airbox),
+            ("snorkel", &self.snorkel),
+            ("filter_box", &self.filter_box),
+            ("tube", &self.tube),
+        ]
+        .into_iter()
+        .filter_map(|(field, p)| Some((format!("intake.{field}"), p.as_ref()?)));
+        for (name, pipe) in runners.chain(others) {
+            if !pipe.sections.is_empty() || pipe.length.is_none() || pipe.diameter.is_none() {
+                return Err(
+                    "every intake pipe takes a length and a diameter, not sections".to_string(),
+                );
+            }
+            pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
         }
         Ok(())
     }
@@ -2119,6 +2149,55 @@ impl EngineConfig {
     }
 }
 
+/// Refuses a file whose pipes cannot be built: makes the layouts of its intake
+/// and of its exhaust, and checks them, at the default air and grid. The
+/// exhaust with its cutout open only lacks silencers, so it is not made.
+fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
+    let firing = &preset.firing;
+    let banks = firing.banks();
+    let positions = firing.positions();
+    let grid = Grid::default();
+    let (layout, table) =
+        gas_exhaust::layout::layout(&preset.exhaust, &banks, &positions, grid, false);
+    layout
+        .check(firing.len())
+        .map_err(|why| exhaust_refusal(&why, &table))?;
+    let air = Environment::default();
+    let ambient = Ambient {
+        pressure: air.pressure,
+        temperature: air.temperature,
+    };
+    let (layout, _) = gas_intake::layout::layout(
+        &preset.intake,
+        firing,
+        preset.bore_spacing,
+        ambient,
+        grid,
+        !preset.forced_induction.is_empty(),
+    );
+    layout
+        .check(firing.len())
+        .map_err(|why| format!("intake {why}"))
+}
+
+/// The exhaust's layout numbers its parts; this says which piece of the file
+/// the refused one is in.
+fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> String {
+    let shell = why
+        .split_once(':')
+        .and_then(|(part, _)| table.rows.get(part.parse::<usize>().ok()?)?.shell);
+    let piece = match shell.map(|shell| shell.part) {
+        Some(Part::Header) => "exhaust.primaries".to_string(),
+        Some(Part::Collector) => "exhaust.collector".to_string(),
+        Some(Part::Pipe) => "exhaust pipe".to_string(),
+        Some(Part::Catalyst) => "exhaust catalyst".to_string(),
+        Some(Part::Silencer(i)) => format!("exhaust.silencers[{}]", i + 1),
+        Some(Part::Tail) => "exhaust.tailpipe".to_string(),
+        None => "exhaust".to_string(),
+    };
+    format!("{piece}: part {why}")
+}
+
 impl EnginePreset {
     /// Deserializes an [`EnginePreset`] from a TOML string.
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
@@ -2140,6 +2219,10 @@ impl EnginePreset {
             ));
         }
         let preset = config.to_preset();
+        if preset.firing.is_empty() {
+            return Err(serde::de::Error::custom("firing.sequence is empty"));
+        }
+        check_pipes(&preset).map_err(<toml::de::Error as serde::de::Error>::custom)?;
         if let Some(cam) = &preset.cam_phasing {
             let valves = preset.model.valves;
             let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
@@ -2182,8 +2265,8 @@ impl EnginePreset {
     }
 
     /// [`Self::from_file`] without the check of the source names, for the
-    /// catalogue: it would answer the error with the built-in engine and say
-    /// nothing, so live play checks the names itself.
+    /// catalogue: it would answer a wrong name with the built-in engine, so
+    /// live play checks the names itself.
     pub(crate) fn read_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
         let path_ref = path.as_ref();
         let content = match fs::read_to_string(path_ref) {
@@ -2192,7 +2275,15 @@ impl EnginePreset {
                 if path_ref.is_relative() {
                     if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
                         let full = Path::new(&manifest).join(path_ref);
-                        fs::read_to_string(full)?
+                        // A file that is there but unreadable is not reported
+                        // as missing because the other place lacks it.
+                        fs::read_to_string(full).map_err(|other| {
+                            if other.kind() == std::io::ErrorKind::NotFound {
+                                e
+                            } else {
+                                other
+                            }
+                        })?
                     } else {
                         return Err(Box::new(e));
                     }

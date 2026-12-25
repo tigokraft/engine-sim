@@ -36,6 +36,7 @@ pub mod gas_mixture;
 pub mod gas_outlet;
 pub mod gas_valve;
 pub mod intake;
+pub mod pipework;
 pub mod plumbing;
 pub mod rotor;
 pub mod scatter;

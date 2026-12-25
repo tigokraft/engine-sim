@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::gas_engine::GasEngine;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
+use rust_engine_sim::physics::pipework::build::Grid;
 
 /// Engine cycles at most, and the change of every cylinder's IMEP from one
 /// cycle to the next at which it counts as settled.

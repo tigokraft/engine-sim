@@ -1,8 +1,8 @@
 //! Where the exhaust has a wall with gas behind it, and the solved pressure
 //! there.
 //!
-//! [`build`](super::build::build) notes every duct that has a shell of its own
-//! as a [`ShellRun`]. [`groups`] puts them together into a few
+//! [`layout`](super::layout) notes every duct that has a shell of its own,
+//! and each is a [`ShellRun`] of the built exhaust. [`groups`] puts them together into a few
 //! [`WallGroup`]s along each bank, each heard from one place through one wall,
 //! and [`WallTaps`] takes the pressure at each group's middle at the output
 //! rate, band-limited and late as the mouth flows are.
@@ -213,8 +213,8 @@ mod tests {
     use crate::bench::EnginePreset;
     use crate::environment::Environment;
     use crate::physics::gas_engine::GasEngine;
-    use crate::physics::gas_exhaust::build::Grid;
     use crate::physics::gas_exhaust::GasExhaust;
+    use crate::physics::pipework::build::Grid;
     use std::fs;
     use std::path::Path;
 

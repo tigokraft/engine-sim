@@ -1,57 +1,46 @@
 use super::*;
+use crate::physics::gas_duct::Gas;
+use crate::physics::pipework::build::build;
 
 #[test]
 fn export_and_validate_all_catalogue_toml_files() {
     let presets = [
-        ("engines/inline_4.toml", EnginePreset::inline_four()),
+        ("inline_4.toml", EnginePreset::inline_four()),
+        ("cross_plane_v8.toml", EnginePreset::cross_plane_v8()),
         (
-            "engines/cross_plane_v8.toml",
-            EnginePreset::cross_plane_v8(),
-        ),
-        (
-            "engines/big_cam_chopping_v8.toml",
+            "big_cam_chopping_v8.toml",
             EnginePreset::big_cam_chopping_v8(),
         ),
-        ("engines/flat_plane_v8.toml", EnginePreset::flat_plane_v8()),
-        ("engines/v10.toml", EnginePreset::v10()),
-        ("engines/v12.toml", EnginePreset::v12()),
-        (
-            "engines/2_rotor_wankel.toml",
-            EnginePreset::two_rotor_wankel(),
-        ),
-        (
-            "engines/turbo_inline_4.toml",
-            EnginePreset::turbo_inline_four(),
-        ),
-        ("engines/twin_turbo_v8.toml", EnginePreset::twin_turbo_v8()),
-        (
-            "engines/turbo_inline_6.toml",
-            EnginePreset::turbo_inline_six(),
-        ),
-        (
-            "engines/turbodiesel_i4.toml",
-            EnginePreset::turbo_diesel_four(),
-        ),
-        ("engines/big_single.toml", EnginePreset::big_single()),
-        ("engines/gt3_cup_992.toml", EnginePreset::gt3_cup_992()),
-        ("engines/gt3_cup_997.toml", EnginePreset::gt3_cup_997()),
-        ("engines/amg_gt3.toml", EnginePreset::amg_gt3()),
-        (
-            "engines/ferrari_458_gt3.toml",
-            EnginePreset::ferrari_458_gt3(),
-        ),
-        ("engines/r8_lms_gt3.toml", EnginePreset::r8_lms_gt3()),
+        ("flat_plane_v8.toml", EnginePreset::flat_plane_v8()),
+        ("v10.toml", EnginePreset::v10()),
+        ("v12.toml", EnginePreset::v12()),
+        ("2_rotor_wankel.toml", EnginePreset::two_rotor_wankel()),
+        ("turbo_inline_4.toml", EnginePreset::turbo_inline_four()),
+        ("twin_turbo_v8.toml", EnginePreset::twin_turbo_v8()),
+        ("turbo_inline_6.toml", EnginePreset::turbo_inline_six()),
+        ("turbodiesel_i4.toml", EnginePreset::turbo_diesel_four()),
+        ("big_single.toml", EnginePreset::big_single()),
+        ("gt3_cup_992.toml", EnginePreset::gt3_cup_992()),
+        ("gt3_cup_997.toml", EnginePreset::gt3_cup_997()),
+        ("amg_gt3.toml", EnginePreset::amg_gt3()),
+        ("ferrari_458_gt3.toml", EnginePreset::ferrari_458_gt3()),
+        ("r8_lms_gt3.toml", EnginePreset::r8_lms_gt3()),
     ];
 
-    for (path, preset) in &presets {
+    // Not `engines/` itself: a test leaves the shipped files as they are.
+    let folder = std::env::temp_dir().join(format!("engine-sim-export-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("failed to make a folder to export into");
+    for (name, preset) in &presets {
+        let path = folder.join(name);
         preset
-            .to_file(path)
+            .to_file(&path)
             .expect("failed to write preset to file");
-        let loaded = EnginePreset::from_file(path).expect("failed to read preset from file");
+        let loaded = EnginePreset::from_file(&path).expect("failed to read preset from file");
         assert_eq!(loaded.name, preset.name);
         assert_eq!(loaded.firing.len(), preset.firing.len());
         assert_eq!(loaded.redline, preset.redline);
     }
+    std::fs::remove_dir_all(&folder).expect("failed to remove the export folder");
 }
 
 #[test]
@@ -252,4 +241,133 @@ fn a_run_between_silencers_round_trips_or_is_refused() {
         words.iter().all(|w| error.to_string().contains(w)),
         "{error}"
     );
+}
+
+/// The inline four's file with `change` made to it, as text.
+fn altered(change: impl FnOnce(&mut EngineConfig)) -> String {
+    let mut config = EngineConfig::from_preset(&EnginePreset::inline_four());
+    change(&mut config);
+    toml::to_string(&config).expect("failed to serialize config")
+}
+
+/// Why the file was refused.
+fn refusal(toml: &str) -> String {
+    match EnginePreset::from_toml(toml) {
+        Ok(_) => panic!("loaded"),
+        Err(why) => why.to_string(),
+    }
+}
+
+#[test]
+fn an_empty_firing_sequence_is_refused() {
+    let why = refusal(&altered(|c| c.firing.sequence.clear()));
+    assert!(why.contains("firing.sequence is empty"), "{why}");
+}
+
+#[test]
+fn a_value_no_pipe_can_have_is_refused_by_part() {
+    let catalyst = |cells_per_square_inch, open_area_ratio| SilencerConfig::Catalyst {
+        length: 0.1,
+        diameter: 0.1,
+        cells_per_square_inch,
+        open_area_ratio,
+        wall_thickness: None,
+        wall_material: None,
+    };
+    let cases: [(&str, String, [&str; 2]); 7] = [
+        (
+            "a runner with no bore",
+            altered(|c| c.intake.runners[1].diameter = Some(0.0)),
+            ["intake.runners[2]", "diameter"],
+        ),
+        (
+            "no cells",
+            altered(|c| c.exhaust.silencers = vec![catalyst(0.0, 0.8)]),
+            ["exhaust catalyst", "channel diameter"],
+        ),
+        (
+            "no open area",
+            altered(|c| c.exhaust.silencers = vec![catalyst(400.0, 0.0)]),
+            ["exhaust.silencers[1]", "open_area_ratio"],
+        ),
+        (
+            "less than no open area",
+            altered(|c| {
+                c.exhaust.silencers = vec![SilencerConfig::Straight, catalyst(400.0, -0.5)]
+            }),
+            ["exhaust.silencers[2]", "open_area_ratio"],
+        ),
+        (
+            "more open than the face",
+            altered(|c| {
+                c.exhaust.silencers = vec![SilencerConfig::Straight, catalyst(400.0, 85.0)]
+            }),
+            ["exhaust.silencers[2]", "open_area_ratio"],
+        ),
+        (
+            "a header at 0 K",
+            altered(|c| c.exhaust.primaries[0].temperature = 0.0),
+            ["exhaust.primaries", "wall temperature"],
+        ),
+        (
+            "no throttle bore",
+            altered(|c| c.intake.throttle = ThrottleConfig::IndividualBodies { bore: 0.0 }),
+            ["intake restriction", "area"],
+        ),
+    ];
+    for (name, toml, wanted) in cases {
+        let why = refusal(&toml);
+        for word in wanted {
+            assert!(why.contains(word), "{name}: {why}");
+        }
+    }
+}
+
+#[test]
+fn every_shipped_preset_builds_its_pipes() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/engines");
+    let mut files = 0;
+    for entry in std::fs::read_dir(folder).expect("the engines folder") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_none_or(|x| x != "toml") {
+            continue;
+        }
+        files += 1;
+        let file = path.display();
+        let preset = EnginePreset::from_file(&path).unwrap_or_else(|why| panic!("{file}: {why}"));
+        let block = preset.block(Environment::default());
+        let cylinders = block.firing.len();
+        let banks: Vec<usize> = block
+            .firing
+            .cylinders
+            .iter()
+            .map(|c| c.bank.into())
+            .collect();
+        let gas = Gas::from(block.model.gas.mixture);
+        let ambient = Ambient {
+            pressure: block.environment.pressure,
+            temperature: block.environment.temperature,
+        };
+        let grid = Grid::default();
+        for open in [false, true] {
+            let positions = block.firing.positions();
+            let (layout, table) =
+                gas_exhaust::layout::layout(&block.exhaust, &banks, &positions, grid, open);
+            let built = build(&layout, cylinders, gas, ambient, grid)
+                .unwrap_or_else(|why| panic!("{file}: exhaust: {why}"));
+            gas_exhaust::layout::ducts(built, &table);
+        }
+        let (layout, table) = gas_intake::layout::layout(
+            &block.intake_system,
+            &block.firing,
+            block.bore_spacing,
+            ambient,
+            grid,
+            !block.forced_induction.is_empty(),
+        );
+        let built = build(&layout, cylinders, gas, ambient, grid)
+            .unwrap_or_else(|why| panic!("{file}: intake: {why}"));
+        gas_intake::layout::ducts(built, &table);
+    }
+    assert!(files >= 18, "only {files} engine files");
 }

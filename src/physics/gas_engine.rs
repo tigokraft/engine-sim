@@ -36,15 +36,18 @@ use crate::physics::cam::Switching;
 use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::{DuctError, End, Gas};
-use crate::physics::gas_exhaust::build::{self as exhaust_build, Ambient, ExhaustDucts, Grid};
+use crate::physics::gas_exhaust::ducts::ExhaustDucts;
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
+use crate::physics::gas_exhaust::layout as exhaust_layout;
 use crate::physics::gas_exhaust::walls::{self, Tap, WallGroup, WallTaps};
 use crate::physics::gas_exhaust::{self, MouthGas, ValveNoise};
-use crate::physics::gas_intake::build::{self as intake_build, IntakeDucts};
+use crate::physics::gas_intake::ducts::IntakeDucts;
+use crate::physics::gas_intake::layout as intake_layout;
 use crate::physics::gas_intake::IntakeFrame;
 use crate::physics::gas_junction::GasNetwork;
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::ValveFlow;
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::scatter::{imep_cov, CombustionScatter};
 
 pub mod cylinder;
@@ -284,17 +287,20 @@ impl GasEngine {
             pressure: block.environment.pressure,
             temperature: block.environment.temperature,
         };
-        let banks_fitted = block.firing.bank_count().max(1);
-        let banks: Vec<usize> = block
-            .firing
-            .cylinders
-            .iter()
-            .map(|c| c.bank as usize % banks_fitted)
-            .collect();
-        let mut exhaust = exhaust_build::build(&block.exhaust, &banks, gas, ambient, grid, false);
+        let banks = block.firing.banks();
+        let mut exhaust = exhaust_layout::build(
+            &block.exhaust,
+            &banks,
+            &block.firing.positions(),
+            gas,
+            ambient,
+            grid,
+            false,
+        )
+        .expect("from_toml's check_pipes refuses an exhaust whose layout does not check");
         let jets = gas_exhaust::add_noise(&mut exhaust, sample_rate, block.firing.len());
         exhaust.network.set_flow_noise(false);
-        let mut intake = intake_build::build(
+        let mut intake = intake_layout::build(
             &block.intake_system,
             &block.firing,
             block.bore_spacing,
@@ -302,7 +308,8 @@ impl GasEngine {
             ambient,
             grid,
             !block.forced_induction.is_empty(),
-        );
+        )
+        .expect("from_toml's check_pipes refuses an intake whose layout does not check");
         intake.network.set_flow_noise(false);
         let cylinders: Vec<GasCylinder> = block
             .firing
