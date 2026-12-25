@@ -1565,8 +1565,8 @@ fn sealed_charge(
     st.cylinder.theta = deg(from);
     st.cylinder.temperature = temperature;
     st.cylinder.burned_fraction = burnt;
-    st.cylinder.mass = pressure * model.geometry.safe_volume(deg(from))
-        / (model.gas.r_unburned * temperature);
+    st.cylinder.mass =
+        pressure * model.geometry.safe_volume(deg(from)) / (model.gas.r_unburned * temperature);
     st.latch = model.latch(&st.cylinder, omega);
     let mut peak = 0.0f64;
     while st.cylinder.theta < deg(480.0) {
@@ -1599,7 +1599,11 @@ fn the_measured_residual_charge_does_not_knock_and_a_hot_full_load_one_does() {
     let (integral, peak) = sealed_charge(&measured, 225.0, 49_600.0, 378.0, 0.3765, 600.0);
     // Measured peak 10.2 bar. This one reaches 7.7 with no wall loss, and its
     // integral is 0.14: far enough under one that the 2.5 bar do not decide it.
-    assert!((7.0e5..13.0e5).contains(&peak), "peak {:.1} bar", peak / 1e5);
+    assert!(
+        (7.0e5..13.0e5).contains(&peak),
+        "peak {:.1} bar",
+        peak / 1e5
+    );
     assert!(integral < 1.0, "integral {integral:.2}");
 
     let full = CylinderModel {
