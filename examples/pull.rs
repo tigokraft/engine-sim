@@ -16,6 +16,15 @@
 //! - `--cell-mm L` — cell length of the gas solver, 5 to 100 (default 20)
 //! - `--out FILE` — the WAV written (default `pull.wav`)
 //! - `--listen NAME|x,y,z`, `--env NAME` — where it is heard from, and in what
+//! - `--gain-db DB` — level of the file, -80 to 40, against the synth's normal
+//!   master gain
+//!
+//! The file is not shaped by the synth's output clipper. Its level is that of
+//! the normal master gain, so files of different runs compare, unless the peak
+//! is over -1 dBFS: then the whole file is turned down to fit and the amount is
+//! printed. With `--gain-db` the level is as asked, for two files to be compared
+//! at one level; a gain that would go over full scale is an error, and the file
+//! is written at the largest gain that fits.
 //!
 //! The render time printed is the wall clock of the render alone, warming the
 //! engine up included and compiling the program not.
@@ -27,7 +36,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use rust_engine_sim::analysis::render::RenderPlan;
+use rust_engine_sim::analysis::render::{set_level, RenderPlan};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
 use rust_engine_sim::audio::listening::Listening;
@@ -35,9 +44,16 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::gas_exhaust::build::Grid;
 
 const USAGE: &str = "pull <engine file> [--straight] [--seconds S] [--from RPM] [--to RPM] \
-                     [--cell-mm L] [--out FILE] [--listen NAME|x,y,z] [--env NAME]";
+                     [--cell-mm L] [--out FILE] [--listen NAME|x,y,z] [--env NAME] \
+                     [--gain-db DB]";
 /// Seconds held at the start speed before the ramp, and at the end speed after.
 const HOLD: (f64, f64) = (0.5, 0.3);
+/// Share of the normal master gain the pull is rendered at, and multiplied back
+/// up by afterwards. The synth ends in a soft clipper with no linear part,
+/// `x (1 - 8x²/27)` near zero: a mix up to 100 times full scale stays under 0.01
+/// there, where that bends it by 3 parts in 100 000 at most, and by 1 in a
+/// million below 0.0018.
+const RENDER_GAIN: f64 = 1e-4;
 
 /// The value after an option, as a number inside `range`.
 fn number(
@@ -69,6 +85,7 @@ fn main() -> Result<()> {
     let mut cell_mm = 20.0;
     let mut out = String::from("pull.wav");
     let mut listening = Listening::default();
+    let mut gain_db: Option<f64> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -78,6 +95,7 @@ fn main() -> Result<()> {
             "--from" => from = number(&mut args, "--from", 100.0..=25_000.0)?,
             "--to" => to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
             "--cell-mm" => cell_mm = number(&mut args, "--cell-mm", 5.0..=100.0)?,
+            "--gain-db" => gain_db = Some(number(&mut args, "--gain-db", -80.0..=40.0)?),
             "--out" => out = args.next().context("--out needs a file")?,
             "--listen" => {
                 listening.position = args.next().context("--listen needs a value")?.parse()?
@@ -117,6 +135,7 @@ fn main() -> Result<()> {
     );
     let plan = RenderPlan::new(&preset, &script)
         .with_induction(preset.induction)
+        .with_gain(RENDER_GAIN)
         .with_gas_exhaust(Grid {
             cell_length: cell_mm * 1e-3,
             ..Grid::default()
@@ -131,8 +150,12 @@ fn main() -> Result<()> {
     println!("speed             {from:.0} to {to:.0} rpm");
 
     let started = Instant::now();
-    let render = plan.render();
+    let mut render = plan.render();
     let took = started.elapsed().as_secs_f64();
+    for sample in &mut render.samples {
+        *sample *= RENDER_GAIN.recip() as f32;
+    }
+    let applied = set_level(&mut render.samples, gain_db);
     render.write_wav(Path::new(&out))?;
     let report = render.continuity();
 
@@ -140,12 +163,33 @@ fn main() -> Result<()> {
     println!("audio             {:.2} s", render.seconds());
     println!("render            {took:.2} s");
     println!("per audio second  {:.2} s", took / render.seconds());
+    match gain_db {
+        Some(_) => println!("level             {applied:+.2} dB"),
+        None if applied < 0.0 => {
+            println!("level             turned down {:.1} dB to fit", -applied)
+        }
+        None => println!("level             normal"),
+    }
     println!(
         "continuity        peak {:.4}, non-finite {}",
         report.peak, report.non_finite
     );
-    if !report.is_clean() {
+    // A step is measured against full scale, and a loud, sharp exhaust can have
+    // a real one this large, so it is only reported.
+    if report.max_slew >= 0.5 {
+        println!(
+            "note              largest step between samples {:.2} of full scale",
+            report.max_slew
+        );
+    }
+    if report.non_finite > 0 || report.silent_blocks > 0 {
         bail!("the render failed its continuity checks: {report:?}");
+    }
+    if let Some(asked) = gain_db.filter(|&asked| applied < asked) {
+        bail!(
+            "--gain-db {asked} goes over full scale; the largest that fits is \
+             {applied:.2}, and {out} is written at that"
+        );
     }
     Ok(())
 }
