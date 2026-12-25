@@ -529,7 +529,8 @@ pub fn layout(
 /// The built layout as [`IntakeDucts`]. Cylinder `i`'s valve is the one whose
 /// `cylinder` is `table.positions[i]`; mouths, throttles and ducts are in the
 /// order of the parts, and `supply` is the supply's duct.
-pub fn ducts(mut built: Built, table: &Table) -> IntakeDucts {
+pub fn ducts(built: Built, table: &Table) -> IntakeDucts {
+    let mut built = built;
     for r in &built.restrictions {
         built
             .network
