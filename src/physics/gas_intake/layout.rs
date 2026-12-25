@@ -66,13 +66,14 @@ use std::f64::consts::PI;
 
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
 use crate::physics::engine_block::FiringOrder;
+use crate::physics::gas_duct::Gas;
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::gas_intake::build::{
     DuctInfo, IntakeDucts, FLARED_ENTRY_LOSS, MERGE_CELLS, PLAIN_ENTRY_LOSS, STUB_CELLS,
 };
 use crate::physics::pipework::build::Built;
 use crate::physics::pipework::{
-    Control, Fill, Kind, Layout, Mouth, Pipe, Restriction, Side, Supply, Valve,
+    self, Control, Fill, Kind, Layout, Mouth, Pipe, Restriction, Side, Supply, Valve,
 };
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
 
@@ -516,6 +517,22 @@ pub fn layout(
             positions,
         },
     )
+}
+
+/// The network of `intake`, with the arguments of the old builder:
+/// [`layout`], built and read back by [`ducts`].
+pub fn build(
+    intake: &IntakeSystem,
+    firing: &FiringOrder,
+    bore_spacing: f64,
+    gas: impl Into<Gas>,
+    ambient: Ambient,
+    grid: Grid,
+    forced: bool,
+) -> Result<IntakeDucts, String> {
+    let (layout, table) = layout(intake, firing, bore_spacing, ambient, grid, forced);
+    let built = pipework::build::build(&layout, firing.len(), gas, ambient, grid)?;
+    Ok(ducts(built, &table))
 }
 
 /// The built layout as [`IntakeDucts`]. Cylinder `i`'s valve is the one whose

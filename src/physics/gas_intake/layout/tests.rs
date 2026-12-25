@@ -288,10 +288,12 @@ fn every_case_builds_as_the_old_builder_does() {
             c.intake, c.firing, c.spacing, c.gas, c.ambient, c.grid, c.forced,
         );
         let old = intake_line(c.name, c.forced, old);
-        let (l, table) = layout(c.intake, c.firing, c.spacing, c.ambient, c.grid, c.forced);
-        match built(&l, c.firing.len(), c.gas, c.ambient, c.grid) {
-            Ok(b) => {
-                let new = intake_line(c.name, c.forced, ducts(b, &table));
+        let new = super::build(
+            c.intake, c.firing, c.spacing, c.gas, c.ambient, c.grid, c.forced,
+        );
+        match new {
+            Ok(new) => {
+                let new = intake_line(c.name, c.forced, new);
                 if new != old {
                     wrong.push(format!("old {old}\nnew {new}"));
                 }

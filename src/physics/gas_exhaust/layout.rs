@@ -122,14 +122,15 @@
 //!   their ways start at `at + muffler.length + tube.length`.
 
 use crate::materials::Wall;
-use crate::physics::gas_duct::End;
+use crate::physics::gas_duct::{End, Gas};
 use crate::physics::gas_elements::channel_diameter;
 use crate::physics::gas_exhaust::build::{
-    chamber_volume, window_length, DuctInfo, ExhaustDucts, Grid, Station, BALANCE_PIPE_LENGTH,
+    chamber_volume, window_length, Ambient, DuctInfo, ExhaustDucts, Grid, Station,
+    BALANCE_PIPE_LENGTH,
 };
 use crate::physics::gas_exhaust::walls::{self, ShellRun};
 use crate::physics::pipework::{
-    build::Built, Fill, Kind, Layout, Mouth, Pipe, Profile, Side, Valve,
+    self, build::Built, Fill, Kind, Layout, Mouth, Pipe, Profile, Side, Valve,
 };
 use crate::physics::plumbing::{
     Crossover, ExhaustSystem, Muffler, MufflerTube, PipeSection, Silencer,
@@ -756,6 +757,23 @@ pub fn layout(
         positions: positions.to_vec(),
     };
     (b.layout, table)
+}
+
+/// The network of `exhaust` for an engine whose cylinder `i` exhausts into
+/// bank `banks[i]` and fires `positions[i]`th: [`layout`], built and read
+/// back by [`ducts`].
+pub fn build(
+    exhaust: &ExhaustSystem,
+    banks: &[usize],
+    positions: &[usize],
+    gas: impl Into<Gas>,
+    ambient: Ambient,
+    grid: Grid,
+    open_cutout: bool,
+) -> Result<ExhaustDucts, String> {
+    let (layout, table) = layout(exhaust, banks, positions, grid, open_cutout);
+    let built = pipework::build::build(&layout, banks.len(), gas, ambient, grid)?;
+    Ok(ducts(built, &table))
 }
 
 /// The built layout as [`ExhaustDucts`]. Cylinder `i`'s valve is the one whose

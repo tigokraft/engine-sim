@@ -325,10 +325,18 @@ fn every_case_builds_as_the_old_builder_does() {
         cases += 1;
         let old = build::build(c.exhaust, c.banks, c.gas, c.ambient, c.grid, c.open);
         let old = exhaust_line(c.name, c.open, old);
-        let (l, table) = layout(c.exhaust, c.banks, c.positions, c.grid, c.open);
-        match build(&l, c.banks.len(), c.gas, c.ambient, c.grid) {
-            Ok(built) => {
-                let new = exhaust_line(c.name, c.open, ducts(built, &table));
+        let new = super::build(
+            c.exhaust,
+            c.banks,
+            c.positions,
+            c.gas,
+            c.ambient,
+            c.grid,
+            c.open,
+        );
+        match new {
+            Ok(new) => {
+                let new = exhaust_line(c.name, c.open, new);
                 if new != old {
                     wrong.push(format!("old {old}\nnew {new}"));
                 }
