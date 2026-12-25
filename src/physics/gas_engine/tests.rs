@@ -467,3 +467,74 @@ fn the_noise_is_heard_only_when_asked_for_and_threads_change_nothing() {
     assert!(quiet == mouths(false, 3));
     assert!(quiet != mouths(true, 1));
 }
+
+/// A sine given over uneven steps comes out as itself, late by the delay the
+/// mouth flows have.
+#[test]
+fn a_cylinder_pressure_arrives_whole_and_as_late_as_the_mouth_flows() {
+    const AMPLITUDE: f64 = 1.0e5;
+    let delay = OutletResampler::new(RATE).delay();
+    for hz in [100.0, 1_000.0, 8_000.0] {
+        let mut indicators = Indicators::new(2, RATE);
+        let (mut time, mut steps, mut heard) = (0.0, 0u64, 0u64);
+        let mut worst = 0.0_f64;
+        while heard < 4_800 {
+            // Steps of 1.5 to 5 us, as uneven as the pipes' stable ones.
+            steps += 1;
+            let h = 1.5e-6 + 3.5e-6 * (steps as f64 * 0.618_034).fract();
+            time += h;
+            let p = AMPLITUDE * (2.0 * PI * hz * time).sin();
+            indicators.push(h, [0.0, p]);
+            while !indicators.waiting() {
+                indicators.pop();
+                let at = heard as f64 / RATE - delay;
+                // The first milliseconds still have the start in the filter.
+                if heard > 200 {
+                    let want = AMPLITUDE * (2.0 * PI * hz * at).sin();
+                    worst = worst.max((indicators.sample[1] - want).abs());
+                }
+                assert_eq!(indicators.sample[0], 0.0);
+                heard += 1;
+            }
+        }
+        println!("{hz} Hz: worst {:.2e} of the amplitude", worst / AMPLITUDE);
+        // Averaging a step's two ends costs (2 pi f h)^2 / 12, half a percent
+        // at 8 kHz; a sample's error in the delay would be far over 1 percent.
+        assert!(worst < 0.01 * AMPLITUDE, "{hz} Hz: {worst}");
+    }
+}
+
+/// Peak pressure of each of `cycles` cycles of a lone cylinder that has
+/// settled, at 3000 rpm.
+fn peaks(scatter: bool, cycles: usize) -> Vec<f64> {
+    let block = separate(CylinderModel::default(), &[1], &[(0.3, 0.042)]);
+    let mut engine = engine(&block, RATE, 3000.0);
+    engine.set_scatter(scatter);
+    run(&mut engine, 10);
+    let (mut intake, mut exhaust) = (vec![0.0; 1], vec![0.0; 1]);
+    // 720 degrees at 3000 rpm are 1920 samples.
+    (0..cycles)
+        .map(|_| {
+            (0..1920).fold(0.0_f64, |peak, _| {
+                engine.next_sample(&mut intake, &mut exhaust).unwrap();
+                peak.max(engine.cylinder_pressures()[0])
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn pressure_pulses_differ_only_with_scatter_on() {
+    let spread = |p: &[f64]| {
+        let high = p.iter().copied().fold(f64::MIN, f64::max);
+        let low = p.iter().copied().fold(f64::MAX, f64::min);
+        (high - low) / low
+    };
+    let (alike, unlike) = (peaks(false, 12), peaks(true, 12));
+    println!("off {:.2e}, on {:.2e}", spread(&alike), spread(&unlike));
+    // Settled cycles differ only in where the steps fall; a drawn burn moves
+    // the peak by several percent.
+    assert!(alike[0] > 1.0e6, "the cylinder did not fire: {}", alike[0]);
+    assert!(spread(&alike) < 5e-3);
+    assert!(spread(&unlike) > 2e-2);
+}

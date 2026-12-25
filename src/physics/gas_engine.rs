@@ -170,6 +170,51 @@ impl Mouths {
     }
 }
 
+/// Each cylinder's gas pressure above ambient [Pa], resampled to the output
+/// rate as the mouth flows are, and so band-limited and late by the same.
+#[derive(Debug, Clone)]
+struct Indicators {
+    outlets: Vec<OutletResampler>,
+    queues: Vec<VecDeque<f64>>,
+    /// Each at the end of the last step, and at the last output sample.
+    last: Vec<f64>,
+    sample: Vec<f64>,
+}
+
+impl Indicators {
+    /// For `count` cylinders, all at ambient.
+    fn new(count: usize, sample_rate: f64) -> Self {
+        Self {
+            outlets: vec![OutletResampler::new(sample_rate); count],
+            queues: (0..count).map(|_| VecDeque::with_capacity(64)).collect(),
+            last: vec![0.0; count],
+            sample: vec![0.0; count],
+        }
+    }
+
+    /// Takes a step of `h` seconds that left the cylinders at `pressures`
+    /// above ambient. A resampler wants the mean over the step, which is that
+    /// of its two ends to second order.
+    fn push(&mut self, h: f64, pressures: impl IntoIterator<Item = f64>) {
+        for (i, pressure) in pressures.into_iter().enumerate() {
+            let mean = 0.5 * (self.last[i] + pressure);
+            self.last[i] = pressure;
+            let queue = &mut self.queues[i];
+            self.outlets[i].push(h, mean, |x| queue.push_back(x));
+        }
+    }
+
+    fn waiting(&self) -> bool {
+        self.queues.iter().any(VecDeque::is_empty)
+    }
+
+    fn pop(&mut self) {
+        for (out, queue) in self.sample.iter_mut().zip(&mut self.queues) {
+            *out = queue.pop_front().unwrap_or(0.0);
+        }
+    }
+}
+
 /// One engine, cylinders and pipes solved together.
 #[derive(Debug, Clone)]
 pub struct GasEngine {
@@ -202,6 +247,9 @@ pub struct GasEngine {
     scatter: Option<CombustionScatter>,
     intake_mouths: Mouths,
     exhaust_mouths: Mouths,
+    indicators: Indicators,
+    /// Pressure outside [Pa].
+    ambient_pressure: f64,
     /// Net mass [kg] and energy [J] in from outside.
     mass_in: f64,
     energy_in: f64,
@@ -253,7 +301,10 @@ impl GasEngine {
         // The supply's face is not a mouth: it is booked but not sounded.
         let intake_mouths = Mouths::new(&intake.mouths, sample_rate);
         let exhaust_mouths = Mouths::new(&exhaust.tailpipes, sample_rate);
+        let indicators = Indicators::new(cylinders.len(), sample_rate);
         let mut engine = Self {
+            indicators,
+            ambient_pressure: ambient.pressure,
             flows: vec![Default::default(); cylinders.len()],
             intake,
             exhaust,
@@ -365,7 +416,13 @@ impl GasEngine {
         self.cycles as f64 * CYCLE_ANGLE + self.crank
     }
 
-    /// How far the mouth flows lag: sample `k`, counting from zero, is the
+    /// Each cylinder's gas pressure above ambient at the last output sample
+    /// [Pa], in cylinder order.
+    pub fn cylinder_pressures(&self) -> &[f64] {
+        &self.indicators.sample
+    }
+
+    /// How far the mouth flows and cylinder pressures lag: sample `k`, counting from zero, is the
     /// engine at `k / sample_rate - delay()` seconds [s].
     pub fn delay(&self) -> f64 {
         OutletResampler::new(1.0 / self.period).delay()
@@ -433,7 +490,8 @@ impl GasEngine {
 
     /// Runs the engine until the next output sample is complete and writes the
     /// mass flow of each intake mouth and each tailpipe [kg/s], positive
-    /// outward. After an error the engine is no longer whole and is to be
+    /// outward. The cylinders' pressures of that sample are then in
+    /// [`Self::cylinder_pressures`]. After an error the engine is no longer whole and is to be
     /// dropped.
     pub fn next_sample(
         &mut self,
@@ -445,12 +503,14 @@ impl GasEngine {
         let until = self.ticks as f64 * self.period;
         while self.intake_mouths.waiting()
             || self.exhaust_mouths.waiting()
+            || self.indicators.waiting()
             || (self.mouths() == (0, 0) && self.time < until)
         {
             self.step()?;
         }
         self.intake_mouths.pop(intake);
         self.exhaust_mouths.pop(exhaust);
+        self.indicators.pop();
         Ok(())
     }
 
@@ -541,6 +601,9 @@ impl GasEngine {
         self.book(h);
         self.intake_mouths.push(&self.intake.network, h);
         self.exhaust_mouths.push(&self.exhaust.network, h);
+        let ambient = self.ambient_pressure;
+        self.indicators
+            .push(h, self.cylinders.iter().map(|c| c.gas().pressure - ambient));
         self.turn(omega * h, work - self.crankcase_pressure * swept);
 
         self.omega = (self.omega + self.alpha * h).max(0.0);
