@@ -15,6 +15,7 @@
 //!   script against a virtual clock, and the WAV it is written to.
 //! - [`script`] — the fixed drive cycles a preset is measured through, each a
 //!   pure function of elapsed time.
+//! - [`strip`] — an exhaust with its silencers swapped for plain pipe.
 //! - [`orders`] — a Hann-windowed STFT; the level of each engine order read off
 //!   it against the speed curve the render was driven by, and peak picking on
 //!   the long-term average spectrum for the pipe resonances that stay put while
@@ -41,5 +42,6 @@ pub mod reference;
 pub mod render;
 pub mod scan;
 pub mod script;
+pub mod strip;
 pub mod timbre;
 pub mod validity;
