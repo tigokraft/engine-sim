@@ -227,26 +227,35 @@ banks = [0, 1, 0, 1, 1, 0, 1, 0]
 #   - High-flow metallic catalytic converters immediately behind the collectors
 #   - Rear 3 in axle-back mufflers (representing C6 Z06 factory 3 in bi-mode open / straight-through)
 #
-# Distance sum from exhaust port to rear bumper (C6 Z06 length 4.460 m, y = -2.23 to +2.23):
+# Distance sum from exhaust valve to rear bumper (C6 Z06 length 4.460 m, y = -2.23 to +2.23):
+#   Simulator has no separate head exhaust port, so the port is prepended to each primary.
 #   LS7 sits behind front axle (front-midship), mean port y ≈ +0.92 m, z ≈ 0.50 m.
 #   Straight-line longitudinal run to bumper (y = -2.23 m) = 3.15 m.
 #   Path sum:
-#     0.76 m primary (drop ~0.26 m + ~0.50 m rearward)  [est — ARH does not publish length]
-#     0.16 m collector taper                            [est]
-#     0.16 m high-flow catalytic converter              [est]
-#     0.20 m pipe from cat to X-pipe window             [est]
-#     1.35 m over-axle mid-pipe (incl. rise over transaxle) [est]
-#     0.50 m rear absorptive muffler (per bank)         [est]
-#     0.34 m tailpipe + tip flare to bumper             [est]
-#   Total = 3.47 m (3.15 m longitudinal + ~0.32 m vertical/bend allowance).
+#     0.0845 m head exhaust port (3.328 in, casting 12578449/12578452) [est]
+#       (forum PipeMax figure: https://www.speed-talk.com/forum/viewtopic.php?t=38667)
+#     0.7600 m header primary (drop ~0.26 m + ~0.50 m rearward)       [est — ARH does not publish length]
+#     0.1600 m collector taper                                         [est]
+#     0.1600 m high-flow catalytic converter                           [est]
+#     0.2000 m pipe from cat to X-pipe window                          [est]
+#     1.3500 m over-axle mid-pipe (incl. rise over transaxle)          [est]
+#     0.5000 m rear absorptive muffler (per bank)                      [est]
+#     0.3400 m tailpipe + tip flare to bumper                          [est]
+#   Total = 3.5545 m (3.555 m: 3.15 m longitudinal + ~0.40 m port/vertical/bend allowance).
 [exhaust]
 tailpipe_flanged = false
 cutout = false
 
-# Primaries: 8 x 0.76 m (29.9 in) [est], 1-7/8 in OD / 0.04514 m ID [pub],
-# 18-ga 0.001245 m 304 stainless [pub]. Two mandrel bends per primary (1.5 D = 0.068 m):
-# 45 deg out/down past head + 90 deg rearward into collector (arc = 0.0534 + 0.1068 = 0.1602 m).
-# Straight lengths: 0.06 + 0.18 + 0.3598 = 0.5998 m; total = 0.760 m each.
+# Primaries: 8 x 0.8445 m total (33.25 in) [est]:
+#   - 0.0845 m (3.328 in) stock LS7 head exhaust port [est] (forum figure),
+#     86 cc port volume (85-87 cc quoted for casting 12578452) / 0.08453 m = 10.17 cm^2
+#     (1.58 in^2) => equiv. round diameter 0.03599 m (rounded 0.0360 m).
+#     Approximated inside the primary pipe's wall definition (no separate head-wall field).
+#   - 0.7600 m (29.9 in) ARH header tube [est], 1-7/8 in OD / 0.04514 m ID [pub],
+#     18-ga 0.001245 m 304 stainless [pub]. Two mandrel bends per primary (1.5 D = 0.068 m):
+#     45 deg out/down past head + 90 deg rearward into collector (arc = 0.0534 + 0.1068 = 0.1602 m).
+#     Straight lengths: 0.06 + 0.18 + 0.3598 = 0.5998 m; tube total = 0.7600 m.
+#     Combined port + tube = 0.0845 + 0.7600 = 0.8445 m each.
 # (Real headers differ slightly per cylinder; equal length used for want of CAD.)
 
 [[exhaust.primaries]]
@@ -256,35 +265,8 @@ wall_material = "stainless_1.4301" # [pub] AISI 304
 
 [[exhaust.primaries.sections]]
 type = "Straight"
-length = 0.06
-diameter = 0.04514
-
-[[exhaust.primaries.sections]]
-type = "Bend"
-diameter = 0.04514
-radius = 0.068
-angle_deg = 45.0
-
-[[exhaust.primaries.sections]]
-type = "Straight"
-length = 0.18
-diameter = 0.04514
-
-[[exhaust.primaries.sections]]
-type = "Bend"
-diameter = 0.04514
-radius = 0.068
-angle_deg = 90.0
-
-[[exhaust.primaries.sections]]
-type = "Straight"
-length = 0.3598
-diameter = 0.04514
-
-[[exhaust.primaries]]
-temperature = 900.0
-wall_thickness = 0.001245
-wall_material = "stainless_1.4301"
+length = 0.0845
+diameter = 0.0360
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -320,35 +302,8 @@ wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
 type = "Straight"
-length = 0.06
-diameter = 0.04514
-
-[[exhaust.primaries.sections]]
-type = "Bend"
-diameter = 0.04514
-radius = 0.068
-angle_deg = 45.0
-
-[[exhaust.primaries.sections]]
-type = "Straight"
-length = 0.18
-diameter = 0.04514
-
-[[exhaust.primaries.sections]]
-type = "Bend"
-diameter = 0.04514
-radius = 0.068
-angle_deg = 90.0
-
-[[exhaust.primaries.sections]]
-type = "Straight"
-length = 0.3598
-diameter = 0.04514
-
-[[exhaust.primaries]]
-temperature = 900.0
-wall_thickness = 0.001245
-wall_material = "stainless_1.4301"
+length = 0.0845
+diameter = 0.0360
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -384,35 +339,8 @@ wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
 type = "Straight"
-length = 0.06
-diameter = 0.04514
-
-[[exhaust.primaries.sections]]
-type = "Bend"
-diameter = 0.04514
-radius = 0.068
-angle_deg = 45.0
-
-[[exhaust.primaries.sections]]
-type = "Straight"
-length = 0.18
-diameter = 0.04514
-
-[[exhaust.primaries.sections]]
-type = "Bend"
-diameter = 0.04514
-radius = 0.068
-angle_deg = 90.0
-
-[[exhaust.primaries.sections]]
-type = "Straight"
-length = 0.3598
-diameter = 0.04514
-
-[[exhaust.primaries]]
-temperature = 900.0
-wall_thickness = 0.001245
-wall_material = "stainless_1.4301"
+length = 0.0845
+diameter = 0.0360
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -448,6 +376,11 @@ wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
 type = "Straight"
+length = 0.0845
+diameter = 0.0360
+
+[[exhaust.primaries.sections]]
+type = "Straight"
 length = 0.06
 diameter = 0.04514
 
@@ -477,6 +410,122 @@ diameter = 0.04514
 temperature = 900.0
 wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.0845
+diameter = 0.0360
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.0845
+diameter = 0.0360
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.0845
+diameter = 0.0360
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.0845
+diameter = 0.0360
 
 [[exhaust.primaries.sections]]
 type = "Straight"
