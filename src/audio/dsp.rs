@@ -3551,37 +3551,15 @@ pub struct EngineSynth {
     fade_in: Smoothed,
 }
 
-/// Energy shares of `core_structure` distributed across the outer block surfaces.
-/// Applied as `share.sqrt()` so `sum w_i^2 = 1.0` preserves total incoherent
-/// radiated power (coherent low-frequency summation can raise low-end level).
-pub(crate) const CORE_SHARES: &[(&str, f32)] = &[
-    ("sump", 0.35),
-    ("block_left", 0.25),
-    ("block_right", 0.25),
-    ("front_cover", 0.15),
-];
-
-/// Energy shares of `struck` (valve seatings, gas pressure, knock) distributed
-/// across the outer block surfaces. Applied as `share.sqrt()` so `sum w_i^2 = 1.0`
-/// preserves total incoherent radiated power (coherent low-frequency summation can
-/// raise low-end level). The `"head_covers"` energy share splits evenly by bank.
-pub(crate) const STRUCK_SHARES: &[(&str, f32)] = &[
-    ("head_covers", 0.5),
-    ("block_left", 0.125),
-    ("block_right", 0.125),
-    ("sump", 0.25),
-];
-
 /// Indices into [`PropagationModel::sources`] for every named voice slot.
 #[derive(Debug, Clone)]
 struct SourceMap {
     tailpipe_count: usize,
     intake_count: usize,
-    head_covers: Vec<usize>,
-    block_left: usize,
-    block_right: usize,
-    sump: usize,
-    front_cover: usize,
+    /// Where the shaken block radiates from.
+    core_structure: usize,
+    /// Where the valve seatings, gas pressure and knock radiate from.
+    struck: usize,
     injector: Option<usize>,
     timing_chain: Option<usize>,
     gear_whine: Option<usize>,
@@ -3773,7 +3751,6 @@ impl EngineSynth {
             0.5 * bore_spacing
         }; // [est]
         let head_z = block[2] + 0.22; // [est]
-        let sump_z = (block[2] - 0.22).max(0.15); // [est]
         let front_y = block[1] + hy;
         let rear_y = block[1] - hy;
         let block_ap = |pos: [f64; 3], facing: [f32; 3]| {
@@ -3815,11 +3792,8 @@ impl EngineSynth {
             push_source(format!("intake_{}", i + 1), ap, false);
         }
         let (
-            head_covers,
-            block_left,
-            block_right,
-            sump,
-            front_cover,
+            core_structure,
+            struck,
             injector,
             timing_chain,
             gear_whine,
@@ -3837,9 +3811,6 @@ impl EngineSynth {
                 false,
             );
             (
-                vec![engine_idx; config.bank_count],
-                engine_idx,
-                engine_idx,
                 engine_idx,
                 engine_idx,
                 config.mechanical.injector.is_some().then_some(engine_idx),
@@ -3858,37 +3829,16 @@ impl EngineSynth {
                 config.wastegate.is_some().then_some(engine_idx),
             )
         } else {
-            let head_covers: Vec<usize> = (0..config.bank_count)
-                .map(|b| {
-                    let ap = if bank_count == 1 {
-                        block_ap([block[0], block[1], head_z], [0.0, 0.0, 1.0])
-                    } else {
-                        let x_off = (b as f64 - 0.5 * (bank_count - 1) as f64)
-                            * (hx / (bank_count - 1) as f64);
-                        let facing = [if x_off < 0.0 { -0.5 } else { 0.5 }, 0.0, 0.866_025_4];
-                        block_ap([block[0] + x_off, block[1], head_z], facing)
-                    };
-                    push_source(format!("head_cover_{b}"), ap, false)
-                })
-                .collect();
-            let block_left = push_source(
-                "block_left".to_string(),
-                block_ap([block[0] - hx, block[1], block[2]], [-1.0, 0.0, 0.0]),
+            // One source each, at the block's centre. Splitting one signal over
+            // separated positions changes the level with frequency.
+            let core_structure = push_source(
+                "core_structure".to_string(),
+                block_ap(block, [0.0, 0.0, 1.0]),
                 false,
             );
-            let block_right = push_source(
-                "block_right".to_string(),
-                block_ap([block[0] + hx, block[1], block[2]], [1.0, 0.0, 0.0]),
-                false,
-            );
-            let sump = push_source(
-                "sump".to_string(),
-                block_ap([block[0], block[1], sump_z], [0.0, 0.0, -1.0]),
-                false,
-            );
-            let front_cover = push_source(
-                "front_cover".to_string(),
-                block_ap([block[0], front_y, block[2]], [0.0, 1.0, 0.0]),
+            let struck = push_source(
+                "struck".to_string(),
+                block_ap(block, [0.0, 0.0, 1.0]),
                 false,
             );
             // [est] injector mounted above the head cover.
@@ -3987,11 +3937,8 @@ impl EngineSynth {
                 )
             });
             (
-                head_covers,
-                block_left,
-                block_right,
-                sump,
-                front_cover,
+                core_structure,
+                struck,
                 injector,
                 timing_chain,
                 gear_whine,
@@ -4008,11 +3955,8 @@ impl EngineSynth {
         let source_map = SourceMap {
             tailpipe_count,
             intake_count,
-            head_covers,
-            block_left,
-            block_right,
-            sump,
-            front_cover,
+            core_structure,
+            struck,
             injector,
             timing_chain,
             gear_whine,
@@ -5042,20 +4986,12 @@ impl EngineSynth {
                 self.intake_mouths.get(m).copied().unwrap_or(0.0);
         }
         if self.config.group_sources {
-            self.source_inputs[self.source_map.block_left] +=
+            // Grouped, every one of these is the same `engine` source.
+            self.source_inputs[self.source_map.struck] +=
                 struck + core_structure + turbo + roots + centrifugal + blow_off + wastegate;
         } else {
-            self.source_inputs[self.source_map.sump] += core_structure * CORE_SHARES[0].1;
-            self.source_inputs[self.source_map.block_left] += core_structure * CORE_SHARES[1].1;
-            self.source_inputs[self.source_map.block_right] += core_structure * CORE_SHARES[2].1;
-            self.source_inputs[self.source_map.front_cover] += core_structure * CORE_SHARES[3].1;
-            let head_weight = STRUCK_SHARES[0].1 / self.source_map.head_covers.len().max(1) as f32;
-            for &idx in &self.source_map.head_covers {
-                self.source_inputs[idx] += struck * head_weight;
-            }
-            self.source_inputs[self.source_map.block_left] += struck * STRUCK_SHARES[1].1;
-            self.source_inputs[self.source_map.block_right] += struck * STRUCK_SHARES[2].1;
-            self.source_inputs[self.source_map.sump] += struck * STRUCK_SHARES[3].1;
+            self.source_inputs[self.source_map.core_structure] = core_structure;
+            self.source_inputs[self.source_map.struck] = struck;
             if let Some(idx) = self.source_map.injector {
                 self.source_inputs[idx] =
                     self.structure_injector.process(parts.injector * mech_level) * struct_gain;

@@ -2,14 +2,9 @@
 
 Every acoustic signal in the simulator is modelled as a named `PropagationSource` (`name`, `position`, `facing`, `area`, `directivity`, `exterior`) registered in `PropagationModel`, replacing the earlier fixed tailpipe/intake/block fields.
 
-The migration proceeds in two steps:
-
-- **Step 1 (source separation):** keep the existing source positions and assign linear weights summing to `1` (`sum w_i = 1`) for signals split across multiple outer surfaces, preserving existing pressure-sum levels while decoupling the graph into named sources.
-- **Step 2 (outer-surface positions & power weights):** move split surfaces to derived outer-surface positions on the engine geometry and switch split weights to `sqrt(share)` so `sum w_i^2 = 1`, preserving total **incoherent** radiated power across the radiating panels.
-
 ## Source Inventory
 
-Every position offset, panel dimension, and split share not directly given by engine geometry is marked `[est]`.
+Every position offset and panel dimension not directly given by engine geometry is marked `[est]`.
 
 | Sound | Source name(s) | Where made | How it reaches the air | Computed today | Position & derivation | Missing / notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -18,8 +13,8 @@ Every position offset, panel dimension, and split share not directly given by en
 | Backfire & anti-lag pops | `tailpipe_0..T` | Unburned fuel igniting in the exhaust tract | Injected into `ExhaustNetwork` port, collector, or tailpipe nodes; propagates to tailpipe exits | Mixed via `live.mix(&mut self.tailpipe_pressures, exhaust_level, &self.pops)` on the waveguide/live path (and naturally included as pressure waves when the coupled gas solver is active) | Radiates at `tailpipe_0..T` mouth coordinates `[est]` | Dedicated physical combustion-in-pipe model not separate from pop injection |
 | Intake runner, plenum & trumpet resonance | `intake_0..M` | Intake valve opening/closing pressure waves and air column resonance | Propagates backward through intake runners, plenum, and mouth or individual throttle body (ITB) trumpets | Coupled gas solver (`self.engine_path` when `mouths().0 > 0`), intake-only gas solver (`self.gas_intake`), or linear waveguide (`self.intake_network`), scaled by `intake_gain / REFERENCE_INTAKE_PRESSURE` | Single intake mouth or per-cylinder ITB trumpet coordinates derived from `bore_spacing` and `bank` `[est]` | Airbox casing wall radiation not modelled separately |
 | Exhaust pipe wall transmission | `wall_0..W` | Pressure fluctuations inside exhaust pipe walls (IEC 60534-8-3:2011) | Transmitted through metal pipe wall and radiated from outer pipe surface as finite line-source groups | Active when `self.engine_path` or `self.gas` is present: `WallFilter` (first difference + 8 least-squares first-order shelves fitting residual TL, mass-law scaled by `(7800 / rho_s)^2` with steel `dTL` kept `[est]`); `WallVoice` scales group pressure to 1 m using `p_wall^2 / (rho c) * pi D_o L` | Distributed along exhaust pipe segments via `wall_noise::places` `[est]` | Smooth mean TL spectrum only: no single shell modes, flanges, hangers, dents, double-skinned air gaps, or hot metal stiffness |
-| Valve seatings, high-band head gas pressure, low-band gas pressure & knock | `head_cover_0..B-1`, `block_left`, `block_right`, `sump` | Cam-ramped valve closing impacts on seats (`J = m v (1 + e)`, half-sine contact `pi sqrt(m / k)`, `CLOSING_RAMP = 0.025e-3` m/cam deg `[est]`); cylinder combustion gas pressure; knock chamber pressure (`KnockVoice * KNOCK_PRESSURE_AMPLITUDE` added to knocking cylinder) | Valve seatings and high-band gas pressure excite cylinder-head plate modes `(m, n)` (`cos(m pi x / L) cos(n pi y / W)`) via `CastingRadiator` (SEA balance for seatings; structure attenuation curve for gas); low-band gas pressure radiates via `LowBand`; divided by `PASCALS_PER_UNIT` and scaled by `structure_level / STRUCTURE_LEVEL` | Computed as `struck` in `tick_inner()` (`casting.process(&head_forces, &head_pressures) + low_band.process(...)`), routed with `STRUCK_SHARES` across `head_cover_0..B-1`, `block_left`, `block_right`, and `sump` | Split across cylinder head covers (one per bank `0..B-1`), left/right block sides, and sump `[est]`; shares listed below | Each bank is its own casting with its own modes, but mode shape at listener is a seeded sign rather than solved spatially |
-| Reciprocating inertia shake, piston slap & crankcase rumble | `sump`, `block_left`, `block_right`, `front_cover` | Primary/secondary reciprocating inertia (`shaking_drive`), piston skirt-to-bore impact (`MechanicalVoice.piston_slap`, dual modal bank 480 Hz Q=1.6 w=0.7 & 950 Hz Q=2.0 w=0.3, `LevelLaw::PeakPressure`, cold rise `COLD_PISTON_SLAP_RISE`), and friction-scaled crankcase rumble (dual cascaded `OnePole` at `MECHANICAL_RUMBLE_HZ` * `MECHANICAL_RUMBLE_MAKEUP`) | Summed into `drive` and filtered through `StructuralPath` (6 parallel bandpass modes: 3 global bending anchored at `block_resonance_hz`, 1 oil pan drumming, 2 bore wall ovalling in 2–8 kHz, plus unity residual plateau), scaled by `structure_level * block_gain` | Computed in `MechanicalVoice::process_split` (`piston_slap` + `rumble`) plus `shaking_drive(shake)` through `self.structure.process(core_drive)`, routed with `CORE_SHARES` across `sump`, `block_left`, `block_right`, and `front_cover` | Split across sump, left/right block sides, and front cover `[est]`; shares listed below | `injector`, `timing_chain`, `gear_whine`, `accessory`, and `starter` each pass through their own `StructuralPath` bank into their own named `PropagationSource` |
+| Valve seatings, high-band head gas pressure, low-band gas pressure & knock | `struck` | Cam-ramped valve closing impacts on seats (`J = m v (1 + e)`, half-sine contact `pi sqrt(m / k)`, `CLOSING_RAMP = 0.025e-3` m/cam deg `[est]`); cylinder combustion gas pressure; knock chamber pressure (`KnockVoice * KNOCK_PRESSURE_AMPLITUDE` added to knocking cylinder) | Valve seatings and high-band gas pressure excite cylinder-head plate modes `(m, n)` (`cos(m pi x / L) cos(n pi y / W)`) via `CastingRadiator` (SEA balance for seatings; structure attenuation curve for gas); low-band gas pressure radiates via `LowBand`; divided by `PASCALS_PER_UNIT` and scaled by `structure_level / STRUCTURE_LEVEL` | Computed as `struck` in `tick_inner()` (`casting.process(&head_forces, &head_pressures) + low_band.process(...)`) | One source at the block centre (`aperture_positions.block`), facing up | Not split over the head covers and block sides: one signal shared over separated positions changes level with frequency |
+| Reciprocating inertia shake, piston slap & crankcase rumble | `core_structure` | Primary/secondary reciprocating inertia (`shaking_drive`), piston skirt-to-bore impact (`MechanicalVoice.piston_slap`, dual modal bank 480 Hz Q=1.6 w=0.7 & 950 Hz Q=2.0 w=0.3, `LevelLaw::PeakPressure`, cold rise `COLD_PISTON_SLAP_RISE`), and friction-scaled crankcase rumble (dual cascaded `OnePole` at `MECHANICAL_RUMBLE_HZ` * `MECHANICAL_RUMBLE_MAKEUP`) | Summed into `drive` and filtered through `StructuralPath` (6 parallel bandpass modes: 3 global bending anchored at `block_resonance_hz`, 1 oil pan drumming, 2 bore wall ovalling in 2–8 kHz, plus unity residual plateau), scaled by `structure_level * block_gain` | Computed in `MechanicalVoice::process_split` (`piston_slap` + `rumble`) plus `shaking_drive(shake)` through `self.structure.process(core_drive)` | One source at the block centre (`aperture_positions.block`), facing up | `injector`, `timing_chain`, `gear_whine`, `accessory`, and `starter` each pass through their own `StructuralPath` bank into their own named `PropagationSource` |
 | Injector tick | `injector` | Fuel injector solenoid/pintle actuation | High-frequency click radiated from intake manifold / fuel rail area | `MechanicalVoice.injector`: single `ImpulsiveSource` modal bank (4,200 Hz, Q=3.5), `LevelLaw::Constant`, cold rise `COLD_INJECTOR_RISE` | Upper engine / fuel rail position `[est]` | Single engine-wide voice today; per-cylinder phased voices are not yet modelled |
 | Timing chain | `timing_chain` | Chain link / guide / sprocket impacts | Metallic rattle radiated through front timing cover | `MechanicalVoice.timing_chain`: single `ImpulsiveSource` modal bank (1,600 Hz, Q=2.2), `LevelLaw::FrictionMep` | Front timing cover `[est]` | Belt-driven vs chain-driven spectral differences not yet separated |
 | Gear whine | `gear_whine` | Straight/helical timing or drive gear tooth meshing | Narrowband harmonic whine radiated from front/side gear housing | `MechanicalVoice.gear_whine`: dual `ImpulsiveSource` modal bank (2,200 Hz Q=10.0 w=0.8, 4,400 Hz Q=12.0 w=0.2), `LevelLaw::Speed { reference_rpm: 3_000.0 }` | Front/side gear housing `[est]` | Pitch not yet derived from actual tooth counts; fixed modal centres |
@@ -31,40 +26,6 @@ Every position offset, panel dimension, and split share not directly given by en
 | Blow-off valve vent hiss | `blow_off` | Charge-pipe pressure venting to atmosphere | Bandpass noise at `voicing.center_hz` (Q=1.2), level `vented_mass_flow / 0.05 kg/s` (silenced below `1e-4`), normalised by `BLOW_OFF_UNITY_RMS = 2.8` | `BlowOffVoice::process` when `config.blow_off` is `Some`, routed to its own `blow_off` `PropagationSource` | Charge pipe / BOV vent outlet `[est]` | Envelope follows physics decompression directly rather than a synthetic decay |
 | Wastegate flutter rattle | `wastegate` | Wastegate valve disk hunting against exhaust pressure pulsations | Bandpass noise at `voicing.rattle_hz` (Q=2.5), cubed raised-cosine bursts at `voicing.flutter_hz`, level `activity^2` where `activity = |d(open_fraction)/dt| / (1 / 0.04 s)`, normalised by `WASTEGATE_UNITY_RMS = 3.2` | `WastegateVoice::process` when `config.wastegate` is `Some`, routed to its own `wastegate` `PropagationSource` | Wastegate actuator / exhaust bypass position `[est]` | Silent when held open at constant position (`d(open_fraction)/dt = 0`) |
 | Room reflections, diffuse tail & porous ground bounce | `surroundings` (stem) | Acoustic environment interacting with all active direct sources | Early reflections, diffuse reverb tail, and porous ground bounce applied inside `PropagationModel` | Active whenever the selected environment is not rigid open air | Listener/environment-dependent (not a single point source on the engine) | Exported separately as `surroundings.wav` in `--stems DIR` when applicable |
-
-## Outer-Surface Block Split
-
-Rather than radiating all structural and casting energy from a single point, the block radiation is divided into two groups with distinct physical paths and panel shares. Every share below is an engineering estimate `[est]`:
-
-### `struck` (`casting + low_band + knock`)
-
-| Surface | Share | Note |
-| :--- | :--- | :--- |
-| `head_cover_0..B-1` | `0.50` total (`0.50 / B` per bank) `[est]` | Divided evenly across `B` cylinder banks |
-| `block_left` | `0.125` `[est]` | Left crankcase / cylinder wall side |
-| `block_right` | `0.125` `[est]` | Right crankcase / cylinder wall side |
-| `sump` | `0.25` `[est]` | Oil pan bottom panel |
-
-Total share: `0.50 + 0.125 + 0.125 + 0.25 = 1.00`.
-
-### `core_structure` (`shaking_drive + piston_slap + rumble` through `StructuralPath`)
-
-| Surface | Share | Note |
-| :--- | :--- | :--- |
-| `sump` | `0.35` `[est]` | Thin stamped pan is the largest radiating surface |
-| `block_left` | `0.25` `[est]` | Left crankcase skirt / side wall |
-| `block_right` | `0.25` `[est]` | Right crankcase skirt / side wall |
-| `front_cover` | `0.15` `[est]` | Front engine cover / nose plate |
-
-Total share: `0.35 + 0.25 + 0.25 + 0.15 = 1.00`.
-
-### Physical basis
-
-Valve seatings act directly on the cylinder heads, so `struck` puts half its energy across `head_cover_0..B-1` and sends the remainder through the block sides and sump. By contrast, reciprocating inertia, piston slap, and crankcase rumble travel through the piston, connecting rod, and crankshaft into the crankcase walls, oil pan, and front cover, so `core_structure` concentrates on `sump`, `block_left`, `block_right`, and `front_cover`.
-
-### Coherence note
-
-Each split panel receives linear weight `share` so that `sum w_i = 1.0`. Because the panels currently share the same time-domain waveform and a ~0.5 m engine block is acoustically compact at low frequencies (`kd << 1`), their contributions add coherently in pressure at the listener; linear shares preserve total far-field radiated power across the outer surfaces (incoherent `sqrt(share)` weights would apply only if panels later gain independent modal decorrelation). Measured before/after level shifts at the `beside`, `tailpipe`, and `engine-bay` listener positions are reported in the PR.
 
 ## Future Work: Missing Sounds
 

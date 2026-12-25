@@ -3334,67 +3334,31 @@ fn every_open_trumpet_has_its_own_place() {
     );
 }
 
+/// A block signal shared out over separated positions loses or gains level with
+/// frequency, so each comes from one point: the block's.
 #[test]
-fn split_block_preserves_total_radiated_power() {
-    let core_sum: f32 = CORE_SHARES.iter().map(|(_, s)| *s).sum();
-    assert!(
-        (core_sum - 1.0).abs() < 1.0e-6,
-        "CORE_SHARES linear sum = {core_sum}"
-    );
-    for banks in [1usize, 2, 4] {
-        let head_w = STRUCK_SHARES[0].1 / banks as f32;
-        let rest: f32 = STRUCK_SHARES[1..].iter().map(|(_, s)| *s).sum();
-        let total = banks as f32 * head_w + rest;
+fn each_block_signal_is_one_source_at_the_block() {
+    let cfg = SynthConfig::cross_plane_v8(FS);
+    let block = cfg.aperture_positions.block.map(|x| x as f32);
+    let synth = EngineSynth::new(cfg);
+    for name in ["core_structure", "struck"] {
+        let idx = synth.propagation.source_index(name).expect(name);
+        let aperture = synth.propagation.sources[idx].path.aperture;
+        assert_eq!(aperture.position, block, "{name}");
+        assert_eq!(aperture.facing, [0.0, 0.0, 1.0], "{name}");
+    }
+    for name in synth.source_names() {
         assert!(
-            (total - 1.0).abs() < 1.0e-6,
-            "STRUCK_SHARES linear sum ({banks} banks) = {total}"
+            !["head_cover", "block_", "sump", "front_cover"]
+                .iter()
+                .any(|part| name.starts_with(part)),
+            "{name} carries a part of a split block signal"
         );
     }
+}
 
-    let far_rms = |group_sources: bool| {
-        let mut cfg = SynthConfig::cross_plane_v8(FS);
-        cfg.exhaust_level = 0.0;
-        cfg.intake_level = 0.0;
-        cfg.car_around_engine = false;
-        cfg.group_sources = group_sources;
-        cfg.listening.position = crate::audio::listening::ListeningPosition::Trackside;
-        if !group_sources {
-            let block = cfg.aperture_positions.block;
-            let same_place = SourceOverride {
-                position: Some(block),
-                facing: Some([0.0, 0.0, 1.0]),
-                area: None,
-            };
-            for name in [
-                "head_cover_0",
-                "head_cover_1",
-                "block_left",
-                "block_right",
-                "sump",
-                "front_cover",
-                "injector",
-                "timing_chain",
-                "gear_whine",
-                "accessory",
-                "starter",
-            ] {
-                cfg.sources.insert(name.to_string(), same_place.clone());
-            }
-        }
-        let mut synth = EngineSynth::new(cfg);
-        synth.exhaust_level.snap(0.0);
-        synth.set_snapshot(&loaded_snapshot());
-        render(&mut synth, 24_000);
-        rms(&render(&mut synth, 48_000))
-    };
-    let split = far_rms(false);
-    let grouped = far_rms(true);
-    let diff_db = 20.0 * (split / grouped).log10();
-    assert!(
-        diff_db.abs() < 0.01,
-        "split block far-field RMS {split:.6} differs from grouped {grouped:.6} by {diff_db:+.4} dB"
-    );
-
+#[test]
+fn a_source_override_moves_its_source_and_an_unknown_name_is_refused() {
     let mut cfg = SynthConfig::cross_plane_v8(FS);
     cfg.sources.insert(
         "timing_chain".to_string(),
