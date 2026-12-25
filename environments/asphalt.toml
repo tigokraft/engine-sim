@@ -1,0 +1,4 @@
+kind = "open"
+
+[ground]
+type = "rigid"

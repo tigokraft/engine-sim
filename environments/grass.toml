@@ -1,0 +1,7 @@
+# Effective flow resistivity of grass-covered ground [Pa s/m^2], in the middle
+# of the 150 000 to 300 000 measured by Embleton, Piercy and Daigle (1983).
+kind = "open"
+
+[ground]
+type = "porous"
+flow_resistivity = 200000.0

@@ -1,0 +1,12 @@
+# Two facades 20 m apart over an asphalt road, open above and along the street.
+kind = "box"
+lo = [-10.0, -inf, 0.0]
+hi = [10.0, inf, inf]
+
+[faces]
+neg_x = [{ surface = "brick", share = 0.7 }, { surface = "window_glass", share = 0.3 }]
+pos_x = [{ surface = "brick", share = 0.7 }, { surface = "window_glass", share = 0.3 }]
+neg_y = "open"
+pos_y = "open"
+floor = "concrete"
+ceiling = "open"
