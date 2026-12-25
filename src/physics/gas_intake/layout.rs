@@ -346,12 +346,9 @@ pub fn layout(
         .or(intake.snorkel)
         .map_or(ambient.temperature, |s| s.wall_temperature);
     let plenum_volume = intake.plenum_volume.max(1e-5);
-    let parts = intake.filter_box.zip(intake.tube);
-    let filter = parts
-        .map(|(filter_box, _)| filter_box)
-        .or(intake.airbox)
-        .map(Filter::of);
-    let fitted = parts.is_some() || intake.snorkel.is_some();
+    // The airbox's own, where no filter box is fitted: `tract` makes that one's.
+    let filter = intake.airbox.map(Filter::of);
+    let fitted = intake.filter_box.zip(intake.tube).is_some() || intake.snorkel.is_some();
     let flanged = intake.trumpet_flanged;
 
     let mut ends = Vec::with_capacity(n);
