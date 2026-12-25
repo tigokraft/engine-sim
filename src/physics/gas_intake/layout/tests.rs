@@ -1,3 +1,7 @@
+//! Part, pipe and join order, and the old habits listed in `layout.rs` (intake
+//! pipes always `Taper`), are fixed only for the move and may change once the
+//! comparison is deleted.
+//!
 //! Wrong bodies these must catch:
 //!
 //! - A valve numbered by cylinder number, not firing-order place:
@@ -13,6 +17,13 @@
 //!   `ducts_go_by_the_table`.
 //! - An individual body's plate with the runner's area, not the bore's:
 //!   `open_trumpets`, `short_ends_go_to_the_chambers`.
+//! - A supply pipe of the first runner's area times the cylinders:
+//!   `boosted_individual_bodies`.
+//! - A slice as wide as the first runner's bore, not the mean area's:
+//!   `short_ends_go_to_the_chambers`.
+//! - No filter, or the wrong one, on a filter box with no airbox:
+//!   `filter_box_without_an_airbox`.
+//! - An intake pipe given a wall: every test using `View::pipes`.
 
 use std::f64::consts::PI;
 
@@ -208,6 +219,7 @@ impl View {
                 burnt: 0.0,
             };
             assert_eq!(pipe.fill, fill, "pipe {n}");
+            assert_eq!(pipe.wall, None, "pipe {n}");
             assert_eq!((pipe.packing_depth, pipe.channel_diameter), (None, None));
         }
     }
@@ -471,6 +483,8 @@ fn filter_box_without_an_airbox() {
     assert_eq!(v.chambers.len(), 1);
     // The tract's own joins, then the one to it.
     assert_eq!(v.joins, [[b(6), a(7)], [b(8), a(9)], [b(5), a(6)]]);
+    // At the filter box's section: 1000 / (10 x 2.0e-2).
+    v.restrictions(&[plate()], Some(([b(7), a(8)], 2.0e-2, 5.0e3)));
     assert_eq!(v.pipes[4].1.wall_temperature, 296.0);
 }
 
@@ -549,12 +563,19 @@ fn plates() -> Vec<([Spot; 2], f64)> {
 #[ignore = "piece: intake-layout"]
 fn boosted_individual_bodies() {
     let mut i = individual();
+    i.runners = vec![R0, R1];
     i.airbox = Some(AIRBOX);
     i.snorkel = Some(SNORKEL);
     let v = view(&i, &inline_4(), 0.1, true);
-    let mut pipes = bodies();
-    // Two cells of the runners' summed area.
-    pipes.push((STUB, 4.0 * 1.4e-3, 1.0, 305.0));
+    let pair = [
+        (0.22, 1.4e-3, 0.25, 310.0),
+        (STUB, 1.4e-3, 0.25, 310.0),
+        (0.12, 1.2e-3, 0.25, 320.0),
+        (STUB, 1.2e-3, 0.25, 320.0),
+    ];
+    let mut pipes = [pair; 2].concat();
+    // Two cells of the runners' summed area: 2 x (1.4e-3 + 1.2e-3).
+    pipes.push((STUB, 5.2e-3, 1.0, 305.0));
     v.pipes(&pipes);
     v.roles(&[0, 2, 4, 6], &[]);
     v.chambers(&[(2.0e-3, vec![b(1), b(3), b(5), b(7), a(8)], Role::Plenum)]);
@@ -613,14 +634,16 @@ fn runners_along_an_airbox() {
 #[ignore = "piece: intake-layout"]
 fn short_ends_go_to_the_chambers() {
     let mut i = individual();
+    i.runners = vec![R0, R1];
     i.airbox = Some(PipeSection::new(0.3, 1.2e-2, 305.0));
     i.snorkel = Some(SNORKEL);
     let firing = FiringOrder::new(&[1, 3, 2], &|_| 0);
     let v = view(&i, &firing, 0.2, false);
     assert_eq!(v.positions, [0, 2, 1]);
     // Pitch 0.3 / 3 = 0.1, places at 0.05, 0.15 and 0.25; each end is
-    // 0.05 - slice / 2 = 0.029 m, under two cells.
-    let slice = bore(1.4e-3);
+    // 0.05 - slice / 2 = 0.029 m, under two cells. The slice is the bore of the
+    // runners' mean area, (1.4 + 1.2 + 1.4)e-3 / 3.
+    let slice = bore(4.0e-3 / 3.0);
     let end = 0.05 - 0.5 * slice;
     let third = 1.0 / 3.0;
     let runner = (0.22, 1.4e-3, third, 310.0);
@@ -628,8 +651,8 @@ fn short_ends_go_to_the_chambers() {
     v.pipes(&[
         runner,
         stub,
-        runner,
-        stub,
+        (0.12, 1.2e-3, third, 320.0),
+        (STUB, 1.2e-3, third, 320.0),
         runner,
         stub,
         (0.1 - slice, 1.2e-2, third, 305.0),
