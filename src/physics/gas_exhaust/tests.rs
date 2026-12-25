@@ -20,6 +20,20 @@ const COARSE: Grid = Grid {
 
 const AREA: f64 = 3.0e-4;
 
+/// The exhaust of an engine whose cylinders fire in the order they are numbered.
+fn build(
+    exhaust: &ExhaustSystem,
+    banks: &[usize],
+    gas: Ideal,
+    ambient: Ambient,
+    grid: Grid,
+    open_cutout: bool,
+) -> ExhaustDucts {
+    let positions: Vec<usize> = (0..banks.len()).collect();
+    super::layout::build(exhaust, banks, &positions, gas, ambient, grid, open_cutout)
+        .expect("an exhaust")
+}
+
 fn twin_bank() -> ExhaustSystem {
     let mut exhaust = ExhaustSystem::default_for_cylinders(4, 2);
     exhaust.cutout_fitted = true;
