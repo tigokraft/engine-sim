@@ -16,6 +16,7 @@ load = [
 anti_lag = false
 limiter_mode = "RotatingStutter"
 limiter_cut = "Spark"
+rotary = true
 
 [block.governor]
 proportional = 0.000012

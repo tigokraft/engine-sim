@@ -114,6 +114,10 @@ pub struct BlockConfig {
     pub limiter_mode: LimiterMode,
     #[serde(default = "default_limiter_cut")]
     pub limiter_cut: LimiterCut,
+    /// A Wankel, mapped onto cylinders: see
+    /// [`EnginePreset::rotary`](crate::bench::EnginePreset::rotary).
+    #[serde(default)]
+    pub rotary: bool,
     /// Valve float threshold speed override [rev/min]; absent lets it default
     /// from redline via [`default_float_rpm`].
     #[serde(default)]
@@ -868,6 +872,7 @@ impl EngineConfig {
             anti_lag: preset.anti_lag,
             limiter_mode: preset.limiter_mode,
             limiter_cut: preset.limiter_cut,
+            rotary: preset.rotary,
             float_rpm: None,
             governor: IdleGovernorConfig::from_governor(&preset.idle_governor),
         };
@@ -1725,6 +1730,7 @@ impl EngineConfig {
             anti_lag: self.block.anti_lag,
             limiter_mode: self.block.limiter_mode,
             limiter_cut: self.block.limiter_cut,
+            rotary: self.block.rotary,
             gearbox: self.driveline.gearbox.clone(),
             road_load: self.driveline.road_load,
             clutch: self.driveline.clutch,

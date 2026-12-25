@@ -175,6 +175,9 @@ pub struct EnginePreset {
     pub limiter_mode: LimiterMode,
     /// Rev limiter cut mechanism.
     pub limiter_cut: LimiterCut,
+    /// A Wankel: its four firings are two rotors' chambers, not cylinders, and
+    /// what solves real cylinders and ports has to leave it alone.
+    pub rotary: bool,
     /// Default gearbox: ratios and final drive, starting in neutral.
     ///
     /// Not tuned per engine — see [`Gearbox::generic_six_speed`].
@@ -205,6 +208,7 @@ impl EnginePreset {
         block.ecu.anti_lag = self.anti_lag;
         block.ecu.limiter_mode = self.limiter_mode;
         block.ecu.limiter_cut_type = self.limiter_cut;
+        block.rotary = self.rotary;
         for (spec, banks, twin_scroll) in &self.forced_induction {
             block.fit_forced_induction(
                 spec.build(&environment, &self.model.gas),
@@ -405,6 +409,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -476,6 +481,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -565,6 +571,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -650,6 +657,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -743,6 +751,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -821,6 +830,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -930,6 +940,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: true,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1046,6 +1057,7 @@ impl EnginePreset {
             anti_lag: true,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1161,6 +1173,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1264,6 +1277,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::HardCut,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1424,6 +1438,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::HardCut,
             limiter_cut: LimiterCut::Fuel,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1541,6 +1556,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1616,6 +1632,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1691,6 +1708,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1770,6 +1788,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1848,6 +1867,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }
@@ -1926,6 +1946,7 @@ impl EnginePreset {
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
+            rotary: false,
             idle_governor: IdleGovernor::default(),
         }
     }

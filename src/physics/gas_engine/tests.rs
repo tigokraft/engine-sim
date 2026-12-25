@@ -342,3 +342,23 @@ fn a_fired_s65_settles_at_full_load() {
         assert_eq!(engine.clamped(), 0);
     }
 }
+
+#[test]
+fn a_rotary_is_refused_by_its_preset_flag_and_nothing_else() {
+    let catalogue = EnginePreset::catalogue()
+        .into_iter()
+        .chain(EnginePreset::gt3_cup_collection());
+    for preset in catalogue {
+        let block = preset.block(Environment::default());
+        let built = GasEngine::new(&block, RATE, Grid::default());
+        assert_eq!(
+            block.rotary,
+            preset.name == "2-Rotor Wankel",
+            "{}",
+            preset.name
+        );
+        assert_eq!(built.err(), block.rotary.then_some(GasEngineError::Rotary));
+    }
+    // The hardcoded preset says the same as the file.
+    assert!(EnginePreset::two_rotor_wankel().rotary);
+}

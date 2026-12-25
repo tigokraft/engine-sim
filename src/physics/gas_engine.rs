@@ -49,10 +49,6 @@ pub const MAX_CRANK_STEP: f64 = std::f64::consts::PI / 180.0;
 /// Bins of the torque trace over one engine cycle: one a degree.
 pub const TORQUE_BINS: usize = 720;
 
-/// A connecting rod this many strokes long is the stand-in for a rotor, whose
-/// volume is close to a sinusoid. No piston engine has one.
-const ROTOR_ROD_RATIO: f64 = 3.0;
-
 /// Why a block cannot be solved as a coupled engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GasEngineError {
@@ -172,8 +168,7 @@ impl GasEngine {
     /// ambient pressure, the crank at zero and not turning. `sample_rate` is
     /// that of the mouth flows [Hz].
     pub fn new(block: &EngineBlock, sample_rate: f64, grid: Grid) -> Result<Self, GasEngineError> {
-        let geometry = block.model.geometry;
-        if geometry.rod_length > ROTOR_ROD_RATIO * geometry.stroke {
+        if block.rotary {
             return Err(GasEngineError::Rotary);
         }
         let gas = Gas::from(block.model.gas.mixture);
