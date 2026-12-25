@@ -1,0 +1,25 @@
+engine = "engines/bmw_s65.toml"
+exhaust = "stock"
+cell_mm = 20.0
+listen = "beside"
+environment = "asphalt"
+stems = false
+out = "pull.wav"
+
+[[segments]]
+type = "hold"
+seconds = 0.5
+rpm = 2000.0
+throttle = 1.0
+
+[[segments]]
+type = "ramp"
+seconds = 8.0
+rpm = [2000.0, 8400.0]
+throttle = [1.0, 1.0]
+
+[[segments]]
+type = "hold"
+seconds = 0.3
+rpm = 8400.0
+throttle = 1.0
