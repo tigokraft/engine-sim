@@ -216,12 +216,26 @@ fn the_coupling_is_second_order_in_time() {
         let last = *engine.cylinders()[0].last_cycle().unwrap();
         [last.imep, last.trapped_mass]
     };
-    let (coarse, middle, fine) = (at(64e-6), at(32e-6), at(16e-6));
+    // The order is the least-squares slope of the change between successive
+    // halvings, so that where the valve events happen to fall in one step or
+    // another does not decide it.
+    let steps = [128e-6, 64e-6, 32e-6, 16e-6, 8e-6];
+    let runs = steps.map(at);
     for (k, name) in ["imep", "trapped mass"].iter().enumerate() {
-        let first = (coarse[k] - middle[k]).abs() / fine[k];
-        let second = (middle[k] - fine[k]).abs() / fine[k];
-        let order = (first / second).log2();
-        println!("{name}: {first:.2e} then {second:.2e}, order {order:.2}");
+        let changes: Vec<(f64, f64)> = runs
+            .windows(2)
+            .zip(steps)
+            .map(|(pair, h)| {
+                let change = (pair[0][k] - pair[1][k]).abs() / runs[4][k];
+                (h.log2(), change.log2())
+            })
+            .collect();
+        let n = changes.len() as f64;
+        let x = changes.iter().map(|c| c.0).sum::<f64>() / n;
+        let y = changes.iter().map(|c| c.1).sum::<f64>() / n;
+        let order = changes.iter().map(|c| (c.0 - x) * (c.1 - y)).sum::<f64>()
+            / changes.iter().map(|c| (c.0 - x).powi(2)).sum::<f64>();
+        println!("{name}: changes (log2) {changes:.2?}, order {order:.2}");
         // Two is the design; a lag anywhere in the exchange would give one. The
         // margin is for the pipes' remaining microseconds.
         assert!(order > 1.6, "{name}: order {order:.2}");
