@@ -3329,3 +3329,54 @@ fn every_open_trumpet_has_its_own_place() {
         8
     );
 }
+
+#[test]
+fn split_block_preserves_total_radiated_power() {
+    let core_power: f32 = CORE_SHARES.iter().map(|(_, s)| s.sqrt().powi(2)).sum();
+    assert!(
+        (core_power - 1.0).abs() < 1.0e-6,
+        "CORE_SHARES power sum = {core_power}"
+    );
+    for banks in [1usize, 2, 4] {
+        let head_w = (STRUCK_SHARES[0].1 / banks as f32).sqrt();
+        let rest: f32 = STRUCK_SHARES[1..]
+            .iter()
+            .map(|(_, s)| s.sqrt().powi(2))
+            .sum();
+        let total = banks as f32 * head_w * head_w + rest;
+        assert!(
+            (total - 1.0).abs() < 1.0e-6,
+            "STRUCK_SHARES power sum ({banks} banks) = {total}"
+        );
+    }
+
+    let mut cfg = SynthConfig::cross_plane_v8(FS);
+    cfg.sources.insert(
+        "timing_chain".to_string(),
+        SourceOverride {
+            position: Some([0.1, 1.5, 0.7]),
+            facing: Some([0.0, 1.0, 0.0]),
+            area: Some(0.01),
+        },
+    );
+    let synth = EngineSynth::new(cfg);
+    assert!(synth.validate_sources().is_ok());
+    let idx = synth.propagation.source_index("timing_chain").unwrap();
+    assert_eq!(
+        synth.propagation.sources[idx].path.aperture.position,
+        [0.1, 1.5, 0.7]
+    );
+
+    let mut bad_cfg = SynthConfig::cross_plane_v8(FS);
+    bad_cfg.sources.insert(
+        "not_a_real_source".to_string(),
+        SourceOverride {
+            position: Some([0.0, 0.0, 0.5]),
+            facing: None,
+            area: None,
+        },
+    );
+    let bad_synth = EngineSynth::new(bad_cfg);
+    let err = bad_synth.validate_sources().unwrap_err();
+    assert!(err.contains("not_a_real_source"), "{err}");
+}

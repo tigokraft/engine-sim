@@ -232,3 +232,31 @@ fn invalid_environment_files_name_file_field_and_reason() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn one_surface_room_file_matches_surface_absorption_exactly() {
+    let dir = std::env::temp_dir().join(format!("engine_sim_one_surf_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let room_path = dir.join("all_brick.toml");
+    fs::write(
+        &room_path,
+        "kind = \"box\"\nlo = [-5.0, -5.0, 0.0]\nhi = [5.0, 5.0, 3.0]\n\
+         [faces]\nneg_x = \"brick\"\npos_x = \"brick\"\nneg_y = \"brick\"\n\
+         pos_y = \"brick\"\nfloor = \"brick\"\nceiling = \"brick\"\n",
+    )
+    .unwrap();
+    let expected = crate::audio::room::load_surface("brick").unwrap();
+    let env = AcousticEnvironment::load(room_path.to_str().unwrap()).unwrap();
+    let room = env.room().expect("box room");
+    for (i, face) in room.faces.iter().enumerate() {
+        let actual = face.expect("non-open face");
+        for band in 0..expected.len() {
+            assert_eq!(
+                actual[band].to_bits(),
+                expected[band].to_bits(),
+                "face {i} band {band} differed"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

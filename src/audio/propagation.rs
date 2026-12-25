@@ -2018,4 +2018,102 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn source_delay_matches_r_over_c_and_drops_6db_per_doubling() {
+        let fs = 48_000.0;
+        let c = SPEED_OF_SOUND_AIR;
+        let dist = 3.432f32;
+        let expected_samples = (dist / c * fs).round() as usize;
+        let listener = Listener {
+            position: [0.0, -dist, 1.0],
+            ear_spacing: 0.0,
+        };
+        let src = PropagationSource::new(
+            "test",
+            Aperture::new([0.0, 0.0, 1.0], 1e-6, [0.0, -1.0, 0.0]),
+            fs,
+            true,
+        );
+        let mut model =
+            PropagationModel::from_sources(listener, vec![src], fs).with_direct_monitoring(true);
+        let mut peak_at = 0usize;
+        let mut peak_val = 0.0f32;
+        for n in 0..1_000 {
+            let x = if n == 0 { 1.0 } else { 0.0 };
+            let (l, _) = model.step_sources(&[x], None);
+            if l.abs() > peak_val {
+                peak_val = l.abs();
+                peak_at = n;
+            }
+        }
+        assert_eq!(peak_at, expected_samples, "delay should be d/c");
+
+        let measure_amp = |d: f32| {
+            let l = Listener {
+                position: [0.0, -d, 1.0],
+                ear_spacing: 0.0,
+            };
+            let s = PropagationSource::new(
+                "test",
+                Aperture::new([0.0, 0.0, 1.0], 1e-6, [0.0, -1.0, 0.0]),
+                fs,
+                true,
+            );
+            let mut m = PropagationModel::from_sources(l, vec![s], fs).with_direct_monitoring(true);
+            let mut max_v = 0.0f32;
+            for n in 0..4_000 {
+                let sig = (2.0 * PI * 80.0 * n as f32 / fs).sin();
+                let (out, _) = m.step_sources(&[sig], None);
+                if n > 2_000 {
+                    max_v = max_v.max(out.abs());
+                }
+            }
+            max_v
+        };
+        let amp_2m = measure_amp(2.0);
+        let amp_4m = measure_amp(4.0);
+        let drop_db = 20.0 * (amp_4m / amp_2m).log10();
+        assert!(
+            (drop_db + 6.0206).abs() < 0.1,
+            "expected -6.02 dB per doubling, got {drop_db:.3} dB"
+        );
+    }
+
+    #[test]
+    fn moving_one_source_changes_only_its_own_stem() {
+        let fs = 48_000.0;
+        let listener = Listener::new([1.5, -1.0, 1.2]);
+        let run = |pos_b: [f32; 3]| {
+            let s0 = PropagationSource::new(
+                "a",
+                Aperture::new([0.0, -2.0, 0.4], 1e-6, [0.0, -1.0, 0.0]),
+                fs,
+                true,
+            );
+            let s1 =
+                PropagationSource::new("b", Aperture::new(pos_b, 1e-6, [0.0, 1.0, 0.0]), fs, false);
+            let mut m = PropagationModel::from_sources(listener, vec![s0, s1], fs);
+            let mut stems = vec![(0.0f32, 0.0f32); 2];
+            let mut out0 = Vec::with_capacity(2_000);
+            let mut out1 = Vec::with_capacity(2_000);
+            for n in 0..2_000 {
+                let x = (n as f32 * 0.07).sin();
+                m.step_sources(&[x, x], Some(&mut stems));
+                out0.push(stems[0]);
+                out1.push(stems[1]);
+            }
+            (out0, out1)
+        };
+        let (a0, a1) = run([0.0, 0.8, 0.5]);
+        let (b0, b1) = run([0.0, 1.8, 0.5]);
+        for (x, y) in a0.iter().zip(&b0) {
+            assert_eq!(x.0.to_bits(), y.0.to_bits());
+            assert_eq!(x.1.to_bits(), y.1.to_bits());
+        }
+        assert!(
+            a1.iter().zip(&b1).any(|(x, y)| (x.0 - y.0).abs() > 1e-4),
+            "moving source b must change stem b"
+        );
+    }
 }

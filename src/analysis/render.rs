@@ -862,4 +862,34 @@ mod tests {
             block.intake.pressure()
         );
     }
+
+    #[test]
+    fn stems_sum_to_pre_nonlinear_mix_in_open_air_and_room() {
+        use crate::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
+        for env_name in ["asphalt", "garage"] {
+            let mut preset = EnginePreset::inline_four();
+            preset.listening = Listening {
+                position: ListeningPosition::Beside,
+                environment: AcousticEnvironment::load(env_name).unwrap(),
+            };
+            let script = script::idle_hold(&preset).scaled_to(0.2);
+            let render = RenderPlan::new(&preset, &script).with_stems(true).render();
+            assert!(!render.stems.is_empty(), "{env_name}: no stems");
+            assert_eq!(
+                render.stems.iter().any(|(n, _)| n == "surroundings"),
+                env_name == "garage",
+                "{env_name}: surroundings stem presence mismatch"
+            );
+            let mix = &render.pre_nonlinear_mix;
+            let mut max_diff = 0.0f32;
+            for i in 0..mix.len() {
+                let sum: f32 = render.stems.iter().map(|(_, buf)| buf[i]).sum();
+                max_diff = max_diff.max((sum - mix[i]).abs());
+            }
+            assert!(
+                max_diff < 1.0e-5,
+                "{env_name}: stems diverged from pre_nonlinear_mix by {max_diff}"
+            );
+        }
+    }
 }
