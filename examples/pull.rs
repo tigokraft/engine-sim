@@ -41,7 +41,7 @@ use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
 use rust_engine_sim::audio::listening::Listening;
 use rust_engine_sim::bench::EnginePreset;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
+use rust_engine_sim::physics::pipework::build::Grid;
 
 const USAGE: &str = "pull <engine file> [--straight] [--seconds S] [--from RPM] [--to RPM] \
                      [--cell-mm L] [--out FILE] [--listen NAME|x,y,z] [--env NAME] \

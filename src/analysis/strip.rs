@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use anyhow::{bail, Result};
 
 use crate::bench::EnginePreset;
-use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::pipework::build::Grid;
 use crate::physics::plumbing::Silencer;
 
 /// How much of an exhaust is left in place.

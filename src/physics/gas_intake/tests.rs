@@ -1,12 +1,13 @@
-use super::build::*;
+use super::ducts::IntakeDucts;
+use super::layout::{MERGE_CELLS, STUB_CELLS};
 use super::GasIntake;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
 use crate::physics::engine_block::{EngineBlock, FiringOrder};
 use crate::physics::gas_duct::mouth_load::MouthLoad;
 use crate::physics::gas_duct::{End, Ideal, Primitive};
-use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::gas_valve::ValveCylinder;
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
 
 const AIR: Ideal = Ideal {
@@ -809,7 +810,7 @@ fn a_second_chamber_cuts_what_reaches_the_mouth_as_plane_waves_say() {
 /// The valve and its cylinder, on their own: one cylinder, its valve held open
 /// on a pipe closed at the far end, no walls and no second valve.
 mod coupling {
-    use super::super::build::IntakeDucts;
+    use super::super::ducts::IntakeDucts;
     use super::super::*;
     use crate::bench::EnginePreset;
     use crate::environment::Environment;

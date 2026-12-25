@@ -213,8 +213,8 @@ mod tests {
     use crate::bench::EnginePreset;
     use crate::environment::Environment;
     use crate::physics::gas_engine::GasEngine;
-    use crate::physics::gas_exhaust::build::Grid;
     use crate::physics::gas_exhaust::GasExhaust;
+    use crate::physics::pipework::build::Grid;
     use std::fs;
     use std::path::Path;
 

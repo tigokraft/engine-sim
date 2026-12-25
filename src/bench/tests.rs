@@ -1655,7 +1655,7 @@ enum Path {
 fn radiated_through(preset: &EnginePreset, rpm: f64, path: Path) -> f64 {
     use crate::audio::dsp::EngineSynth;
     use crate::audio::gas_path::GasPath;
-    use crate::physics::gas_exhaust::build::Grid;
+    use crate::physics::pipework::build::Grid;
 
     let fs = 48_000.0;
     let block = primed(preset, rpm);

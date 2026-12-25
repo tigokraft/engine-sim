@@ -124,13 +124,12 @@
 use crate::materials::Wall;
 use crate::physics::gas_duct::{End, Gas};
 use crate::physics::gas_elements::channel_diameter;
-use crate::physics::gas_exhaust::build::{
-    chamber_volume, window_length, Ambient, DuctInfo, ExhaustDucts, Grid, Station,
-    BALANCE_PIPE_LENGTH,
-};
+use crate::physics::gas_exhaust::ducts::{DuctInfo, ExhaustDucts, Station};
 use crate::physics::gas_exhaust::walls::{self, ShellRun};
 use crate::physics::pipework::{
-    self, build::Built, Fill, Kind, Layout, Mouth, Pipe, Profile, Side, Valve,
+    self,
+    build::{Ambient, Built, Grid},
+    Fill, Kind, Layout, Mouth, Pipe, Profile, Side, Valve,
 };
 use crate::physics::plumbing::{
     Crossover, ExhaustSystem, Muffler, MufflerTube, PipeSection, Silencer,
@@ -170,6 +169,33 @@ pub struct Table {
 
 /// Share of a muffler's chamber at each of its ends [-].
 const END_SHARE: f64 = 0.15;
+/// The least of the shell's volume left as open chamber [-].
+const LEAST_CHAMBER: f64 = 0.2;
+
+/// Length of an H-pipe's balance tube [m].
+pub const BALANCE_PIPE_LENGTH: f64 = 0.25;
+
+/// End correction of each face of an opening in a wall, per radius [-].
+const WINDOW_END_CORRECTION: f64 = 0.85;
+
+/// The inertial length of an X-pipe's window of `area` m^2 [m]: an orifice of no
+/// thickness, so its two end corrections and nothing between them.
+pub fn window_length(area: f64) -> f64 {
+    WINDOW_END_CORRECTION * bore(area)
+}
+
+/// Volume a tube and its packing take out of the shell [m^3].
+fn envelope(tube: &MufflerTube) -> f64 {
+    let shell = tube.diameter + 2.0 * tube.packing_thickness;
+    std::f64::consts::FRAC_PI_4 * shell * shell * tube.length
+}
+
+/// Gas volume of the open chamber of a muffler fed by `inlets` pipes [m^3].
+pub fn chamber_volume(muffler: &Muffler, inlets: usize) -> f64 {
+    let tubes = inlets as f64 * envelope(&muffler.inlet)
+        + muffler.outlets.max(1) as f64 * envelope(&muffler.outlet);
+    (muffler.volume - tubes).max(LEAST_CHAMBER * muffler.volume)
+}
 
 fn bore(area: f64) -> f64 {
     2.0 * (area / std::f64::consts::PI).sqrt()

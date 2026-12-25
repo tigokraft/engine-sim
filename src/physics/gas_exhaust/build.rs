@@ -51,61 +51,9 @@ use crate::physics::plumbing::{Crossover, ExhaustSystem, PipeSection, Silencer};
 
 mod muffler;
 
-pub use crate::physics::pipework::build::{Ambient, Grid};
-pub use muffler::chamber_volume;
-
-/// Length of an H-pipe's balance tube [m].
-pub const BALANCE_PIPE_LENGTH: f64 = 0.25;
-
-/// End correction of each face of an opening in a wall, per radius [-].
-const WINDOW_END_CORRECTION: f64 = 0.85;
-
-/// The inertial length of an X-pipe's window of `area` m^2 [m]: an orifice of no
-/// thickness, so its two end corrections and nothing between them.
-pub fn window_length(area: f64) -> f64 {
-    WINDOW_END_CORRECTION * bore(area)
-}
-
-/// Which wall temperature and share of the flow a duct has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Station {
-    /// The primary of this cylinder.
-    Primary(usize),
-    /// Between the collector and the silencers.
-    Collector,
-    /// The silencers and the tailpipe.
-    Tail,
-}
-
-/// A duct and where it sits.
-#[derive(Debug, Clone, Copy)]
-pub struct DuctInfo {
-    pub duct: usize,
-    pub station: Station,
-    /// Mean bore [m].
-    pub diameter: f64,
-    /// Share of the engine's mean flow it carries, past the primaries [-].
-    pub share: f64,
-}
-
-/// A built exhaust.
-#[derive(Debug, Clone)]
-pub struct ExhaustDucts {
-    pub network: GasNetwork,
-    /// The network's valve for each cylinder.
-    pub valves: Vec<usize>,
-    /// Each cylinder's primary duct; the valve is on its left end.
-    pub primaries: Vec<usize>,
-    /// Each mouth's tailpipe duct, whose right end it is: one a bank, or one
-    /// for each outlet of a shared muffler.
-    pub tailpipes: Vec<usize>,
-    pub ducts: Vec<DuctInfo>,
-    /// The ducts with a shell of their own, in the order built.
-    pub shells: Vec<ShellRun>,
-    /// The tube ends that open into a space the flow separates on entering
-    /// from: a muffler's chamber, or the open air at a mouth.
-    pub entries: Vec<Port>,
-}
+use crate::physics::gas_exhaust::ducts::{DuctInfo, ExhaustDucts, Station};
+use crate::physics::gas_exhaust::layout::{window_length, BALANCE_PIPE_LENGTH};
+use crate::physics::pipework::build::{Ambient, Grid};
 
 /// What waits to be connected to the next duct of a bank.
 #[derive(Debug, Clone)]

@@ -29,11 +29,11 @@ use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
 use crate::physics::gas_engine::{GasEngine, GasEngineError, MouthState};
-use crate::physics::gas_exhaust::build::Grid;
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
 use crate::physics::gas_exhaust::{GasExhaust, MouthGas};
 use crate::physics::gas_intake::GasIntake;
+use crate::physics::pipework::build::Grid;
 
 /// Sound pressure that one unit of the mix stands for [Pa].
 ///

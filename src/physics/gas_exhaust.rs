@@ -17,16 +17,18 @@ use crate::physics::engine_block::{EngineBlock, PHASE_CELLS};
 use crate::physics::gas_duct::{DuctError, End, Gas, Wall};
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::thermal::{gas_film_coefficient, EXHAUST_VISCOSITY};
 use crate::physics::thermodynamics::ValveEvent;
 
 pub mod build;
+pub mod ducts;
 pub mod frame;
 pub mod jet;
 pub mod layout;
 pub mod walls;
 
-use build::{Ambient, ExhaustDucts, Grid, Station};
+use ducts::{ExhaustDucts, Station};
 use frame::ExhaustFrame;
 use jet::{valve_jet, JetNoise, DOWNSTREAM_SHARE};
 use walls::{WallGroup, WallTaps};

@@ -28,9 +28,10 @@ use super::{ducts, layout, Row};
 use crate::materials::Wall;
 use crate::physics::gas_duct::{End, Gas, Ideal};
 use crate::physics::gas_elements::channel_diameter;
-use crate::physics::gas_exhaust::build::{Ambient, Grid, Station};
+use crate::physics::gas_exhaust::ducts::Station;
 use crate::physics::gas_exhaust::walls::Part;
-use crate::physics::pipework::{build::build, Fill, Kind, Layout, Mouth, Pipe, Profile, Side};
+use crate::physics::pipework::build::{build, Ambient, Grid};
+use crate::physics::pipework::{Fill, Kind, Layout, Mouth, Pipe, Profile, Side};
 use crate::physics::plumbing::*;
 
 const GRID: Grid = Grid {

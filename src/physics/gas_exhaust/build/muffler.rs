@@ -10,30 +10,16 @@ use crate::physics::gas_duct::End;
 use crate::physics::gas_junction::Port;
 use crate::physics::plumbing::{Muffler, MufflerTube};
 
-use super::{Builder, Pending, Station};
+use super::{Builder, Pending};
 use crate::materials::Wall;
+use crate::physics::gas_exhaust::ducts::Station;
+use crate::physics::gas_exhaust::layout::chamber_volume;
 use crate::physics::gas_exhaust::walls::Part;
 
 /// Share of the chamber at each of its ends, where the tubes open into it [-].
 const END_SHARE: f64 = 0.15;
-/// The least of the shell's volume left as open chamber [-].
-const LEAST_CHAMBER: f64 = 0.2;
-
 fn tube_area(tube: &MufflerTube) -> f64 {
     std::f64::consts::FRAC_PI_4 * tube.diameter * tube.diameter
-}
-
-/// Volume a tube and its packing take out of the shell [m^3].
-fn envelope(tube: &MufflerTube) -> f64 {
-    let shell = tube.diameter + 2.0 * tube.packing_thickness;
-    std::f64::consts::FRAC_PI_4 * shell * shell * tube.length
-}
-
-/// Gas volume of the open chamber of a muffler fed by `inlets` pipes [m^3].
-pub fn chamber_volume(muffler: &Muffler, inlets: usize) -> f64 {
-    let tubes = inlets as f64 * envelope(&muffler.inlet)
-        + muffler.outlets.max(1) as f64 * envelope(&muffler.outlet);
-    (muffler.volume - tubes).max(LEAST_CHAMBER * muffler.volume)
 }
 
 impl Builder {

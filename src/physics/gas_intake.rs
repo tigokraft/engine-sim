@@ -21,15 +21,16 @@ use crate::physics::engine_block::{EngineBlock, PHASE_CELLS};
 use crate::physics::gas_duct::{DuctError, End, Gas, Wall};
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::thermal::gas_film_coefficient;
 use crate::physics::thermodynamics::ValveEvent;
 
 pub mod build;
+pub mod ducts;
 pub mod layout;
 
-pub use crate::physics::gas_exhaust::build::{Ambient, Grid};
 pub use crate::physics::gas_exhaust::MouthGas;
-use build::IntakeDucts;
+use ducts::IntakeDucts;
 
 #[cfg(test)]
 mod tests;

@@ -67,15 +67,26 @@ use std::f64::consts::PI;
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
 use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::Gas;
-use crate::physics::gas_exhaust::build::{Ambient, Grid};
-use crate::physics::gas_intake::build::{
-    DuctInfo, IntakeDucts, FLARED_ENTRY_LOSS, MERGE_CELLS, PLAIN_ENTRY_LOSS, STUB_CELLS,
-};
-use crate::physics::pipework::build::Built;
+use crate::physics::gas_intake::ducts::{DuctInfo, IntakeDucts};
+use crate::physics::pipework::build::{Ambient, Built, Grid};
 use crate::physics::pipework::{
     self, Control, Fill, Kind, Layout, Mouth, Pipe, Restriction, Side, Supply, Valve,
 };
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
+
+/// Cells between a plate, or a filter, and what lies beyond it.
+pub const STUB_CELLS: usize = 2;
+
+/// A duct at an end of an airbox shorter than this many cells is part of the
+/// chamber beside it.
+pub const MERGE_CELLS: f64 = 2.0;
+
+/// Entry loss coefficient of a plain duct end drawing from the open air [-],
+/// Idelchik.
+pub const PLAIN_ENTRY_LOSS: f64 = 0.5;
+
+/// The same for a flanged or bellmouth end [-], Idelchik.
+pub const FLARED_ENTRY_LOSS: f64 = 0.05;
 
 /// What a part is to [`IntakeDucts`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

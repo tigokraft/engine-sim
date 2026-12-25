@@ -30,8 +30,8 @@ use std::f64::consts::PI;
 use super::{ducts, layout, Role, Row};
 use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::{Gas, Ideal};
-use crate::physics::gas_exhaust::build::{Ambient, Grid};
 use crate::physics::pipework::build::build as built;
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::pipework::{
     Control, Fill, Kind, Mouth, Pipe, Port, Profile, Restriction, Side, Supply,
 };
