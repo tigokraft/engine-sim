@@ -1,6 +1,7 @@
 mod check;
 mod shorthand;
 mod systems;
+mod thin;
 
 use crate::physics::pipework::*;
 use crate::physics::plumbing::PipeSection;

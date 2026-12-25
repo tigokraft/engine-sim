@@ -9,6 +9,7 @@
 //! `a` and `b`, which only name the two ends (the duct's left and right). Those
 //! of a chamber are `1`, `2` and up. An end has the one port `a`.
 
+pub mod build;
 mod check;
 mod shorthand;
 

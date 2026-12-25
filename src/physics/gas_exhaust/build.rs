@@ -51,6 +51,7 @@ use crate::physics::plumbing::{Crossover, ExhaustSystem, PipeSection, Silencer};
 
 mod muffler;
 
+pub use crate::physics::pipework::build::{Ambient, Grid};
 pub use muffler::chamber_volume;
 
 /// Length of an H-pipe's balance tube [m].
@@ -63,33 +64,6 @@ const WINDOW_END_CORRECTION: f64 = 0.85;
 /// thickness, so its two end corrections and nothing between them.
 pub fn window_length(area: f64) -> f64 {
     WINDOW_END_CORRECTION * bore(area)
-}
-
-/// Grid and layout choices that are not part of the exhaust's geometry.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Grid {
-    /// Target cell length [m].
-    pub cell_length: f64,
-    /// Fraction of the CFL limit a substep may use.
-    pub cfl: f64,
-}
-
-impl Default for Grid {
-    fn default() -> Self {
-        Self {
-            cell_length: 0.020,
-            cfl: 0.8,
-        }
-    }
-}
-
-/// The ambient the tailpipes open onto.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ambient {
-    /// Pressure [Pa].
-    pub pressure: f64,
-    /// Temperature [K].
-    pub temperature: f64,
 }
 
 /// Which wall temperature and share of the flow a duct has.
