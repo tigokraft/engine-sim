@@ -2146,7 +2146,11 @@ mod tests {
         for s in &m.sources {
             assert!(!s.path.directivity, "{} lost direct monitoring", s.name);
             assert!(!s.path.diffraction, "{} lost direct monitoring", s.name);
-            assert!(!s.path.ground_reflection, "{} kept ground reflection", s.name);
+            assert!(
+                !s.path.ground_reflection,
+                "{} kept ground reflection",
+                s.name
+            );
         }
     }
 }
