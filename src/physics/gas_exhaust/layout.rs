@@ -128,7 +128,7 @@ use crate::physics::gas_exhaust::ducts::{DuctInfo, ExhaustDucts, Station};
 use crate::physics::gas_exhaust::walls::{self, ShellRun};
 use crate::physics::pipework::{
     self,
-    build::{Ambient, Built, Grid},
+    build::{bore, Ambient, Built, Grid},
     Fill, Kind, Layout, Mouth, Pipe, Profile, Side, Valve,
 };
 use crate::physics::plumbing::{
@@ -195,10 +195,6 @@ pub fn chamber_volume(muffler: &Muffler, inlets: usize) -> f64 {
     let tubes = inlets as f64 * envelope(&muffler.inlet)
         + muffler.outlets.max(1) as f64 * envelope(&muffler.outlet);
     (muffler.volume - tubes).max(LEAST_CHAMBER * muffler.volume)
-}
-
-fn bore(area: f64) -> f64 {
-    2.0 * (area / std::f64::consts::PI).sqrt()
 }
 
 /// A port of the part at `part`, as [`Layout::join`] takes it.

@@ -121,7 +121,8 @@ struct Builder {
     grid: Grid,
 }
 
-fn bore(area: f64) -> f64 {
+/// The diameter of a round pipe of `area` m^2 [m].
+pub(crate) fn bore(area: f64) -> f64 {
     2.0 * (area / std::f64::consts::PI).sqrt()
 }
 

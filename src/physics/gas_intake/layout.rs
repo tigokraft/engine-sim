@@ -68,7 +68,7 @@ use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
 use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::Gas;
 use crate::physics::gas_intake::ducts::{DuctInfo, IntakeDucts};
-use crate::physics::pipework::build::{Ambient, Built, Grid};
+use crate::physics::pipework::build::{bore, Ambient, Built, Grid};
 use crate::physics::pipework::{
     self, Control, Fill, Kind, Layout, Mouth, Pipe, Restriction, Side, Supply, Valve,
 };
@@ -135,10 +135,6 @@ impl Filter {
             resistance: FILTER_MEDIUM_RAYLS as f64 / (FILTER_PLEAT_RATIO as f64 * section.area),
         }
     }
-}
-
-fn bore(area: f64) -> f64 {
-    2.0 * (area / PI).sqrt()
 }
 
 /// The full opening of a throttle plate of this bore [m^2].
