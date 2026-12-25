@@ -1,7 +1,7 @@
 use crate::physics::pipework::{
     Control, Fill, Kind, Layout, Mouth, Pipe, Profile, Restriction, Side, Supply, Valve,
 };
-use crate::physics::plumbing::PipeSection;
+use crate::physics::plumbing::{PipeSection, Section};
 
 fn short() -> Pipe {
     let section = PipeSection::from_diameter(0.3, 0.04, 600.0);
@@ -289,4 +289,35 @@ fn both_sides_in_one_layout_pass() {
     l.join("in valve.a", "runner.a");
     l.join("runner.b", "in mouth.a");
     assert_eq!(l.check(1), Ok(()));
+}
+
+/// `b - a` for a = 1 and b = 1e-17 rounds to -1, since b is under half the
+/// spacing of numbers just below 1 (5.6e-17), so the last face is 1 - 1 = 0.
+/// At b = 1e-12 the same sum keeps 1e-12.
+#[test]
+fn a_taper_or_cone_that_closes_is_refused() {
+    let taper = |area_b| {
+        let mut pipe = short();
+        pipe.profile = Profile::Taper {
+            length: 0.3,
+            area_a: 1.0,
+            area_b,
+        };
+        with("pipe", Kind::Pipe(pipe))
+    };
+    refused(&taper(1e-17), "pipe: area at b");
+    assert_eq!(taper(1e-12).check(1), Ok(()));
+    // The same for the bores of a cone.
+    let cone = PipeSection::from_sections(
+        vec![Section::Cone {
+            length: 0.3,
+            inlet: 1.0,
+            outlet: 1e-17,
+        }],
+        600.0,
+    )
+    .unwrap();
+    let mut pipe = short();
+    pipe.profile = Pipe::new(cone, pipe.fill).profile;
+    refused(&with("pipe", Kind::Pipe(pipe)), "pipe: a cone");
 }
