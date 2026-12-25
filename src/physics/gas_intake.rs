@@ -25,6 +25,7 @@ use crate::physics::thermal::gas_film_coefficient;
 use crate::physics::thermodynamics::ValveEvent;
 
 pub mod build;
+pub mod layout;
 
 pub use crate::physics::gas_exhaust::build::{Ambient, Grid};
 pub use crate::physics::gas_exhaust::MouthGas;
