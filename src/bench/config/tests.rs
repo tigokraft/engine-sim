@@ -274,7 +274,12 @@ fn a_value_no_pipe_can_have_is_refused_by_part() {
         wall_thickness: None,
         wall_material: None,
     };
-    let cases: [(&str, String, [&str; 2]); 4] = [
+    let cases: [(&str, String, [&str; 2]); 5] = [
+        (
+            "a runner with no bore",
+            altered(|c| c.intake.runners[1].diameter = Some(0.0)),
+            ["intake.runners[2]", "diameter"],
+        ),
         (
             "no cells",
             altered(|c| c.exhaust.silencers = vec![catalyst(0.0, 0.8)]),

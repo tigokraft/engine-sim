@@ -850,12 +850,26 @@ pub struct IntakeConfig {
 impl IntakeConfig {
     /// Intake pipes are one straight tube each.
     fn check(&self) -> Result<(), String> {
-        let others = [&self.airbox, &self.snorkel, &self.filter_box, &self.tube];
-        let mut pipes = self.runners.iter().chain(others.into_iter().flatten());
-        if pipes.any(|p| !p.sections.is_empty() || p.length.is_none() || p.diameter.is_none()) {
-            return Err(
-                "every intake pipe takes a length and a diameter, not sections".to_string(),
-            );
+        let runners = self
+            .runners
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("intake.runners[{}]", i + 1), p));
+        let others = [
+            ("airbox", &self.airbox),
+            ("snorkel", &self.snorkel),
+            ("filter_box", &self.filter_box),
+            ("tube", &self.tube),
+        ]
+        .into_iter()
+        .filter_map(|(field, p)| Some((format!("intake.{field}"), p.as_ref()?)));
+        for (name, pipe) in runners.chain(others) {
+            if !pipe.sections.is_empty() || pipe.length.is_none() || pipe.diameter.is_none() {
+                return Err(
+                    "every intake pipe takes a length and a diameter, not sections".to_string(),
+                );
+            }
+            pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
         }
         Ok(())
     }
