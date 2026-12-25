@@ -2077,6 +2077,13 @@ impl EngineBlock {
             .map(|cam| (cam.centres(rpm, load), cam.slew()));
         let (step, knocked_cycles) = self.step_coupled(rpm, frame_dt, cam);
         self.update_thermal(step.plan.dt, rpm);
+        // Knock is end gas lighting ahead of a spark's flame. A diesel has
+        // neither, and its autoignition is what the integral then counts.
+        let knocked_cycles = if self.model.combustion.is_spark_ignited() {
+            knocked_cycles
+        } else {
+            0
+        };
         self.ecu.update_knock_retard(knocked_cycles, step.plan.dt);
         self.assemble_output(rpm, step)
     }

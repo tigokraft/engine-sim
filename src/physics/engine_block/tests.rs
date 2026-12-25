@@ -1977,6 +1977,20 @@ fn knock_retard_counts_engine_cycles_and_not_calls() {
 }
 
 #[test]
+fn a_diesel_has_no_knock_control() {
+    // Three seconds at 2000 rpm are fifty cycles, each of which lights itself
+    // and takes the autoignition integral past one.
+    let mut block = crate::bench::EnginePreset::turbo_diesel_four().block(Environment::default());
+    let mut highest = 0.0_f64;
+    for _ in 0..720 {
+        block.update(1.0 / 240.0, 2_000.0);
+        highest = highest.max(block.master.knock_integral);
+        assert_eq!(block.ecu.knock_retard, 0.0);
+    }
+    assert!(highest >= 1.0, "the integral only reached {highest}");
+}
+
+#[test]
 fn knock_control_settles_the_same_at_every_physics_frame_rate() {
     // Means and not the history reading by reading. The loop advances the spark
     // until the knock integral sits at one, so a difference of 0.4 % in the
