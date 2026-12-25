@@ -318,7 +318,6 @@ fn mouth(flanged: bool) -> Mouth {
 
 // Temporary: it needs the old builder, and goes with it.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn every_case_builds_as_the_old_builder_does() {
     let mut cases = 0;
     let mut wrong = Vec::new();
@@ -349,7 +348,6 @@ fn every_case_builds_as_the_old_builder_does() {
 
 // Valves by firing place, primaries taken in turn, collectors, mouths.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn collectors_and_valves() {
     let e = system(Vec::new());
     // Cylinder 2 fires third, cylinder 4 second.
@@ -411,7 +409,6 @@ fn collectors_and_valves() {
 
 // No primaries stated, a single primary, a short taper, an empty bank.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn a_single_primary_is_a_plain_join() {
     let mut e = system(Vec::new());
     e.primaries.clear();
@@ -442,7 +439,6 @@ fn a_single_primary_is_a_plain_join() {
 
 // Stubs, Straight, the lead pipe before a second tee, stale starts.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn stubs_take_a_stale_start() {
     let stub = |length, area| Silencer::QuarterWaveStub { length, area };
     let e = system(vec![
@@ -490,7 +486,6 @@ fn stubs_take_a_stale_start() {
 
 // Helmholtz neck and cavity; expansion chambers with their floors.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn resonators() {
     let expansion = |length, area_ratio, stages| Silencer::ExpansionChamber {
         length,
@@ -557,7 +552,6 @@ fn resonators() {
 
 // Turbine and secondaries, packing, no packing, a plain bent pipe.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn packed_and_plain_silencer_pipes() {
     let bent = PipeSection {
         wall: Some(wall(0.0031)),
@@ -637,7 +631,6 @@ fn packed_and_plain_silencer_pipes() {
 
 // Cones, substrate, channels from the ratio as written.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn catalyst() {
     let cat = |area, open_area_ratio| Silencer::Catalyst {
         length: 0.1,
@@ -710,7 +703,6 @@ fn one_each(crossover: Crossover) -> ExhaustSystem {
 
 // Position pipes, H-pipe link and tees, all ahead of the turbine.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn h_pipe() {
     let mut e = one_each(Crossover::HPipe {
         position: 0.6,
@@ -788,7 +780,6 @@ fn h_pipe() {
 
 // X-pipe behind a stub: cool, station Tail, link made before the lead pipes.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn x_pipe_behind_a_silencer() {
     let mut e = one_each(Crossover::XPipe {
         position: 0.0,
@@ -853,7 +844,6 @@ fn x_pipe_behind_a_silencer() {
 
 // A window as wide as stated, long enough for its own inertia.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn x_pipe_window() {
     let e = one_each(Crossover::XPipe {
         position: 0.0,
@@ -879,7 +869,6 @@ fn x_pipe_window() {
 }
 
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn balance_180() {
     let e = one_each(Crossover::Balance180);
     let v = view(&e, &[0, 1], &[0, 1], false);
@@ -916,7 +905,6 @@ fn balance_180() {
 
 // The crossover pairs banks 0 and 1 only; an empty bank still counts.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn no_link_across_an_empty_bank() {
     let e = one_each(Crossover::HPipe {
         position: 0.6,
@@ -961,7 +949,6 @@ fn muffler(outlets: usize) -> Silencer {
 
 // The shared muffler and what follows on each way out.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn shared_muffler() {
     let e = system(vec![
         Silencer::QuarterWaveStub {
@@ -1081,7 +1068,6 @@ fn shared_muffler() {
 
 // A cut-out drops the silencers, and the crossover has nothing to sit behind.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn cutout() {
     let mut e = one_each(Crossover::XPipe {
         position: 0.0,
@@ -1113,7 +1099,6 @@ fn cutout() {
 
 // `ducts`: valves by the table, the substrate left out, lists in duct order.
 #[test]
-#[ignore = "piece: exhaust-layout"]
 fn ducts_go_by_the_table() {
     let cat = Silencer::Catalyst {
         length: 0.1,
