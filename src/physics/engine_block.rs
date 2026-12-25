@@ -32,6 +32,7 @@ use std::f64::consts::PI;
 use crate::audio::structure::BORE_SPACING_RATIO;
 use crate::environment::Environment;
 use crate::physics::burn;
+use crate::physics::cam::{self, CamPhasing};
 use crate::physics::control::{
     CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve, IDLE_ACTUATOR_LAG,
 };
@@ -1505,6 +1506,11 @@ pub struct Motored {
 pub struct EngineBlock {
     /// Per-cylinder physics.
     pub model: CylinderModel,
+    /// Variable cam timing: the map and the phasers that turn the cams of
+    /// [`Self::model`]. `None` leaves them as they are.
+    pub cam: Option<CamPhasing>,
+    /// Where the exhaust valve opened before any cam was turned [rad].
+    parked_evo: f64,
     /// A Wankel mapped onto cylinders, from the preset's data.
     pub rotary: bool,
     /// Firing arrangement.
@@ -1674,6 +1680,8 @@ impl EngineBlock {
             bore_spacing: model.geometry.bore * BORE_SPACING_RATIO,
             thermal,
             throttle: 1.0,
+            cam: None,
+            parked_evo: model.valves.exhaust.open_angle,
             idle_bypass: 0.0,
             ignition_cut: false,
             motored: None,
@@ -1887,6 +1895,16 @@ impl EngineBlock {
 
     /// Exhaust valve opening cylinder pressure for cylinder `i` [Pa].
     ///
+    /// The crank angle the synth's cycle tables are cut at [rad]: exhaust
+    /// valve opening, or with cam phasing the opening the engine was built
+    /// with, so that it stays put while the cam turns.
+    pub fn table_origin(&self) -> f64 {
+        match self.cam {
+            Some(_) => self.parked_evo,
+            None => self.model.valves.exhaust.open_angle,
+        }
+    }
+
     /// Reads the cylinder's logged cycle at the exhaust valve opening angle, or
     /// returns an override if one has been set for testing cylinder-to-cylinder
     /// scatter. A disabled cylinder reads the motored cycle, and manifold
@@ -2041,7 +2059,11 @@ impl EngineBlock {
             bank.plenum.gamma = self.model.gas.gamma_burned;
             bank.plenum.gas_constant = self.model.gas.r_burned;
         }
-        let (step, knocked_cycles) = self.step_coupled(rpm, frame_dt);
+        let cam = self
+            .cam
+            .as_ref()
+            .map(|cam| (cam.centres(rpm, load), cam.slew()));
+        let (step, knocked_cycles) = self.step_coupled(rpm, frame_dt, cam);
         self.update_thermal(step.plan.dt, rpm);
         self.ecu.update_knock_retard(knocked_cycles, step.plan.dt);
         self.assemble_output(rpm, step)
@@ -2057,7 +2079,12 @@ impl EngineBlock {
     /// Also returns how many of the master's cycles knocked in the frame. A
     /// cycle runs from one intake valve close to the next, which is where the
     /// solver latches it, and counts once however many frames it spans.
-    fn step_coupled(&mut self, rpm: f64, frame_dt: f64) -> (StepReport, u32) {
+    fn step_coupled(
+        &mut self,
+        rpm: f64,
+        frame_dt: f64,
+        cam: Option<([f64; 2], f64)>,
+    ) -> (StepReport, u32) {
         let omega = rpm * 2.0 * PI / 60.0;
         let plan = self.solver.budget.plan(frame_dt, omega);
 
@@ -2087,18 +2114,6 @@ impl EngineBlock {
             let ports = self.port_conditions();
             let from = self.master.cylinder.theta;
 
-            // Destructured so the observer can borrow the ring while the solver
-            // borrows the master; they are disjoint fields of the same struct.
-            let EngineBlock {
-                model,
-                solver,
-                master,
-                ring,
-                environment,
-                knock_counted,
-                trapped_mass,
-                ..
-            } = self;
             // A stopped crank has no angle to share out, but its plenums still
             // have the whole frame to settle in. A sliver left by rounding
             // goes with the piece before it.
@@ -2112,6 +2127,25 @@ impl EngineBlock {
             } else {
                 plan.dt
             };
+            // The cams turn before each piece, no further than the phasers
+            // travel in its time.
+            if let Some((target, slew)) = cam {
+                let most = (slew * dt).min(0.5 * omega.abs() * dt);
+                cam::turn(&mut self.model.valves, target, most, from);
+            }
+
+            // Destructured so the observer can borrow the ring while the solver
+            // borrows the master; they are disjoint fields of the same struct.
+            let EngineBlock {
+                model,
+                solver,
+                master,
+                ring,
+                environment,
+                knock_counted,
+                trapped_mass,
+                ..
+            } = self;
             // What the master exchanged over this piece, straight from the
             // solver: its ring cells are still being filled, and reading part
             // of one would hand the manifolds gas that never moved.

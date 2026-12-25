@@ -129,9 +129,12 @@ pub(super) fn valve_end_near(
         };
         let through = |back: f64| orifice * upstream.flux(back);
         let tolerance = MATCHED * through(0.0);
+        // Signed, so the mismatch falls all the way through the wall: with a
+        // valve all but shut the orifice is lost in the wall pressure's
+        // round-off, and a speed taken without its sign rises again there.
         let pressure = find(wall, cylinder.pressure, tolerance, last, slope, |p| {
             let w = entering(p);
-            through(p) - w.density * w.velocity.abs() * face_area
+            through(p) + outward * w.density * w.velocity * face_area
         });
         entering(pressure)
     } else {
@@ -169,7 +172,7 @@ pub(super) fn valve_end_near(
             };
             let through = orifice * upstream.flux(cylinder.pressure);
             warm.set(upstream.warm.get());
-            w.density * w.velocity.abs() * face_area - through
+            outward * w.density * w.velocity * face_area - through
         });
         drawn(pressure)
     };

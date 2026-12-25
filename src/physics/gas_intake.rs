@@ -263,6 +263,8 @@ impl GasIntake {
 
     /// Takes the block's state as it now stands.
     pub fn update(&mut self, block: &EngineBlock) {
+        // Where the cam now has it.
+        self.valve = block.model.valves.intake;
         self.frame.update(block);
         apply_frame(&mut self.ducts, &self.frame);
     }

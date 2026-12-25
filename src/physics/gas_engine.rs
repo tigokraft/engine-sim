@@ -239,6 +239,9 @@ pub struct GasEngine {
     ticks: u64,
     max_step: f64,
     cycles: u64,
+    /// The lobe centres the cams are turning to and how fast they may [rad,
+    /// rad/s]; `None` without cam phasing.
+    phasing: Option<([f64; 2], f64)>,
     /// Each exhaust valve's jet, whether it is open, and whether the flow
     /// sounds.
     jets: Vec<ValveNoise>,
@@ -327,6 +330,7 @@ impl GasEngine {
             ticks: 0,
             max_step: f64::INFINITY,
             cycles: 0,
+            phasing: None,
             jets,
             open: vec![false; block.firing.len()],
             noise: false,
@@ -344,13 +348,23 @@ impl GasEngine {
     }
 
     /// Takes what the control unit and the thermal model now say: spark timing,
-    /// mixture, fuel cuts, throttle, boost and every wall temperature. A charge
-    /// already trapped burns as it was latched. `block` must be the engine this
+    /// mixture, fuel cuts, throttle, boost, cam timing and every wall
+    /// temperature. A charge already trapped burns as it was latched. `block` must be the engine this
     /// was built from.
     pub fn update(&mut self, block: &EngineBlock) {
+        // Where the block's cams stand is where these turn to, a step at a
+        // time: taken at once, an open valve's lift would jump.
+        self.phasing = block.cam.as_ref().map(|cam| {
+            let valves = block.model.valves;
+            let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
+            (centres, cam.slew())
+        });
         for (i, cylinder) in self.cylinders.iter_mut().enumerate() {
             let mixture = cylinder.model().gas;
             let mut model = block.model;
+            if self.phasing.is_some() {
+                model.valves = cylinder.model().valves;
+            }
             model.gas = mixture;
             model.fuel_cut |= !block.is_cylinder_live(i);
             cylinder.set_model(model);
@@ -566,6 +580,15 @@ impl GasEngine {
     /// as they are shown at its middle.
     fn couple(&mut self, h: f64) -> Result<(), DuctError> {
         let omega = (self.omega + 0.5 * self.alpha * h).max(0.0);
+
+        if let Some((target, slew)) = self.phasing {
+            // Never half as fast as the crank, which only matters far below
+            // any speed with the oil pressure to turn a cam.
+            let most = (slew * h).min(0.5 * omega * h);
+            for cylinder in &mut self.cylinders {
+                cylinder.turn_cams(target, most);
+            }
+        }
 
         for (i, cylinder) in self.cylinders.iter().enumerate() {
             let (inlet, outlet) = cylinder.valve_areas(h, omega);

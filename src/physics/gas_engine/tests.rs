@@ -216,12 +216,26 @@ fn the_coupling_is_second_order_in_time() {
         let last = *engine.cylinders()[0].last_cycle().unwrap();
         [last.imep, last.trapped_mass]
     };
-    let (coarse, middle, fine) = (at(64e-6), at(32e-6), at(16e-6));
+    // The order is the least-squares slope of the change between successive
+    // halvings, so that where the valve events happen to fall in one step or
+    // another does not decide it.
+    let steps = [128e-6, 64e-6, 32e-6, 16e-6, 8e-6];
+    let runs = steps.map(at);
     for (k, name) in ["imep", "trapped mass"].iter().enumerate() {
-        let first = (coarse[k] - middle[k]).abs() / fine[k];
-        let second = (middle[k] - fine[k]).abs() / fine[k];
-        let order = (first / second).log2();
-        println!("{name}: {first:.2e} then {second:.2e}, order {order:.2}");
+        let changes: Vec<(f64, f64)> = runs
+            .windows(2)
+            .zip(steps)
+            .map(|(pair, h)| {
+                let change = (pair[0][k] - pair[1][k]).abs() / runs[4][k];
+                (h.log2(), change.log2())
+            })
+            .collect();
+        let n = changes.len() as f64;
+        let x = changes.iter().map(|c| c.0).sum::<f64>() / n;
+        let y = changes.iter().map(|c| c.1).sum::<f64>() / n;
+        let order = changes.iter().map(|c| (c.0 - x) * (c.1 - y)).sum::<f64>()
+            / changes.iter().map(|c| (c.0 - x).powi(2)).sum::<f64>();
+        println!("{name}: changes (log2) {changes:.2?}, order {order:.2}");
         // Two is the design; a lag anywhere in the exchange would give one. The
         // margin is for the pipes' remaining microseconds.
         assert!(order > 1.6, "{name}: order {order:.2}");
@@ -613,4 +627,103 @@ fn pressure_pulses_differ_only_with_scatter_on() {
     assert!(alike[0] > 1.0e6, "the cylinder did not fire: {}", alike[0]);
     assert!(spread(&alike) < 5e-3);
     assert!(spread(&unlike) > 2e-2);
+}
+
+#[test]
+fn cam_phasing_held_where_the_cams_are_changes_nothing() {
+    let held: crate::physics::cam::CamPhasing = toml::from_str(
+        "intake_range_deg = [72.0, 130.0]\n\
+         exhaust_range_deg = [81.0, 129.0]\n\
+         slew_deg_per_s = 200.0\n\
+         rpm = [3000.0]\n\
+         load = [0.5]\n\
+         intake_deg = [[115.0]]\n\
+         exhaust_deg = [[115.0]]\n",
+    )
+    .unwrap();
+    let run_with = |cam: Option<crate::physics::cam::CamPhasing>| {
+        let mut preset = s65();
+        preset.cam_phasing = cam;
+        let mut block = preset.block(Environment::default());
+        for _ in 0..240 {
+            block.update(1.0 / 240.0, 3000.0);
+        }
+        let mut engine = engine(&block, RATE, 3000.0);
+        run(&mut engine, 2);
+        (engine.torque_trace().to_vec(), trapped(&engine))
+    };
+    assert_eq!(run_with(Some(held)), run_with(None));
+}
+
+/// The coupled engine's cams follow the block's a step at a time, and every
+/// cylinder still traps one charge a cycle while they turn.
+#[test]
+fn the_coupled_engine_turns_its_cams_to_the_blocks() {
+    let mut preset = s65();
+    preset.cam_phasing = Some(
+        toml::from_str(
+            "intake_range_deg = [72.0, 130.0]\n\
+             exhaust_range_deg = [81.0, 129.0]\n\
+             slew_deg_per_s = 200.0\n\
+             rpm = [3000.0]\n\
+             load = [0.5]\n\
+             intake_deg = [[90.0]]\n\
+             exhaust_deg = [[100.0]]\n",
+        )
+        .unwrap(),
+    );
+    let mut block = preset.block(Environment::default());
+    let mut engine = engine(&block, RATE, 3000.0);
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, 3000.0);
+    }
+    engine.update(&block);
+    let at = |engine: &GasEngine| {
+        let valves = engine.cylinders()[0].model().valves;
+        [valves.intake_centreline(), valves.exhaust_centreline()]
+    };
+    let start = at(&engine);
+    // Two cycles are 80 ms, in which 200 deg/s turns 16 degrees of the 25.
+    let closed: Vec<u64> = engine.cylinders().iter().map(|c| c.closed()).collect();
+    run(&mut engine, 2);
+    let turned = (start[0] - at(&engine)[0]).to_degrees();
+    let expected = 200.0 * engine.time();
+    assert!(
+        (turned - expected).abs() < 0.1,
+        "{turned} against {expected}"
+    );
+    for (cylinder, before) in engine.cylinders().iter().zip(closed) {
+        let done = cylinder.closed() - before;
+        assert!((1..=3).contains(&done), "{done} closings in two cycles");
+    }
+    run(&mut engine, 5);
+    let [intake, exhaust] = at(&engine).map(f64::to_degrees);
+    assert!((intake - 90.0).abs() < 1e-6 && (exhaust - 100.0).abs() < 1e-6);
+}
+
+/// Shutting the intake valve earlier keeps the charge a slow engine would push
+/// back out, and loses the charge a fast one is still ramming in.
+#[test]
+fn an_earlier_intake_closing_fills_a_slow_s65_more_and_a_fast_one_less() {
+    let at = |rpm: f64, centre: f64| {
+        let mut preset = s65();
+        preset.cam_phasing = None;
+        let valves = preset.model.valves;
+        let (intake, exhaust) = (deg(centre), valves.exhaust_centreline());
+        preset.model.valves =
+            valves.with_cam_timing(0.5 * (intake + exhaust), 0.5 * (exhaust - intake));
+        let mut block = preset.block(Environment::default());
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, rpm);
+        }
+        let mut engine = engine(&block, RATE, rpm);
+        run(&mut engine, 12);
+        let filled = trapped(&engine);
+        filled.iter().sum::<f64>() / filled.len() as f64
+    };
+    for (rpm, sign) in [(2000.0, 1.0), (8300.0, -1.0)] {
+        let (early, late) = (at(rpm, 95.0), at(rpm, 125.0));
+        println!("{rpm}: early {early:.6e} kg, late {late:.6e} kg");
+        assert!(sign * (early / late - 1.0) > 0.01, "{rpm}");
+    }
 }

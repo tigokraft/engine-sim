@@ -20,6 +20,7 @@ use crate::audio::{
 };
 use crate::bench::EnginePreset;
 use crate::materials::Wall;
+use crate::physics::cam::CamPhasing;
 use crate::physics::compressor::FrameSize;
 use crate::physics::control::{
     IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG, IDLE_GOVERNOR_INTEGRAL,
@@ -262,6 +263,10 @@ pub struct CylinderConfig {
     /// every ordinary poppet-valved engine.
     #[serde(default)]
     pub port_ramp_fraction: Option<f64>,
+    /// Variable cam timing, `[cylinder.cam_phasing]`: see [`CamPhasing`]. Left
+    /// out, the cams stay where the opening angles above put them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_phasing: Option<CamPhasing>,
 }
 
 fn one_valve() -> u32 {
@@ -1222,6 +1227,7 @@ impl EngineConfig {
             // and exhaust are built to the same ramp fraction by every named
             // port profile, so the mean recovers it exactly; nothing in the
             // catalogue's poppet-valved engines ever reaches this branch.
+            cam_phasing: preset.cam_phasing.clone(),
             port_ramp_fraction: {
                 let mean_ramp = 0.5 * (valves.intake.ramp_fraction + valves.exhaust.ramp_fraction);
                 (mean_ramp < FASTEST_RAMP).then_some(mean_ramp)
@@ -2113,6 +2119,7 @@ impl EngineConfig {
                 .unwrap_or_else(|| default_float_rpm(self.block.redline)),
             idle: self.block.idle,
             idle_governor: self.block.governor.to_governor(),
+            cam_phasing: self.cylinder.cam_phasing.clone(),
             inertia: self.block.inertia,
             load: (self.block.load[0], self.block.load[1], self.block.load[2]),
             aperture_positions,
@@ -2142,7 +2149,23 @@ impl EnginePreset {
                 "[intake.filter_box] and [intake.tube] go together: fit both or neither",
             ));
         }
-        Ok(config.to_preset())
+        let preset = config.to_preset();
+        if let Some(cam) = &preset.cam_phasing {
+            let valves = preset.model.valves;
+            let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
+            // Room for the rounding of the file's degrees through radians.
+            let outside = |x: f64, [low, high]: [f64; 2]| x < low - 1e-8 || x > high + 1e-8;
+            if centres
+                .iter()
+                .zip(cam.ranges())
+                .any(|(&x, r)| outside(x, r))
+            {
+                return Err(serde::de::Error::custom(
+                    "cam_phasing: the opening angles put a cam outside its range",
+                ));
+            }
+        }
+        Ok(preset)
     }
 
     /// Serializes this [`EnginePreset`] into a formatted TOML string.

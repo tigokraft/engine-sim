@@ -46,6 +46,7 @@ pub mod rings;
 use std::f64::consts::PI;
 
 use crate::environment::Environment;
+use crate::physics::cam;
 use crate::physics::cylinder::{wrap_cycle, CylinderState};
 use crate::physics::gas_mixture::GasMixture;
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
@@ -288,6 +289,13 @@ impl GasCylinder {
     /// trapped does not change, and neither does the gas in the crevices.
     pub fn set_model(&mut self, model: CylinderModel) {
         (self.model, self.rings) = chamber_of(model);
+    }
+
+    /// Turns the cams by at most `most` radians towards the lobe centres of
+    /// `target`: see [`cam::turn`].
+    pub fn turn_cams(&mut self, target: [f64; 2], most: f64) {
+        let theta = self.state.cylinder.theta;
+        cam::turn(&mut self.model.valves, target, most, theta);
     }
 
     /// The gas in the piston's crevices.
