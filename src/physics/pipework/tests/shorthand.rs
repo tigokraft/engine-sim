@@ -1,3 +1,4 @@
+use crate::materials::Wall;
 use crate::physics::pipework::{Fill, Kind, Layout, Pipe, Profile};
 
 const FILL: Fill = Fill {
@@ -119,9 +120,19 @@ fn a_catalyst_is_a_substrate_between_two_cones() {
     let mut l = Layout::default();
     let mut substrate = pipe(0.1);
     substrate.channel_diameter = Some(1e-3);
+    let wall = Some(Wall {
+        thickness: 0.003,
+        ..Wall::standard()
+    });
+    substrate.wall = wall;
     let ends = l.catalyst("c", 2e-3, 0.08, 9e-3, substrate);
     assert_eq!(l.parts.len(), 3);
-    let cone = |a, b| Kind::Pipe(Pipe::taper(0.08, a, b, 600.0, FILL));
+    let cone = |a, b| {
+        Kind::Pipe(Pipe {
+            wall,
+            ..Pipe::taper(0.08, a, b, 600.0, FILL)
+        })
+    };
     assert_eq!(l.parts[0].kind, cone(2e-3, 9e-3));
     assert_eq!(l.parts[1].kind, Kind::Pipe(substrate));
     assert_eq!(l.parts[2].kind, cone(9e-3, 2e-3));
