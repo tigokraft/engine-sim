@@ -19,6 +19,20 @@ const AMBIENT: Ambient = Ambient {
     temperature: 300.0,
 };
 
+/// The intake, which these tests only build from layouts that check out.
+fn build(
+    intake: &IntakeSystem,
+    firing: &FiringOrder,
+    bore_spacing: f64,
+    gas: Ideal,
+    ambient: Ambient,
+    grid: Grid,
+    forced: bool,
+) -> IntakeDucts {
+    super::layout::build(intake, firing, bore_spacing, gas, ambient, grid, forced)
+        .expect("an intake")
+}
+
 fn sound_speed() -> f64 {
     (AIR.gamma * AIR.gas_constant * AMBIENT.temperature).sqrt()
 }
