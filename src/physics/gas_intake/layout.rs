@@ -14,7 +14,9 @@
 //! - `duct(length, area, ..)` is a pipe, in the order the ducts are made, and
 //!   always a [`Profile::Taper`] with both areas `area`: the old intake reads a
 //!   section's `length`, `area` and wall temperature and ignores its shape. Its
-//!   fill is `{ temperature: ambient.temperature, burnt: 0.0 }`.
+//!   fill is `{ temperature: ambient.temperature, burnt: 0.0 }`. Its wall is
+//!   `None`: the old builder reads no section's wall, and [`Built`] does not
+//!   carry it.
 //! - A duct's left end is its `a`, towards the valves.
 //! - `join(a, b)` is a join in the same order, `a` first: a filter box's and
 //!   inlet's own joins come before the join of what leads to them.
@@ -33,14 +35,15 @@
 //!   [`PLAIN_ENTRY_LOSS`].
 //! - A compressor's boundary is a [`Kind::Supply`] at the ambient pressure and
 //!   temperature, on the right end.
-//! - A box's end with no duct to it, and the far box duct's left end, get a
-//!   [`Kind::Closed`].
+//! - The left end of the airbox duct at the closed end, where one is built,
+//!   gets a [`Kind::Closed`].
 //! - Valve parts are one per cylinder in the order of `firing.cylinders`: side
 //!   intake, port 0, share 1, its `cylinder` the place in `firing.sequence` of
 //!   the number `i + 1`.
 //! - No runners stated: every cylinder has `from_diameter(0.30, 0.042, 310)`.
 //!   `warm` is the wall temperature of the airbox, else the snorkel, else the
 //!   ambient temperature.
+//! - A plenum chamber's volume is `intake.plenum_volume.max(1e-5)`.
 //!
 //! # The table
 //!
