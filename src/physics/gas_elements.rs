@@ -57,10 +57,13 @@
 
 use super::gas_duct::porous::{Holes, Row, Thermal};
 use super::gas_duct::{End, GasDuct};
+use super::plumbing::BendSpan;
 use super::thermal::EXHAUST_VISCOSITY;
 
+mod bend;
 pub mod separation;
 
+use bend::Bends;
 use separation::Separation;
 
 /// Darcy friction factor times Reynolds number of laminar flow in a square
@@ -303,6 +306,7 @@ struct Monolith {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Elements {
     monoliths: Vec<Monolith>,
+    bends: Vec<Bends>,
     linings: Vec<Lining>,
     separations: Vec<Separation>,
     /// Keeps the separations' noise from the gas.
@@ -319,6 +323,18 @@ impl Elements {
             momentum: vec![0.0; duct.cells()],
             none: vec![0.0; duct.cells()],
         });
+    }
+
+    /// Puts a bend's loss on duct `id`.
+    pub(crate) fn add_bend(&mut self, id: usize, duct: &GasDuct, bend: BendSpan) {
+        let at = match self.bends.iter().position(|b| b.duct() == id) {
+            Some(at) => at,
+            None => {
+                self.bends.push(Bends::new(id, duct));
+                self.bends.len() - 1
+            }
+        };
+        self.bends[at].add(duct, bend);
     }
 
     /// Packs `depth` metres around a duct. The rings start at the state of
@@ -433,6 +449,9 @@ impl Elements {
             for separation in &mut self.separations {
                 separation.apply(&mut ducts[separation.duct()], self.time, h);
             }
+        }
+        for bends in &mut self.bends {
+            bends.apply(&mut ducts[bends.duct()], h);
         }
         for lining in &mut self.linings {
             lining.exchange(&mut ducts[lining.duct], h);

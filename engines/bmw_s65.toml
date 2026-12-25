@@ -80,45 +80,252 @@ banks = [0, 1, 0, 1, 1, 0, 1, 0]
 tailpipe_flanged = false
 cutout = false
 
-[[exhaust.primaries]]
-length = 0.50
-diameter = 0.044
-temperature = 880.0
+# Layout in sections, all [est] from the packaging of a front-engined sedan and
+# set before any render; no drawing was found. Primaries: 0.50 m in all, the
+# same on every cylinder for want of one. In a 90 degree V the port points out
+# and down at 45 degrees: a 45 degree bend turns the pipe straight down past the
+# head, a 90 degree bend turns it rearward into the collector. Radius 1.5 bores,
+# a usual mandrel bend. Planes are not given: nothing in the gas depends on them.
 
 [[exhaust.primaries]]
-length = 0.50
-diameter = 0.044
 temperature = 880.0
 
-[[exhaust.primaries]]
-length = 0.50
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
 diameter = 0.044
-temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
 
 [[exhaust.primaries]]
-length = 0.50
-diameter = 0.044
 temperature = 880.0
 
-[[exhaust.primaries]]
-length = 0.50
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
 diameter = 0.044
-temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
 
 [[exhaust.primaries]]
-length = 0.50
-diameter = 0.044
 temperature = 880.0
 
-[[exhaust.primaries]]
-length = 0.50
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
 diameter = 0.044
-temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
 
 [[exhaust.primaries]]
-length = 0.50
-diameter = 0.044
 temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
+
+[[exhaust.primaries]]
+temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
+
+[[exhaust.primaries]]
+temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
+
+[[exhaust.primaries]]
+temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
+
+[[exhaust.primaries]]
+temperature = 880.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.12
+diameter = 0.044
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.044
+radius = 0.066
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.1645
+diameter = 0.044
 
 [exhaust.collector]
 inlets = 4
@@ -152,14 +359,28 @@ diameter = 0.12
 cells_per_square_inch = 400.0
 open_area_ratio = 0.8
 
-# The run under the floor [est]. An absorptive silencer with no packing is a
-# plain pipe, which is the only way to put one behind the catalysts.
+# The run under the floor [est], 0.6 m. The two pipes leave the X at an angle
+# to each other and one gentle bend each, 20 degrees at 2 bores radius, brings
+# them back along the tunnel. The rise over the rear axle is between the front
+# silencer and the rear muffler, where this layout has no pipe, so it is left out.
 [[exhaust.silencers]]
-type = "Absorptive"
-length = 0.6
+type = "Pipe"
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.05
 diameter = 0.063
-packing_thickness = 0.0
-packing_absorption = 0.0
+
+[[exhaust.silencers.sections]]
+type = "Bend"
+diameter = 0.063
+radius = 0.126
+angle_deg = 20.0
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.506
+diameter = 0.063
 
 # Front silencer, absorption [BMW]; its size and packing depth [est].
 [[exhaust.silencers]]
@@ -183,10 +404,29 @@ packing_absorption = 0.6
 
 # Four tips [pub], two a bank. A bank's two are taken as one of their area
 # (75 mm each [est]), as the builder gives a bank one mouth.
+# The rear muffler lies across the car behind the axle and its cores run through
+# its length, so the gas leaves it heading outboard and turns 90 degrees to
+# reach the tips, which point rearward [est]. Radius 0.11 m, 1.5 bores of one
+# 75 mm tube; on the combined bore the loss is taken at 1.04, a little high.
+# 0.3 m in all [est].
 [exhaust.tailpipe]
-length = 0.3
-diameter = 0.106
 temperature = 600.0
+
+[[exhaust.tailpipe.sections]]
+type = "Straight"
+length = 0.05
+diameter = 0.106
+
+[[exhaust.tailpipe.sections]]
+type = "Bend"
+diameter = 0.106
+radius = 0.11
+angle_deg = 90.0
+
+[[exhaust.tailpipe.sections]]
+type = "Straight"
+length = 0.0772
+diameter = 0.106
 
 [intake]
 plenum_volume = 0.0

@@ -347,6 +347,7 @@ mod engine {
 
 mod jets {
     use super::super::jet::*;
+    use crate::analysis::orders::fft;
 
     const R: f64 = 290.0;
     const G: f64 = 1.33;
@@ -435,6 +436,83 @@ mod jets {
         assert_eq!(x, run());
         let square = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
         assert!((2.0..8.0).contains(&square), "{square} against about 4");
+    }
+
+    /// Mean square of `x` in the octave about each of `octaves`, from
+    /// Hann-windowed spectra half overlapping.
+    fn octave_squares(x: &[f64], rate: f64, octaves: &[f64]) -> Vec<f64> {
+        const SIZE: usize = 8_192;
+        let turn = |i: usize| std::f64::consts::TAU * i as f64 / SIZE as f64;
+        let twiddle: Vec<_> = (0..SIZE / 2)
+            .map(|k| (turn(k).cos(), -turn(k).sin()))
+            .collect();
+        let window: Vec<_> = (0..SIZE).map(|i| 0.5 - 0.5 * turn(i).cos()).collect();
+        let weight: f64 = window.iter().map(|w| w * w).sum();
+        let mut power = vec![0.0; SIZE / 2];
+        let mut blocks = 0;
+        for block in x.windows(SIZE).step_by(SIZE / 2) {
+            let mut re: Vec<_> = block.iter().zip(&window).map(|(x, w)| x * w).collect();
+            let mut im = vec![0.0; SIZE];
+            fft(&mut re, &mut im, &twiddle);
+            for (k, p) in power.iter_mut().enumerate() {
+                *p += 2.0 * (re[k] * re[k] + im[k] * im[k]) / (SIZE as f64 * weight);
+            }
+            blocks += 1;
+        }
+        let width = rate / SIZE as f64;
+        octaves
+            .iter()
+            .map(|centre| {
+                let edge = std::f64::consts::SQRT_2;
+                let from = (centre / edge / width).ceil() as usize;
+                let to = (centre * edge / width).ceil() as usize;
+                power[from..to].iter().sum::<f64>() / f64::from(blocks)
+            })
+            .collect()
+    }
+
+    /// Every octave from 125 Hz to 8 kHz holds what the separation source's
+    /// formula and the jet's give it, wherever their peak or knee is.
+    #[test]
+    fn the_noise_follows_both_spectra_in_every_octave() {
+        let octaves: [f64; 7] = std::array::from_fn(|i| 125.0 * f64::from(1u32 << i));
+        // The standard's shape and its integral over `dx / x`.
+        let shape = |x: f64| 1.0 / ((1.0 + (0.5 * x).powf(2.5)) * (1.0 + (0.5 / x).powf(1.7)));
+        let integral: f64 = (-1_500..1_500)
+            .map(|i| shape((f64::from(i) * 0.01).exp()) * 0.01)
+            .sum();
+        // Level per third octave to the knee, 28 dB a decade down above it.
+        let separation = |f: f64, knee: f64| (f / knee).max(1.0).powf(-2.8);
+        for rate in [44_100.0, 48_000.0] {
+            for peak in [100.0, 180.0, 420.0, 1_000.0, 2_400.0, 5_700.0, 10_000.0] {
+                for jet in [false, true] {
+                    let expected = |f: f64| {
+                        if jet {
+                            std::f64::consts::LN_2 / integral * shape(f / peak)
+                        } else {
+                            separation(f, peak)
+                        }
+                    };
+                    let mut noise = JetNoise::new(rate, 5);
+                    let x: Vec<f64> = (0..1 << 19)
+                        .map(|_| {
+                            if jet {
+                                noise.next(1.0, peak)
+                            } else {
+                                noise.next_by_band(expected)
+                            }
+                        })
+                        .collect();
+                    for (&f, found) in octaves.iter().zip(octave_squares(&x, rate, &octaves)) {
+                        let db = 10.0 * (found / expected(f)).log10();
+                        assert!(
+                            db.abs() < 1.5,
+                            "jet {jet}, peak {peak} Hz at {rate}: {db:+.2} dB at {f} Hz"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -884,5 +962,167 @@ mod coupling {
             );
             assert!(coarse / fine > 3.0, "{rpm} rpm: ratio {}", coarse / fine);
         }
+    }
+}
+
+mod sections {
+    use super::*;
+
+    fn straight(length: f64, diameter: f64) -> Section {
+        Section::Straight { length, diameter }
+    }
+
+    fn pipe(sections: Vec<Section>) -> PipeSection {
+        PipeSection::from_sections(sections, 700.0).expect("a pipe")
+    }
+
+    /// Every duct's cells as `(length, area)`, after three cylinders' blowdowns,
+    /// and the gas in them.
+    fn blown(exhaust: &ExhaustSystem) -> (Vec<(f64, f64)>, Vec<f64>) {
+        let mut ducts = build(exhaust, &BANKS, GAS, AMBIENT, COARSE, false);
+        for cylinder in 0..3 {
+            blow(&mut ducts, &[cylinder]);
+            run(&mut ducts, 0.003);
+        }
+        let mut shape = Vec::new();
+        let mut gas = Vec::new();
+        for info in &ducts.ducts {
+            let duct = ducts.network.duct(info.duct);
+            for i in 0..duct.cells() {
+                shape.push((duct.dx(), duct.cell_area(i)));
+                gas.push(duct.cell(i).pressure);
+            }
+        }
+        (shape, gas)
+    }
+
+    fn with_pipes(primary: PipeSection, tail: PipeSection) -> ExhaustSystem {
+        let mut exhaust = twin_bank();
+        exhaust.primaries = vec![primary; 4];
+        exhaust.tailpipe = tail;
+        exhaust
+    }
+
+    fn assert_same(a: &ExhaustSystem, b: &ExhaustSystem) {
+        let ((shape_a, gas_a), (shape_b, gas_b)) = (blown(a), blown(b));
+        assert_eq!(shape_a.len(), shape_b.len(), "cells");
+        for (a, b) in shape_a.iter().zip(&shape_b) {
+            assert!((a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12 * a.1);
+        }
+        for (a, b) in gas_a.iter().zip(&gas_b) {
+            assert!((a - b).abs() < 1e-6 * a, "{a} against {b}");
+        }
+    }
+
+    #[test]
+    fn many_straight_sections_are_one_straight_pipe() {
+        let one = |length| PipeSection::from_diameter(length, 0.040, 700.0);
+        let many = |parts: &[f64]| {
+            pipe(
+                parts
+                    .iter()
+                    .map(|&length| straight(length, 0.040))
+                    .collect(),
+            )
+        };
+        assert_same(
+            &with_pipes(one(0.52), one(1.0)),
+            &with_pipes(many(&[0.1, 0.13, 0.07, 0.22]), many(&[0.3, 0.3, 0.3, 0.1])),
+        );
+    }
+
+    #[test]
+    fn a_bend_of_no_angle_is_a_straight_pipe() {
+        let one = |length| PipeSection::from_diameter(length, 0.040, 700.0);
+        let bend = Section::Bend {
+            diameter: 0.040,
+            radius: 0.08,
+            angle_deg: 0.0,
+            plane_deg: None,
+        };
+        let with_bend = |a, b| pipe(vec![straight(a, 0.040), bend, straight(b, 0.040)]);
+        let bent = with_pipes(with_bend(0.2, 0.32), with_bend(0.5, 0.5));
+        assert!(bent.tailpipe.bends().is_empty());
+        assert_same(&with_pipes(one(0.52), one(1.0)), &bent);
+    }
+
+    #[test]
+    fn a_cone_runs_linearly_in_bore_and_keeps_its_volume() {
+        let cone = pipe(vec![
+            straight(0.1, 0.040),
+            Section::Cone {
+                length: 0.2,
+                inlet: 0.040,
+                outlet: 0.060,
+            },
+            straight(0.1, 0.060),
+        ]);
+        let areas = cone.face_areas(8);
+        let bore = |i: usize| 2.0 * (areas[i] / std::f64::consts::PI).sqrt();
+        for (i, expected) in [0.040, 0.040, 0.040, 0.045, 0.050, 0.055, 0.060]
+            .into_iter()
+            .enumerate()
+        {
+            assert!((bore(i) - expected).abs() < 1e-12, "face {i}: {}", bore(i));
+        }
+        let volume = std::f64::consts::PI
+            * (0.1 * 0.02 * 0.02
+                + 0.1 * 0.03 * 0.03
+                + 0.2 / 3.0 * (0.02 * 0.02 + 0.02 * 0.03 + 0.03 * 0.03));
+        assert!((cone.volume() - volume).abs() < 1e-12);
+        assert!((cone.length - 0.4).abs() < 1e-12);
+        check_balance(&with_pipes(cone, cone), &BANKS, false);
+    }
+
+    #[test]
+    fn a_bend_is_as_long_as_its_arc() {
+        let bend = Section::Bend {
+            diameter: 0.05,
+            radius: 0.1,
+            angle_deg: 90.0,
+            plane_deg: Some(30.0),
+        };
+        assert!((bend.length() - 0.1 * std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+    }
+
+    #[test]
+    fn impossible_pipes_are_refused_by_section() {
+        let bend = |radius, angle_deg| Section::Bend {
+            diameter: 0.040,
+            radius,
+            angle_deg,
+            plane_deg: None,
+        };
+        let good = straight(0.2, 0.040);
+        for (sections, word) in [
+            (vec![good, straight(0.2, 0.045)], "section 2: starts at"),
+            (vec![good, straight(0.0, 0.040)], "section 2: length"),
+            (vec![straight(0.2, -0.040)], "section 1: diameter"),
+            (vec![good, bend(0.019, 45.0)], "section 2: bend radius"),
+            (vec![good, bend(0.1, -10.0)], "section 2: angle_deg"),
+            (vec![bend(0.1, 0.0)], "no length"),
+            (Vec::new(), "no length"),
+        ] {
+            let why = PipeSection::from_sections(sections, 700.0).unwrap_err();
+            assert!(why.contains(word), "{why}");
+        }
+        assert!(PipeSection::from_sections(vec![good, bend(0.020, 45.0)], 700.0).is_ok());
+    }
+
+    #[test]
+    fn a_run_between_silencers_builds_and_passes_gas() {
+        let bend = Section::Bend {
+            diameter: 0.05,
+            radius: 0.1,
+            angle_deg: 45.0,
+            plane_deg: None,
+        };
+        let mut exhaust = twin_bank();
+        exhaust.silencers = vec![Silencer::Pipe(pipe(vec![
+            straight(0.3, 0.05),
+            bend,
+            straight(0.3, 0.05),
+        ]))];
+        check_balance(&exhaust, &BANKS, false);
     }
 }

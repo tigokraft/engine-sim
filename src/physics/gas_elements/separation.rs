@@ -30,6 +30,11 @@
 //! smallest loss of the orifices the collapse was made from, 1.4, so applying
 //! it here extrapolates. Flow leaving a tube makes a free jet instead, which
 //! has no force on a pipe and is not this source.
+//!
+//! A bend makes no noise here. No published spectrum was found for one, and
+//! this source cannot stand in: as `C_L` goes to zero `sigma` goes to one and
+//! the force to `rho A U^2`, not to nothing, so a straight pipe would sound.
+//! Bends only lose pressure.
 
 use crate::physics::gas_duct::{End, GasDuct};
 use crate::physics::gas_exhaust::jet::JetNoise;

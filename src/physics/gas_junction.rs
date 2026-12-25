@@ -50,6 +50,7 @@ use super::gas_duct::{
 };
 use super::gas_elements::Elements;
 use super::gas_valve::{valve_end_near, ValveCylinder, ValveFlow};
+use super::plumbing::BendSpan;
 
 mod restriction;
 
@@ -400,6 +401,12 @@ impl GasNetwork {
     pub fn add_monolith(&mut self, duct: usize, channel_diameter: f64) {
         self.elements
             .add_monolith(duct, &self.ducts[duct], channel_diameter);
+    }
+
+    /// Puts a bend's pressure loss on a duct; see
+    /// [`gas_elements`](super::gas_elements).
+    pub fn add_bend(&mut self, duct: usize, bend: BendSpan) {
+        self.elements.add_bend(duct, &self.ducts[duct], bend);
     }
 
     /// Wraps a duct's perforated wall in `depth` metres of packing; see
