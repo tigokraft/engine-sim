@@ -375,12 +375,21 @@ pub struct AcousticEnvironment {
 }
 
 impl Default for AcousticEnvironment {
+    /// Asphalt. A local `environments/asphalt.toml` that cannot be loaded is
+    /// reported and passed over here, because the default is built even where
+    /// another environment is then chosen; asking for asphalt by name is still
+    /// an error.
     fn default() -> Self {
         static ASPHALT: OnceLock<Arc<EnvironmentSpec>> = OnceLock::new();
         let spec = ASPHALT
             .get_or_init(|| {
                 Self::load("asphalt")
-                    .unwrap_or_else(|err| panic!("{err}"))
+                    .unwrap_or_else(|err| {
+                        eprintln!("{err}; the shipped asphalt stands in as the default");
+                        let shipped = include_str!("../../environments/asphalt.toml");
+                        Self::parse("asphalt", &"shipped", shipped)
+                            .expect("the shipped asphalt parses")
+                    })
                     .spec
             })
             .clone();
@@ -406,7 +415,12 @@ impl AcousticEnvironment {
                 "environment '{name}': cannot read {at}: {why}"
             ))
         })?;
-        let file: EnvironmentFile = toml::from_str(&text).map_err(|why| {
+        Self::parse(name, &at, &text)
+    }
+
+    /// The environment `text` describes, naming `name` and `at` in errors.
+    fn parse(name: &str, at: &dyn fmt::Display, text: &str) -> Result<Self, ListeningError> {
+        let file: EnvironmentFile = toml::from_str(text).map_err(|why| {
             ListeningError::InvalidEnvironment(format!("environment '{name}' ({at}): {why}"))
         })?;
         let kind = match file {
@@ -479,7 +493,7 @@ impl AcousticEnvironment {
                 ];
                 let mut loaded_faces = [None; 6];
                 for (i, (field, face)) in raw_faces.into_iter().enumerate() {
-                    let spec = load_face(name, &at, field, face)?;
+                    let spec = load_face(name, at, field, face)?;
                     let axis = i / 2;
                     let bound = if i.is_multiple_of(2) {
                         lo[axis]
@@ -511,7 +525,7 @@ impl AcousticEnvironment {
                     }
                 }
                 let cabin_body = match cabin {
-                    Some(c) => Some(build_cabin_body(name, &at, c)?),
+                    Some(c) => Some(build_cabin_body(name, at, c)?),
                     None => None,
                 };
                 EnvironmentKind::Box {
