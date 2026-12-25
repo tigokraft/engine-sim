@@ -23,9 +23,8 @@
 #     https://www.summitracing.com/part/comp-cams/54-473-11/1281379
 #     https://frsport.com/products/comp-cams-54-473-11-camshaft-ls1-297lrr-hr-114
 #   - Off-road 2.0 in long-tube headers & 3.0 in catless X-pipe (American Racing Headers Z06-06200300LSNC):
-#     https://www.americanracingheaders.com/
-#     https://www.corvettepartsandaccessories.com/products/c6-corvette-1-7-8-american-racing-headers
-#     https://www.lethalperformance.com/
+#     https://americanracingheaders.com/products/c6-z06-2006-2013-long-system
+#     https://www.corvettepartsandaccessories.com/products/c6-corvette-z06-2-american-racing-headers
 #   - C6 Z06 idle tuning for big cams:
 #     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
 #   - Stock LS7 intake manifold runner & plenum discussions:
@@ -160,11 +159,13 @@ banks = [0, 1, 0, 1, 1, 0, 1, 0]
 
 # --- Exhaust: American Racing Headers Z06-06200300LSNC + 3.0 in straight pipes ---
 # Off-road (non-catted) performance headers and X-pipe, muffler delete:
+#   Verified on https://americanracingheaders.com/products/c6-z06-2006-2013-long-system
+#   and https://www.corvettepartsandaccessories.com/products/c6-corvette-z06-2-american-racing-headers
 #   - 100% US 304 stainless steel (materials/stainless_1.4301.toml) [pub]
-#   - 2.000 in (0.0508 m) OD primaries, 18-ga tubing wall (0.049 in = 0.001245 m) [pub]
-#     (sheet 18-ga is 0.050 in = 0.00127 m; using tubing 0.049 in => ID = 0.04831 m)
+#   - 2.000 in (0.0508 m) OD primaries [pub], 18-ga tubing wall (0.049 in = 0.001245 m) [est]
+#     (product pages do not list tubing gauge; standard 18-ga tubing wall used => ID = 0.04831 m)
 #   - 3.0 in (0.0762 m) OD merge collectors with scavenger spikes [pub]
-#     (ID with 18-ga 0.049 in = 0.07371 m)
+#     (ID with 18-ga 0.049 in [est] = 0.07371 m)
 #   - No catalytic converters ("NC" off-road suffix) [pub]
 #   - 3.0 in X-pipe at same longitudinal position as Z06-06178300LSWC (0.36 m behind collector)
 #   - Straight 3.0 in over-axle pipes + muffler-delete pipes to rear bumper (silencers = [])
