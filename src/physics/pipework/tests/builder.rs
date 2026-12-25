@@ -273,7 +273,6 @@ fn keeps_mass(t: &Tally) {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn a_chamber_takes_its_ends_in_port_order() {
     // Pipes in the order x, y, z; on ports 3, 1 and 2, joined in the order 2,
     // 3, 1; y reaches the chamber by its `a`.
@@ -304,7 +303,6 @@ fn a_chamber_takes_its_ends_in_port_order() {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn fittings_land_on_their_own_pipe() {
     let bent = PipeSection::from_sections(
         vec![
@@ -363,7 +361,6 @@ fn fittings_land_on_their_own_pipe() {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn a_taper_runs_linearly_in_area() {
     let (length, a, b) = (0.3, 3.1e-3, 0.7e-3);
     let mut l = Layout::default();
@@ -400,7 +397,6 @@ fn a_taper_runs_linearly_in_area() {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn a_restriction_starts_at_its_opening_from_a_to_b() {
     // The pipe on `a` is the second duct.
     let controls = [
@@ -436,7 +432,6 @@ fn a_restriction_starts_at_its_opening_from_a_to_b() {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn a_supply_holds_its_state_without_radiation_or_loss() {
     let supply = Supply {
         pressure: P0 + 1000.0,
@@ -480,7 +475,6 @@ fn a_supply_holds_its_state_without_radiation_or_loss() {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn two_pipes_join_in_the_order_written() {
     let mut l = Layout::default();
     l.pipe("first", pipe(0.2, 0.040, HOT));
@@ -512,7 +506,6 @@ fn bump(built: &mut Built, id: usize, a: f64, at: f64, width: f64) {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn mouths_and_the_step_size_are_as_asked() {
     let flanged = Mouth {
         flanged: true,
@@ -593,7 +586,6 @@ fn loop_with_bypass(opening: f64) -> Layout {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn a_loop_keeps_mass_and_a_shut_bypass_passes_nothing() {
     for opening in [0.0, 1.0] {
         let l = loop_with_bypass(opening);
@@ -654,37 +646,31 @@ fn keeps_mass_and_is_heard((layout, cylinders): (Layout, usize)) {
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn the_k20a_header_runs() {
     keeps_mass_and_is_heard(systems::k20a());
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn the_engine_with_flaps_runs() {
     keeps_mass_and_is_heard(systems::flaps());
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn the_twin_scroll_turbo_runs() {
     keeps_mass_and_is_heard(systems::turbo());
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn the_v8_with_an_x_link_runs() {
     keeps_mass_and_is_heard(systems::s65());
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn the_engine_with_two_throttles_runs() {
     keeps_mass_and_is_heard(systems::throttles());
 }
 
 #[test]
-#[ignore = "piece: builder"]
 fn the_engine_with_recirculation_runs() {
     keeps_mass_and_is_heard(systems::recirculation());
 }
@@ -702,7 +688,6 @@ fn the_engine_with_recirculation_runs() {
 /// Primary 2 shares that merge, so the pulse passes into it, about 80 Pa.
 /// Primaries 1 and 3 are 1.81 m = 3.09 ms away, and the run ends at 1.97 ms.
 #[test]
-#[ignore = "piece: builder"]
 fn the_k20a_merge_answers_after_2l_over_c() {
     let (l, cylinders) = systems::k20a();
     let grid = Grid {

@@ -130,8 +130,10 @@ fn bore(area: f64) -> f64 {
 /// mean. The area at face `i` is `area_a + (area_b - area_a) * i / cells`,
 /// evaluated in that order.
 fn taper_areas(area_a: f64, area_b: f64, cells: usize) -> (Vec<f64>, f64) {
-    let _ = (area_a, area_b, cells, bore);
-    todo!("piece: builder")
+    let areas = (0..=cells)
+        .map(|i| area_a + (area_b - area_a) * i as f64 / cells as f64)
+        .collect();
+    (areas, bore(0.5 * (area_a + area_b)))
 }
 
 impl Builder {
@@ -182,14 +184,21 @@ impl Builder {
     /// ([`GasNetwork::add_lining`]) and the channels
     /// ([`GasNetwork::add_monolith`]) its pipe has.
     fn fittings(&mut self, id: usize, pipe: &Pipe, bends: &[crate::physics::plumbing::BendSpan]) {
-        let _ = (id, pipe, bends);
-        todo!("piece: builder")
+        for bend in bends {
+            self.built.network.add_bend(id, *bend);
+        }
+        if let Some(depth) = pipe.packing_depth {
+            self.built.network.add_lining(id, depth);
+        }
+        if let Some(diameter) = pipe.channel_diameter {
+            self.built.network.add_monolith(id, diameter);
+        }
     }
 
     /// A junction of `volume` over `ends`, noted in [`Built::chambers`].
     fn chamber(&mut self, part: usize, volume: f64, ends: &[DuctEnd]) {
-        let _ = (part, volume, ends);
-        todo!("piece: builder")
+        let id = self.built.network.add_junction(volume, ends);
+        self.built.chambers.push(BuiltChamber { part, id });
     }
 
     fn valve(&mut self, part: usize, valve: Valve, end: DuctEnd) {
@@ -221,8 +230,22 @@ impl Builder {
         restriction: &Restriction,
         ends: [DuctEnd; 2],
     ) {
-        let _ = (part, name, restriction, ends);
-        todo!("piece: builder")
+        let id = self.built.network.add_restriction(ends[0], ends[1]);
+        let throat = match &restriction.control {
+            Control::Fixed(opening) => restriction.area * *opening,
+            Control::Throttle | Control::Signal(_) => restriction.area,
+        };
+        self.built
+            .network
+            .set_restriction(id, throat, restriction.resistance);
+        self.built.restrictions.push(BuiltRestriction {
+            part,
+            name: name.to_string(),
+            control: restriction.control.clone(),
+            area: restriction.area,
+            resistance: restriction.resistance,
+            id,
+        });
     }
 
     /// An open end onto the ambient air, with its radiation load where it
@@ -249,14 +272,21 @@ impl Builder {
     /// An open end onto a reservoir of fresh gas at the supply's state, without
     /// radiation load or entry loss, noted in [`Built::supplies`].
     fn supply(&mut self, part: usize, supply: Supply, at: DuctEnd) {
-        let _ = (part, supply, at);
-        todo!("piece: builder")
+        let (id, end) = at;
+        self.built.network.duct_mut(id).set_boundary(
+            end,
+            Boundary::Open {
+                pressure: supply.pressure,
+                temperature: supply.temperature,
+                burned_fraction: 0.0,
+            },
+        );
+        self.built.supplies.push(BuiltEnd { part, at });
     }
 
     /// Joins two pipes' ends, `a` first.
     fn join(&mut self, a: DuctEnd, b: DuctEnd) {
-        let _ = (a, b);
-        todo!("piece: builder")
+        self.built.network.join(a, b);
     }
 }
 
