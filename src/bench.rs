@@ -278,6 +278,15 @@ impl EnginePreset {
         )
     }
 
+    /// The engine in the file at `path`, or `fallback`'s where the file does
+    /// not load, saying why.
+    fn from_file_or(path: &str, fallback: fn() -> Self) -> Self {
+        Self::from_file(path).unwrap_or_else(|why| {
+            eprintln!("{path}: {why}; using the built-in engine instead");
+            fallback()
+        })
+    }
+
     /// The engines the dashboard offers, in key order.
     ///
     /// Atmospheric first, then the three that are turbocharged, so the list
@@ -311,7 +320,7 @@ impl EnginePreset {
 
         engine_files
             .into_iter()
-            .map(|(path, fallback)| Self::from_file(path).unwrap_or_else(|_| fallback()))
+            .map(|(path, fallback)| Self::from_file_or(path, fallback))
             .collect()
     }
 
@@ -347,7 +356,7 @@ impl EnginePreset {
 
         race_files
             .into_iter()
-            .map(|(path, fallback)| Self::from_file(path).unwrap_or_else(|_| fallback()))
+            .map(|(path, fallback)| Self::from_file_or(path, fallback))
             .collect()
     }
 
