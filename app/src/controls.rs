@@ -42,7 +42,7 @@ const DIM_RED: Color32 = Color32::from_rgb(120, 45, 45);
 pub fn pressed(input: &egui::InputState) -> Vec<Command> {
     KEYS.iter()
         .filter(|(key, _)| input.key_pressed(*key))
-        .map(|(_, command)| *command)
+        .map(|(_, command)| command.clone())
         .collect()
 }
 
