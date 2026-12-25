@@ -347,6 +347,7 @@ mod engine {
 
 mod jets {
     use super::super::jet::*;
+    use crate::analysis::orders::fft;
 
     const R: f64 = 290.0;
     const G: f64 = 1.33;
@@ -435,6 +436,83 @@ mod jets {
         assert_eq!(x, run());
         let square = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
         assert!((2.0..8.0).contains(&square), "{square} against about 4");
+    }
+
+    /// Mean square of `x` in the octave about each of `octaves`, from
+    /// Hann-windowed spectra half overlapping.
+    fn octave_squares(x: &[f64], rate: f64, octaves: &[f64]) -> Vec<f64> {
+        const SIZE: usize = 8_192;
+        let turn = |i: usize| std::f64::consts::TAU * i as f64 / SIZE as f64;
+        let twiddle: Vec<_> = (0..SIZE / 2)
+            .map(|k| (turn(k).cos(), -turn(k).sin()))
+            .collect();
+        let window: Vec<_> = (0..SIZE).map(|i| 0.5 - 0.5 * turn(i).cos()).collect();
+        let weight: f64 = window.iter().map(|w| w * w).sum();
+        let mut power = vec![0.0; SIZE / 2];
+        let mut blocks = 0;
+        for block in x.windows(SIZE).step_by(SIZE / 2) {
+            let mut re: Vec<_> = block.iter().zip(&window).map(|(x, w)| x * w).collect();
+            let mut im = vec![0.0; SIZE];
+            fft(&mut re, &mut im, &twiddle);
+            for (k, p) in power.iter_mut().enumerate() {
+                *p += 2.0 * (re[k] * re[k] + im[k] * im[k]) / (SIZE as f64 * weight);
+            }
+            blocks += 1;
+        }
+        let width = rate / SIZE as f64;
+        octaves
+            .iter()
+            .map(|centre| {
+                let edge = std::f64::consts::SQRT_2;
+                let from = (centre / edge / width).ceil() as usize;
+                let to = (centre * edge / width).ceil() as usize;
+                power[from..to].iter().sum::<f64>() / f64::from(blocks)
+            })
+            .collect()
+    }
+
+    /// Every octave from 125 Hz to 8 kHz holds what the separation source's
+    /// formula and the jet's give it, wherever their peak or knee is.
+    #[test]
+    fn the_noise_follows_both_spectra_in_every_octave() {
+        let octaves: [f64; 7] = std::array::from_fn(|i| 125.0 * f64::from(1u32 << i));
+        // The standard's shape and its integral over `dx / x`.
+        let shape = |x: f64| 1.0 / ((1.0 + (0.5 * x).powf(2.5)) * (1.0 + (0.5 / x).powf(1.7)));
+        let integral: f64 = (-1_500..1_500)
+            .map(|i| shape((f64::from(i) * 0.01).exp()) * 0.01)
+            .sum();
+        // Level per third octave to the knee, 28 dB a decade down above it.
+        let separation = |f: f64, knee: f64| (f / knee).max(1.0).powf(-2.8);
+        for rate in [44_100.0, 48_000.0] {
+            for peak in [100.0, 180.0, 420.0, 1_000.0, 2_400.0, 5_700.0, 10_000.0] {
+                for jet in [false, true] {
+                    let expected = |f: f64| {
+                        if jet {
+                            std::f64::consts::LN_2 / integral * shape(f / peak)
+                        } else {
+                            separation(f, peak)
+                        }
+                    };
+                    let mut noise = JetNoise::new(rate, 5);
+                    let x: Vec<f64> = (0..1 << 19)
+                        .map(|_| {
+                            if jet {
+                                noise.next(1.0, peak)
+                            } else {
+                                noise.next_by_band(expected)
+                            }
+                        })
+                        .collect();
+                    for (&f, found) in octaves.iter().zip(octave_squares(&x, rate, &octaves)) {
+                        let db = 10.0 * (found / expected(f)).log10();
+                        assert!(
+                            db.abs() < 1.5,
+                            "jet {jet}, peak {peak} Hz at {rate}: {db:+.2} dB at {f} Hz"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -135,67 +135,178 @@ fn shape_integral() -> f64 {
         .sum()
 }
 
-/// A band-pass of one octave with unit gain at its centre.
+/// Width of a band between its corners [octaves]. Under one, so that the
+/// bands cross below their corners and their powers add to a level spectrum.
+const BAND_WIDTH: f64 = 0.7;
+/// Points the response of a band is summed over, in each octave.
+const POINTS: usize = 64;
+
+/// A second-order section `(1 - z^-2) / (1 + a1 z^-1 + a2 z^-2)`.
 #[derive(Debug, Clone, Copy, Default)]
-struct Band {
-    centre: f64,
-    b: f64,
+struct Section {
     a1: f64,
     a2: f64,
-    /// Root of the noise power it passes from white noise of unit variance.
-    rms: f64,
     x: [f64; 2],
     y: [f64; 2],
 }
 
-impl Band {
-    fn new(centre: f64, sample_rate: f64) -> Self {
-        let w = std::f64::consts::TAU * centre / sample_rate;
-        let alpha = w.sin() / (2.0 * std::f64::consts::SQRT_2);
-        let a0 = 1.0 + alpha;
-        let mut band = Self {
-            centre,
-            b: alpha / a0,
-            a1: -2.0 * w.cos() / a0,
-            a2: (1.0 - alpha) / a0,
-            ..Self::default()
-        };
-        let mut probe = band;
-        let energy: f64 = (0..16_384)
-            .map(|i| probe.step(if i == 0 { 1.0 } else { 0.0 }).powi(2))
-            .sum();
-        band.rms = energy.sqrt();
-        band
-    }
-
+impl Section {
     fn step(&mut self, x: f64) -> f64 {
-        let y = self.b * (x - self.x[1]) - self.a1 * self.y[0] - self.a2 * self.y[1];
+        let y = x - self.x[1] - self.a1 * self.y[0] - self.a2 * self.y[1];
         self.x = [x, self.x[0]];
         self.y = [y, self.y[0]];
         y
     }
+
+    /// Squared magnitude of the response at `w` radians a sample.
+    fn gain(&self, w: f64) -> f64 {
+        let re = 1.0 + self.a1 * w.cos() + self.a2 * (2.0 * w).cos();
+        let im = self.a1 * w.sin() + self.a2 * (2.0 * w).sin();
+        4.0 * w.sin().powi(2) / (re * re + im * im)
+    }
 }
 
-/// A seeded random stream with a jet's spectrum.
+/// A fourth-order Butterworth band-pass, its skirts falling 12 dB an octave.
+#[derive(Debug, Clone, Copy, Default)]
+struct Band {
+    sections: [Section; 2],
+}
+
+impl Band {
+    /// By the bilinear transform, the corners prewarped.
+    fn new(centre: f64, sample_rate: f64) -> Self {
+        let half = 2f64.powf(0.5 * BAND_WIDTH);
+        let warp = |f: f64| (std::f64::consts::PI * f / sample_rate).tan();
+        let low = warp(centre / half);
+        let high = warp((centre * half).min(0.47 * sample_rate));
+        let (width, square) = (high - low, low * high);
+        // One pole of the low-pass prototype, p = e^(3 pi j / 4), gives both
+        // sections: s = (p B +- sqrt((p B)^2 - 4 w0^2)) / 2.
+        let p = -std::f64::consts::FRAC_1_SQRT_2 * width;
+        let (re, im) = (p, -p);
+        let (x, y) = (re * re - im * im - 4.0 * square, 2.0 * re * im);
+        let length = x.hypot(y);
+        let root = (
+            (0.5 * (length + x)).sqrt(),
+            (0.5 * (length - x)).sqrt().copysign(y),
+        );
+        let mut band = Self::default();
+        for (section, sign) in band.sections.iter_mut().zip([1.0, -1.0]) {
+            let s = (0.5 * (re + sign * root.0), 0.5 * (im + sign * root.1));
+            // z = (1 + s) / (1 - s), and its conjugate.
+            let below = (1.0 - s.0).powi(2) + s.1 * s.1;
+            let z = ((1.0 - s.0 * s.0 - s.1 * s.1) / below, 2.0 * s.1 / below);
+            section.a1 = -2.0 * z.0;
+            section.a2 = z.0 * z.0 + z.1 * z.1;
+        }
+        band
+    }
+
+    fn step(&mut self, x: f64) -> f64 {
+        let y = self.sections[0].step(x);
+        self.sections[1].step(y)
+    }
+
+    /// Power passed from white noise of unit variance between `from` and `to`
+    /// [Hz].
+    fn power(&self, from: f64, to: f64, sample_rate: f64) -> f64 {
+        let ratio = (to / from).powf(1.0 / POINTS as f64);
+        let mut f = from;
+        let mut sum = 0.0;
+        for _ in 0..POINTS {
+            let w = std::f64::consts::TAU * f * ratio.sqrt() / sample_rate;
+            sum += self.sections[0].gain(w) * self.sections[1].gain(w) * f * (ratio - 1.0);
+            f *= ratio;
+        }
+        sum / (0.5 * sample_rate)
+    }
+}
+
+/// Inverts the leading `n` rows and columns, by Gauss and Jordan; the rest
+/// comes out as zeros. The matrix is near enough its diagonal to need no
+/// pivoting.
+fn inverse(mut m: [[f64; BANDS]; BANDS], n: usize) -> [[f64; BANDS]; BANDS] {
+    let mut inverse = [[0.0; BANDS]; BANDS];
+    for (i, row) in inverse.iter_mut().enumerate().take(n) {
+        row[i] = 1.0;
+    }
+    for column in 0..n {
+        let scale = 1.0 / m[column][column];
+        m[column].iter_mut().for_each(|v| *v *= scale);
+        inverse[column].iter_mut().for_each(|v| *v *= scale);
+        for row in (0..n).filter(|&row| row != column) {
+            let factor = m[row][column];
+            for k in 0..BANDS {
+                m[row][k] -= factor * m[column][k];
+                inverse[row][k] -= factor * inverse[column][k];
+            }
+        }
+    }
+    inverse
+}
+
+/// A seeded random stream of a given power in each octave, such as a jet's.
+///
+/// Octave band-passes on white noise, neighbouring bands on streams of their
+/// own so that their powers add. Each band also puts power into the octaves
+/// next to its own, so the bands' gains are solved from the share of each in
+/// each octave, and held at nothing where an octave is already full.
 #[derive(Debug, Clone)]
 pub struct JetNoise {
-    noise: Noise,
+    /// For the even bands and for the odd ones.
+    noise: [Noise; 2],
     bands: [Band; BANDS],
-    /// What a band's share of the power is per unit of `shape`.
+    centres: [f64; BANDS],
+    /// Bands low enough for the sample rate.
+    active: usize,
+    /// The square of each band's gain per unit of each octave's mean square.
+    solve: [[f64; BANDS]; BANDS],
+    /// What an octave's share of the power is per unit of `shape`.
     share: f64,
 }
 
 impl JetNoise {
     pub fn new(sample_rate: f64, seed: u32) -> Self {
         let mut bands = [Band::default(); BANDS];
-        let mut centre = LOWEST_BAND;
-        for band in &mut bands {
-            *band = Band::new(centre.min(0.4 * sample_rate), sample_rate);
-            centre *= 2.0;
+        let mut centres = [0.0; BANDS];
+        let mut active = 0;
+        for (i, (band, centre)) in bands.iter_mut().zip(&mut centres).enumerate() {
+            *centre = LOWEST_BAND * f64::from(1u32 << i);
+            if *centre <= 0.4 * sample_rate {
+                *band = Band::new(*centre, sample_rate);
+                active = i + 1;
+            }
+        }
+        let nyquist = 0.5 * sample_rate;
+        // The share of each band's power that falls in each octave.
+        let mut shares = [[0.0; BANDS]; BANDS];
+        let mut total = [0.0; BANDS];
+        let edge = std::f64::consts::SQRT_2;
+        for (j, band) in bands.iter().enumerate().take(active) {
+            total[j] = band.power(1.0, LOWEST_BAND / edge, sample_rate);
+            for (i, &centre) in centres.iter().enumerate().take(active) {
+                let to = (centre * edge).min(nyquist);
+                shares[i][j] = band.power(centre / edge, to, sample_rate);
+                total[j] += shares[i][j];
+            }
+            let top = centres[active - 1] * edge;
+            if top < nyquist {
+                total[j] += band.power(top, nyquist, sample_rate);
+            }
+            for row in &mut shares {
+                row[j] /= total[j];
+            }
+        }
+        let mut solve = inverse(shares, active);
+        for (row, total) in solve.iter_mut().zip(total).take(active) {
+            row.iter_mut().for_each(|v| *v /= total);
         }
         Self {
-            noise: Noise::new(seed),
+            noise: [Noise::new(seed), Noise::new(seed ^ 0x5851_F42D)],
             bands,
+            centres,
+            active,
+            solve,
             share: std::f64::consts::LN_2 / shape_integral(),
         }
     }
@@ -217,11 +328,16 @@ impl JetNoise {
     /// The next sample of a signal whose octave band about `centre` [Hz] has
     /// the mean square `power(centre)`.
     pub fn next_by_band(&mut self, power: impl Fn(f64) -> f64) -> f64 {
-        let white = f64::from(self.noise.next_gaussian());
+        let white = self.noise.each_mut().map(|n| f64::from(n.next_gaussian()));
+        let mut wanted = [0.0; BANDS];
+        for (w, &centre) in wanted.iter_mut().zip(&self.centres).take(self.active) {
+            *w = power(centre);
+        }
         let mut out = 0.0;
-        for band in &mut self.bands {
-            let y = band.step(white);
-            out += y * power(band.centre).sqrt() / band.rms;
+        for (i, (band, row)) in self.bands.iter_mut().zip(&self.solve).enumerate() {
+            let y = band.step(white[i % 2]);
+            let square: f64 = row.iter().zip(&wanted).map(|(a, p)| a * p).sum();
+            out += y * square.max(0.0).sqrt();
         }
         out
     }
