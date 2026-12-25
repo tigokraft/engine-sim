@@ -143,3 +143,46 @@ fn gamma_takes_textbook_values() {
     assert!((1.34..1.37).contains(&petrol.gamma(300.0, 0.0)));
     assert!((1.23..1.28).contains(&petrol.gamma(2000.0, 1.0)));
 }
+
+/// AFR 12.5 on the 14.7 the cylinder calls stoichiometric.
+const RICH: f64 = 14.7 / 12.5;
+
+#[test]
+fn rich_products_balance_every_element_at_the_water_gas_equilibrium() {
+    for phi in [0.8, 1.0, RICH, 1.4] {
+        let p = products(&GASOLINE, phi);
+        let [n2, o2, ar, co2] = air_of(&GASOLINE, phi);
+        // Exact sums of the same terms: rounding.
+        let balance = |out: f64, into: f64| assert!((out - into).abs() < 1e-12 * into, "{phi}");
+        balance(p.co2 + p.co, 8.0 + co2);
+        balance(2.0 * p.h2o + 2.0 * p.h2, 18.0);
+        balance(
+            2.0 * p.co2 + p.co + p.h2o + 2.0 * p.o2,
+            2.0 * (o2 + co2),
+        );
+        balance(p.n2 + p.ar, n2 + ar);
+        assert!(p.co >= 0.0 && p.h2 >= 0.0 && p.o2 >= 0.0);
+        if phi > 1.0 {
+            let k = p.co * p.h2o / (p.co2 * p.h2);
+            assert!((k - 3.5).abs() < 1e-9, "K {k}");
+            assert!(p.o2 == 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_rich_charge_releases_what_the_hand_calculation_gives() {
+    let lhv = 44.0e6;
+    assert!((heat_fraction(&GASOLINE, 1.0, lhv) - 1.0).abs() < 1e-12);
+    assert!((heat_fraction(&GASOLINE, 0.8, lhv) - 1.0).abs() < 1e-12);
+    // By hand, per mole of C8H18 at phi = 14.7 / 12.5: 10.627 mol of O2 in the
+    // air and 0.0213 of CO2, so 3.746 mol of CO and H2 together. `K = 3.5`
+    // splits them into 2.640 of CO and 1.106 of H2. Burnt out they would give
+    // 282.98 and 241.83 kJ/mol more (NIST-JANAF formation enthalpies), of
+    // 44 MJ/kg times 0.114232 kg/mol.
+    let hand = 1.0 - (2.640 * 282_980.0 + 1.106 * 241_830.0) / (lhv * 0.114232);
+    let got = heat_fraction(&GASOLINE, RICH, lhv);
+    println!("heat fraction at AFR 12.5: {got:.5}, by hand {hand:.5}");
+    // The hand figures carry four digits.
+    assert!((got - hand).abs() < 3e-4, "{got} against {hand}");
+}

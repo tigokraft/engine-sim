@@ -39,7 +39,7 @@ use crate::environment::Environment;
 use crate::physics::cylinder::{
     deg, wrap_cycle, CylinderGeometry, CylinderState, GasProperties, CYCLE_ANGLE,
 };
-use crate::physics::gas_mixture::{Fuel, GasMixture, DIESEL, GASOLINE};
+use crate::physics::gas_mixture::{heat_fraction, Fuel, GasMixture, DIESEL, GASOLINE};
 
 /// Lower heating value of pump gasoline [J/kg].
 pub const GASOLINE_LHV: f64 = 44.0e6;
@@ -1818,11 +1818,7 @@ impl CylinderModel {
     /// were latched now.
     fn cycle_combustion(&self, latch: &CycleLatch) -> CycleCombustion {
         let phi = STOICH_AFR / self.air_fuel_ratio.max(1e-3);
-        let richness_efficiency = if phi > 1.0 {
-            (1.0 / phi) * (1.0 - 0.15 * (phi - 1.0)).max(0.7)
-        } else {
-            1.0
-        };
+        let richness_efficiency = heat_fraction(self.fuel(), phi, self.fuel_lhv);
         CycleCombustion {
             mixture: self.gas.mixture,
             stages: self.combustion.burn_stages(latch),
