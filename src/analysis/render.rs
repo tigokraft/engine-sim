@@ -15,11 +15,13 @@ use anyhow::{Context, Result};
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
-use crate::audio::gas_path::{EnginePath, GasPath, IntakePath};
-use crate::audio::{Induction, SnapshotSource};
-use crate::bench::{Driveline, EnginePreset};
+use crate::audio::gas_path::{CycleSpeed, EnginePath, GasPath, IntakePath};
+use crate::audio::{EngineControls, Induction, SnapshotSource};
+use crate::bench::{Driveline, EnginePreset, STALL_RPM};
 use crate::environment::Environment;
-use crate::physics::gas_engine::GasEngineError;
+use crate::physics::engine_block::EngineBlock;
+use crate::physics::gas_engine::cylinder::CycleTally;
+use crate::physics::gas_engine::{GasEngine, GasEngineError};
 use crate::physics::pipework::build::Grid;
 
 /// Physics updates per second.
@@ -147,6 +149,39 @@ impl<'a> RenderPlan<'a> {
         self
     }
 
+    /// The synth of `block`, its gas paths fitted and primed at `rpm`.
+    fn synth_at(&self, block: &EngineBlock, rpm: f64) -> EngineSynth {
+        let mut config = self
+            .preset
+            .synth_config(block, self.sample_rate)
+            .with_induction(self.induction);
+        config.master_gain *= self.gain;
+        config.exhaust_level *= self.mix.0;
+        config.structure_level *= self.mix.1;
+        config.car_around_engine = self.car_around_engine;
+        let mut synth = EngineSynth::new(config);
+        if let Some(grid) = self.gas_exhaust {
+            match EnginePath::new(block, self.sample_rate, grid) {
+                Ok(mut path) => {
+                    path.set_walls(self.walls);
+                    path.prime(rpm);
+                    synth.set_engine_path(path);
+                }
+                Err(GasEngineError::Rotary) => {
+                    let mut path = GasPath::new(block, self.sample_rate, grid);
+                    path.set_walls(self.walls);
+                    synth.set_gas_exhaust(path);
+                    // The solved intake with it, where the engine has a mouth
+                    // to solve for; live play keeps the linear one.
+                    if let Some(intake) = IntakePath::new(block, self.sample_rate, grid) {
+                        synth.set_gas_intake(intake);
+                    }
+                }
+            }
+        }
+        synth
+    }
+
     /// Runs the physics and the synth through the whole script.
     ///
     /// Deterministic end to end: the block is primed for a fixed number of
@@ -171,34 +206,7 @@ impl<'a> RenderPlan<'a> {
             block.update(dt, idle);
         }
 
-        let mut config = self
-            .preset
-            .synth_config(&block, self.sample_rate)
-            .with_induction(self.induction);
-        config.master_gain *= self.gain;
-        config.exhaust_level *= self.mix.0;
-        config.structure_level *= self.mix.1;
-        config.car_around_engine = self.car_around_engine;
-        let mut synth = EngineSynth::new(config);
-        if let Some(grid) = self.gas_exhaust {
-            match EnginePath::new(&block, self.sample_rate, grid) {
-                Ok(mut path) => {
-                    path.set_walls(self.walls);
-                    path.prime(idle);
-                    synth.set_engine_path(path);
-                }
-                Err(GasEngineError::Rotary) => {
-                    let mut path = GasPath::new(&block, self.sample_rate, grid);
-                    path.set_walls(self.walls);
-                    synth.set_gas_exhaust(path);
-                    // The solved intake with it, where the engine has a mouth
-                    // to solve for; live play keeps the linear one.
-                    if let Some(intake) = IntakePath::new(&block, self.sample_rate, grid) {
-                        synth.set_gas_intake(intake);
-                    }
-                }
-            }
-        }
+        let mut synth = self.synth_at(&block, idle);
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
         // anything is listening to it, and they have to agree.
@@ -642,6 +650,248 @@ pub fn read_wav(path: &Path) -> Result<Recording> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// An engine idling by itself
+// ---------------------------------------------------------------------------
+
+/// Seconds of each window the idle's mean speed is compared over, and the most
+/// that is run before it is recorded as not settled.
+const IDLE_WINDOW: f64 = 10.0;
+const IDLE_SETTLE_MOST: f64 = 60.0;
+/// The share two successive windows' means may differ by.
+const IDLE_SETTLED: f64 = 0.01;
+
+/// An engine idling: the solved gas turns the crank, and the block, its
+/// governor and the synth follow. Advanced a physics frame at a time.
+struct Idle {
+    block: EngineBlock,
+    synth: EngineSynth,
+    source: SnapshotSource,
+    driveline: Driveline,
+    load: (f64, f64, f64),
+    /// Torque on the shaft beyond the engine's own [N m].
+    extra_load: f64,
+    /// One frame of audio.
+    chunk: Vec<f32>,
+}
+
+impl Idle {
+    /// Primed at the preset's idle speed and then set free. The plan's script
+    /// is not looked at.
+    fn new(plan: &RenderPlan) -> Result<Self, GasEngineError> {
+        let preset = plan.preset;
+        let dt = 1.0 / PHYSICS_HZ;
+        let mut block = preset.block(plan.environment);
+        block.throttle = 0.0;
+        let mut driveline = Driveline::new(preset);
+        for _ in 0..PRIME_STEPS {
+            driveline.govern_idle(&mut block, dt);
+            block.update(dt, preset.idle);
+        }
+        // A rotary has no solved cylinders to turn it.
+        if block.rotary {
+            return Err(GasEngineError::Rotary);
+        }
+        let plan = RenderPlan {
+            gas_exhaust: Some(plan.gas_exhaust.unwrap_or_default()),
+            ..plan.clone()
+        };
+        let mut synth = plan.synth_at(&block, preset.idle);
+        synth
+            .engine_path_mut()
+            .expect("an engine with cylinders has the coupled path")
+            .set_free(preset.inertia);
+        let source = SnapshotSource::with_induction(&block, plan.induction);
+        let frames = (f64::from(plan.sample_rate) / PHYSICS_HZ).round() as usize;
+        Ok(Self {
+            block,
+            synth,
+            source,
+            driveline,
+            load: preset.load,
+            extra_load: 0.0,
+            chunk: vec![0.0; frames * CHANNELS],
+        })
+    }
+
+    fn engine(&self) -> &GasEngine {
+        self.synth.engine_path().expect("fitted").engine()
+    }
+
+    /// The solved speed [rev/min].
+    fn rpm(&self) -> f64 {
+        self.engine().rpm()
+    }
+
+    /// The mean over the cylinders of `of` their last cycles, or `before` one.
+    fn cylinder_mean(&self, of: impl Fn(&CycleTally) -> f64, before: f64) -> f64 {
+        let cylinders = self.engine().cylinders();
+        let sum: f64 = cylinders
+            .iter()
+            .map(|c| c.last_cycle().map_or(before, &of))
+            .sum();
+        sum / cylinders.len() as f64
+    }
+
+    /// One physics frame.
+    fn frame(&mut self) {
+        let dt = 1.0 / PHYSICS_HZ;
+        let rpm = self.rpm();
+        let controls = EngineControls::default();
+        self.block.throttle = 0.0;
+        self.driveline.rpm = rpm;
+        self.driveline.throttle = 0.0;
+        self.driveline.govern_idle(&mut self.block, dt);
+        self.block.update(dt, rpm);
+        self.synth
+            .set_snapshot(&self.source.sample(&self.block, rpm, dt, controls));
+        self.synth.update_gas_exhaust(&self.block);
+        let peak = self.cylinder_mean(|c| c.peak_pressure, self.block.environment.pressure);
+        let torque = self.block.resisting_torque(peak, rpm, self.load) + self.extra_load;
+        if let Some(path) = self.synth.engine_path_mut() {
+            path.set_resisting_torque(torque);
+        }
+        self.synth.render(&mut self.chunk, CHANNELS);
+        if let Some(error) = self.synth.gas_exhaust_failure() {
+            panic!("the gas exhaust failed: {error}");
+        }
+    }
+
+    fn stalled(&self) -> bool {
+        self.rpm() < STALL_RPM
+    }
+
+    /// Runs until the mean speeds of two successive windows agree, the engine
+    /// stalls or [`IDLE_SETTLE_MOST`] has passed. The seconds run, whether it
+    /// settled, and the last whole window's mean [rev/min].
+    fn settle(&mut self) -> (f64, bool, f64) {
+        let window = (IDLE_WINDOW * PHYSICS_HZ) as usize;
+        let mut before: Option<f64> = None;
+        let mut frames = 0;
+        while (frames as f64) < IDLE_SETTLE_MOST * PHYSICS_HZ {
+            let mut sum = 0.0;
+            for _ in 0..window {
+                self.frame();
+                frames += 1;
+                if self.stalled() {
+                    let last = before.unwrap_or(0.0);
+                    return (frames as f64 / PHYSICS_HZ, false, last);
+                }
+                sum += self.rpm();
+            }
+            let mean = sum / window as f64;
+            if before.is_some_and(|before| (mean - before).abs() <= IDLE_SETTLED * before) {
+                return (frames as f64 / PHYSICS_HZ, true, mean);
+            }
+            before = Some(mean);
+        }
+        (frames as f64 / PHYSICS_HZ, false, before.unwrap_or(0.0))
+    }
+}
+
+/// An idle and what the engine did over it.
+#[derive(Debug, Clone)]
+pub struct IdleRender {
+    /// The audio and the solved speed of each frame. It ends early at a stall.
+    pub render: Render,
+    /// The speed the governor holds [rev/min].
+    pub target: f64,
+    /// Seconds run before recording, and whether the mean speed had settled.
+    pub settle_seconds: f64,
+    pub settled: bool,
+    /// Seconds from the start, settling included, at which the engine stalled.
+    pub stalled_at: Option<f64>,
+    /// The speed over each engine cycle completed while recording.
+    pub cycles: Vec<CycleSpeed>,
+    /// Means over the recording: idle valve position [-], spark advance
+    /// [deg BTDC] and residual burnt mass fraction [-].
+    pub bypass: f64,
+    pub spark: f64,
+    pub residual: f64,
+}
+
+impl RenderPlan<'_> {
+    /// Idles the engine by itself and records `seconds` of it, once its speed
+    /// has settled. The script is not looked at, and the exhaust is always the
+    /// gas solver's.
+    pub fn render_idle(&self, seconds: f64) -> Result<IdleRender, GasEngineError> {
+        self.render_idle_loaded(seconds, 0.0)
+    }
+
+    /// [`Self::render_idle`] with `extra_load` on the shaft throughout [N m].
+    fn render_idle_loaded(
+        &self,
+        seconds: f64,
+        extra_load: f64,
+    ) -> Result<IdleRender, GasEngineError> {
+        let started = Instant::now();
+        let mut idle = Idle::new(self)?;
+        idle.extra_load = extra_load;
+        let target = idle.driveline.idle_target(&idle.block);
+        let (settle_seconds, settled, _) = idle.settle();
+        let mut stalled_at = idle.stalled().then_some(settle_seconds);
+        idle.synth
+            .engine_path_mut()
+            .expect("fitted")
+            .take_cycle_speeds();
+
+        let frames = if stalled_at.is_some() {
+            0
+        } else {
+            (seconds * PHYSICS_HZ).round() as usize
+        };
+        let mut samples = Vec::with_capacity(frames * idle.chunk.len());
+        let mut speeds = Vec::with_capacity(frames);
+        let (mut bypass, mut spark, mut residual) = (0.0, 0.0, 0.0);
+        for frame in 0..frames {
+            idle.frame();
+            samples.extend_from_slice(&idle.chunk);
+            speeds.push(idle.rpm());
+            bypass += idle.block.idle_bypass;
+            spark += idle.block.ecu.schedule_spark_advance_with_throttle(
+                idle.block.load_fraction(),
+                idle.rpm(),
+                0.0,
+            );
+            residual += idle.cylinder_mean(|c| c.residual, 0.0);
+            if idle.stalled() {
+                stalled_at = Some(settle_seconds + (frame + 1) as f64 / PHYSICS_HZ);
+                break;
+            }
+        }
+        let cycles = idle
+            .synth
+            .engine_path_mut()
+            .expect("fitted")
+            .take_cycle_speeds();
+        let count = speeds.len().max(1) as f64;
+        let wall_seconds = started.elapsed().as_secs_f64();
+        let sample_rate = f64::from(self.sample_rate);
+        let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
+        Ok(IdleRender {
+            render: Render {
+                samples,
+                channels: CHANNELS,
+                sample_rate,
+                rpm: RpmCurve::new(speeds, 1.0 / PHYSICS_HZ),
+                cost: RenderCost {
+                    audio_seconds,
+                    wall_seconds,
+                    synth_seconds: wall_seconds,
+                },
+            },
+            target,
+            settle_seconds,
+            settled,
+            stalled_at,
+            cycles,
+            bypass: bypass / count,
+            spark: spark / count,
+            residual: residual / count,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +1097,96 @@ mod tests {
             "{}",
             block.intake.pressure()
         );
+    }
+
+    /// A stock engine on cells coarse enough to idle it for minutes.
+    fn idling<'a>(preset: &'a EnginePreset, script: &'a RenderScript) -> RenderPlan<'a> {
+        RenderPlan::new(preset, script).with_gas_exhaust(Grid {
+            cell_length: 0.08,
+            cfl: 0.8,
+        })
+    }
+
+    #[test]
+    fn the_synth_and_the_block_follow_a_free_crank() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::new(&idling(&preset, &script)).unwrap();
+        let (mut worst, mut slowest, mut fastest) = (0.0f64, f64::INFINITY, 0.0f64);
+        for _ in 0..(5.0 * PHYSICS_HZ) as usize {
+            let rpm = idle.rpm();
+            idle.frame();
+            // The block is given the solved speed and has none of its own.
+            assert_eq!(idle.block.omega, rpm * 2.0 * std::f64::consts::PI / 60.0);
+            let (crank, path) = idle.synth.crank_and_path();
+            let off = f64::from(crank) - path.unwrap().crank_phase();
+            worst = worst.max((off - off.round()).abs() * 720.0);
+            (slowest, fastest) = (slowest.min(rpm), fastest.max(rpm));
+        }
+        println!("{slowest:.1} to {fastest:.1} rpm, farthest apart {worst:.4} deg");
+        assert!(fastest - slowest > 5.0, "the crank was held");
+        assert!(worst < 0.5, "{worst} deg");
+    }
+
+    /// The mean and the slowest speed over the next `seconds` [rev/min].
+    fn speeds_over(idle: &mut Idle, seconds: f64) -> (f64, f64) {
+        let frames = (seconds * PHYSICS_HZ) as usize;
+        let (mut sum, mut slowest) = (0.0, f64::INFINITY);
+        for _ in 0..frames {
+            idle.frame();
+            sum += idle.rpm();
+            slowest = slowest.min(idle.rpm());
+        }
+        (sum / frames as f64, slowest)
+    }
+
+    #[test]
+    fn a_free_idle_settles_and_holds_its_speed() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::new(&idling(&preset, &script)).unwrap();
+        let target = idle.driveline.idle_target(&idle.block);
+        let (seconds, settled, before) = idle.settle();
+        assert!(settled, "not settled after {seconds} s");
+        let (mean, _) = speeds_over(&mut idle, 10.0);
+        println!("target {target:.0}, means {before:.1} and {mean:.1} rpm, {seconds} s");
+        assert!((mean - target).abs() < 0.05 * target, "{mean} rpm");
+        assert!(
+            (mean - before).abs() < 0.01 * before,
+            "{before} then {mean}"
+        );
+    }
+
+    // The V8: the untuned governor lets 20 Nm stall the four.
+    #[test]
+    fn a_free_idle_recovers_from_a_load_step() {
+        let preset = EnginePreset::cross_plane_v8();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::new(&idling(&preset, &script)).unwrap();
+        let target = idle.driveline.idle_target(&idle.block);
+        speeds_over(&mut idle, 6.0);
+        let (before, slowest) = speeds_over(&mut idle, 2.0);
+        idle.extra_load = 20.0;
+        let (_, dipped) = speeds_over(&mut idle, 12.0);
+        let (after, _) = speeds_over(&mut idle, 2.0);
+        println!(
+            "target {target:.0}, {before:.1}; 20 Nm: down to {dipped:.1} from {slowest:.1}, \
+             back to {after:.1} rpm"
+        );
+        assert!(dipped < slowest - 50.0, "the load was not felt");
+        assert!((after - target).abs() < 0.05 * target, "{after} rpm");
+        assert!(!idle.stalled());
+    }
+
+    #[test]
+    fn a_load_far_too_high_is_reported_as_a_stall() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let idled = idling(&preset, &script)
+            .render_idle_loaded(1.0, 500.0)
+            .unwrap();
+        let at = idled.stalled_at.expect("no stall reported");
+        assert!(at < 5.0 && !idled.settled, "stalled after {at} s");
+        assert!(idled.render.samples.is_empty());
     }
 }
