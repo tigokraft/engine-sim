@@ -27,6 +27,8 @@
 
 use std::f32::consts::PI;
 
+use serde::{Deserialize, Serialize};
+
 use crate::audio::car_body::{CarBody, DiffractionFilter, Radiators, MAX_ARRIVALS};
 use crate::audio::filters::{DelayLine, OnePole};
 use crate::audio::ground::SoftGround;
@@ -964,6 +966,62 @@ impl Surroundings {
         match self {
             Self::Ground(ground) => ground.reset(),
             Self::Room(room) => room.reset(),
+        }
+    }
+}
+
+/// Optional per-source geometry override in an engine file's `[sources.<name>]`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceOverride {
+    pub position: Option<[f64; 3]>,
+    pub facing: Option<[f64; 3]>,
+    pub area: Option<f64>,
+}
+
+impl SourceOverride {
+    /// Validates finite coordinates, non-zero facing vector, and positive area.
+    pub fn validate(&self, name: &str) -> Result<(), String> {
+        if let Some(p) = self.position {
+            if !p.iter().all(|v| v.is_finite()) {
+                return Err(format!(
+                    "sources.{name}.position: must contain only finite coordinates"
+                ));
+            }
+        }
+        if let Some(f) = self.facing {
+            if !f.iter().all(|v| v.is_finite()) {
+                return Err(format!(
+                    "sources.{name}.facing: must contain only finite components"
+                ));
+            }
+            let norm_sq = f[0] * f[0] + f[1] * f[1] + f[2] * f[2];
+            if norm_sq <= 1.0e-12 {
+                return Err(format!(
+                    "sources.{name}.facing: direction vector must be non-zero"
+                ));
+            }
+        }
+        if let Some(area) = self.area {
+            if !area.is_finite() || area <= 0.0 {
+                return Err(format!(
+                    "sources.{name}.area: is {area}, must be finite and > 0"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies any present fields onto `aperture`.
+    pub fn apply_to(&self, aperture: &mut Aperture) {
+        if let Some(p) = self.position {
+            aperture.position = [p[0] as f32, p[1] as f32, p[2] as f32];
+        }
+        if let Some(f) = self.facing {
+            aperture.facing = normalize([f[0] as f32, f[1] as f32, f[2] as f32]);
+        }
+        if let Some(area) = self.area {
+            aperture.area = area.max(1.0e-6) as f32;
         }
     }
 }

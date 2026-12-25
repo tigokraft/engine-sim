@@ -6,6 +6,7 @@
 //! valve events, pipe lengths, silencer configurations, rev limiter strategies,
 //! and acoustic aperture positions without recompiling.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
@@ -16,7 +17,7 @@ use crate::audio::car_body::CarBody;
 use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, CentrifugalVoicing, ImpulsiveSpec, Induction,
-    MechanicalSpec, RootsVoicing, SourceRate, TurboVoicing, WastegateVoicing,
+    MechanicalSpec, RootsVoicing, SourceOverride, SourceRate, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
 use crate::materials::Wall;
@@ -70,6 +71,9 @@ pub struct EngineConfig {
     /// listener beside the car on open asphalt.
     #[serde(default, skip_serializing_if = "is_default")]
     pub listening: Listening,
+    /// Optional per-source geometry overrides, `[sources.<name>]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, SourceOverride>,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -1595,6 +1599,7 @@ impl EngineConfig {
             body: preset.aperture_positions.body,
             driveline,
             listening: preset.listening.clone(),
+            sources: preset.sources.clone(),
         }
     }
 
@@ -2102,6 +2107,7 @@ impl EngineConfig {
             load: (self.block.load[0], self.block.load[1], self.block.load[2]),
             aperture_positions,
             listening: self.listening.clone(),
+            sources: self.sources.clone(),
             anti_lag: self.block.anti_lag,
             limiter_mode: self.block.limiter_mode,
             limiter_cut: self.block.limiter_cut,
@@ -2121,6 +2127,12 @@ impl EnginePreset {
             .exhaust
             .check()
             .and_then(|()| config.intake.check())
+            .and_then(|()| {
+                for (name, ov) in &config.sources {
+                    ov.validate(name)?;
+                }
+                Ok(())
+            })
             .map_err(<toml::de::Error as serde::de::Error>::custom)?;
         if config.intake.filter_box.is_some() != config.intake.tube.is_some() {
             return Err(serde::de::Error::custom(

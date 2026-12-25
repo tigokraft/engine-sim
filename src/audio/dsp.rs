@@ -86,6 +86,7 @@
 //! the same allocation-free xorshift the noise layers use — so the output stays
 //! deterministic for a given seed and independent of the device's buffer size.
 
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::audio::filters::{
@@ -100,7 +101,9 @@ use crate::audio::impacts::{
 };
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
-use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel, PropagationSource};
+use crate::audio::propagation::{
+    Aperture, AperturePositions, PropagationModel, PropagationSource, SourceOverride,
+};
 use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::wall_noise;
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
@@ -1043,6 +1046,8 @@ pub struct SynthConfig {
     pub aperture_positions: AperturePositions,
     /// Where the listener stands and what surrounds them.
     pub listening: Listening,
+    /// Optional per-source geometry overrides keyed by propagation source name.
+    pub sources: BTreeMap<String, SourceOverride>,
     /// Whether the car's body stands around the engine, between its sources and
     /// the listener. The body belongs to the scene, not the engine, so it is
     /// off here and everything that renders for a listener switches it on;
@@ -1145,6 +1150,7 @@ impl SynthConfig {
                 AperturePositions::front_engine_single()
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             car_around_engine: false,
         }
     }
@@ -3857,6 +3863,11 @@ impl EngineSynth {
         };
         let source_inputs = vec![0.0; sources.len()];
         let stem_frame = vec![(0.0, 0.0); sources.len() + 1];
+        for source in &mut sources {
+            if let Some(ov) = config.sources.get(&source.name) {
+                ov.apply_to(&mut source.path.aperture);
+            }
+        }
         let propagation = PropagationModel::from_sources(listener, sources, fs)
             .with_body(body)
             .with_environment(config.listening.environment.clone());
@@ -5041,12 +5052,12 @@ impl EngineSynth {
             .enumerate()
             // Small against every wavelength, like the block.
             .map(|(i, at)| {
-                PropagationSource::new(
-                    format!("wall_{i}"),
-                    Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]),
-                    fs,
-                    false,
-                )
+                let name = format!("wall_{i}");
+                let mut aperture = Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]);
+                if let Some(ov) = self.config.sources.get(&name) {
+                    ov.apply_to(&mut aperture);
+                }
+                PropagationSource::new(name, aperture, fs, false)
             })
             .collect();
         self.wall_pressures = vec![0.0; groups.len()];
@@ -5058,6 +5069,17 @@ impl EngineSynth {
             .resize(self.propagation.sources.len(), 0.0);
         self.stem_frame
             .resize(self.propagation.sources.len() + 1, (0.0, 0.0));
+    }
+
+    /// Validates all configured `[sources.<name>]` overrides against active propagation sources.
+    pub fn validate_sources(&self) -> Result<(), String> {
+        for (name, ov) in &self.config.sources {
+            if !self.propagation.sources.iter().any(|s| s.name == *name) {
+                return Err(format!("sources.{name}: unknown source on this engine"));
+            }
+            ov.validate(name)?;
+        }
+        Ok(())
     }
 
     /// Each cylinder's gas pressure now driving the block [Pa].
