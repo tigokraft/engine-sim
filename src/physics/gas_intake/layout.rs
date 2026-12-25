@@ -14,7 +14,9 @@
 //! - `duct(length, area, ..)` is a pipe, in the order the ducts are made, and
 //!   always a [`Profile::Taper`] with both areas `area`: the old intake reads a
 //!   section's `length`, `area` and wall temperature and ignores its shape. Its
-//!   fill is `{ temperature: ambient.temperature, burnt: 0.0 }`.
+//!   fill is `{ temperature: ambient.temperature, burnt: 0.0 }`. Its wall is
+//!   `None`: the old builder reads no section's wall, and [`Built`] does not
+//!   carry it.
 //! - A duct's left end is its `a`, towards the valves.
 //! - `join(a, b)` is a join in the same order, `a` first: a filter box's and
 //!   inlet's own joins come before the join of what leads to them.
@@ -23,8 +25,8 @@
 //!   made, so an airbox's from the far end to the inlet.
 //! - `add_restriction(a, b)` is a restriction with `a` on its `a`, added in the
 //!   order made: the runners' plates, then the filter. A plate is
-//!   [`Control::Throttle`] with no resistance, its area the runner's, or
-//!   `pi bore^2 / 4` of a single body. A filter is `Fixed(1.0)` at its box's
+//!   [`Control::Throttle`] with no resistance, its area `pi bore^2 / 4` of the
+//!   throttle's bore, not the runner's: each individual body's too. A filter is `Fixed(1.0)` at its box's
 //!   area with resistance `FILTER_MEDIUM_RAYLS / (FILTER_PLEAT_RATIO * area)`;
 //!   the box is the filter box where it and its tube are fitted, else the
 //!   airbox. A restriction the old code never sets has resistance 0.
@@ -33,14 +35,15 @@
 //!   [`PLAIN_ENTRY_LOSS`].
 //! - A compressor's boundary is a [`Kind::Supply`] at the ambient pressure and
 //!   temperature, on the right end.
-//! - A box's end with no duct to it, and the far box duct's left end, get a
-//!   [`Kind::Closed`].
+//! - The left end of the airbox duct at the closed end, where one is built,
+//!   gets a [`Kind::Closed`].
 //! - Valve parts are one per cylinder in the order of `firing.cylinders`: side
 //!   intake, port 0, share 1, its `cylinder` the place in `firing.sequence` of
 //!   the number `i + 1`.
 //! - No runners stated: every cylinder has `from_diameter(0.30, 0.042, 310)`.
 //!   `warm` is the wall temperature of the airbox, else the snorkel, else the
 //!   ambient temperature.
+//! - A plenum chamber's volume is `intake.plenum_volume.max(1e-5)`.
 //!
 //! # The table
 //!
@@ -122,3 +125,6 @@ pub fn ducts(built: Built, table: &Table) -> IntakeDucts {
     let _ = (built, table);
     todo!("piece: intake-layout")
 }
+
+#[cfg(test)]
+mod tests;
