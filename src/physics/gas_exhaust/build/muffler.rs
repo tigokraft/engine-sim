@@ -11,6 +11,8 @@ use crate::physics::gas_junction::Port;
 use crate::physics::plumbing::{Muffler, MufflerTube};
 
 use super::{Builder, Pending, Station};
+use crate::materials::Wall;
+use crate::physics::gas_exhaust::walls::Part;
 
 /// Share of the chamber at each of its ends, where the tubes open into it [-].
 const END_SHARE: f64 = 0.15;
@@ -61,12 +63,16 @@ impl Builder {
         &mut self,
         chains: Vec<Pending>,
         muffler: &Muffler,
+        shell: Option<(Part, Wall)>,
         temperature: f64,
     ) -> Vec<Pending> {
         let banks = chains.len();
         let outlets = muffler.outlets.max(1);
         let volume = chamber_volume(muffler, banks);
         let mut inlets: Vec<Port> = Vec::new();
+        let at = chains.iter().map(|chain| chain.at).fold(0.0, f64::max);
+        // The tubes are inside the shell: none of their own.
+        self.shell = None;
         for mut pending in chains {
             let id = self.tube(
                 &mut pending,
@@ -79,7 +85,9 @@ impl Builder {
             self.entries.push((id, End::Right));
         }
         let across = volume * (1.0 - 2.0 * END_SHARE) / muffler.length;
+        (self.shell, self.branch, self.at) = (shell, 0, at);
         let chamber = self.duct(muffler.length, across, across, Station::Tail, temperature);
+        self.shell = None;
         self.share_last(1.0);
         inlets.push((chamber, End::Left));
         self.network.add_junction(END_SHARE * volume, &inlets);
@@ -94,7 +102,8 @@ impl Builder {
             self.line(id, tube.packing_thickness);
             leaving.push((id, End::Left));
             self.entries.push((id, End::Left));
-            out.push(Pending::end((id, End::Right)));
+            let leaves = at + muffler.length + tube.length;
+            out.push(Pending::end((id, End::Right), leaves));
         }
         self.network.add_junction(END_SHARE * volume, &leaving);
         out

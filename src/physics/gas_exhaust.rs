@@ -23,10 +23,12 @@ use crate::physics::thermodynamics::ValveEvent;
 pub mod build;
 pub mod frame;
 pub mod jet;
+pub mod walls;
 
 use build::{Ambient, ExhaustDucts, Grid, Station};
 use frame::ExhaustFrame;
 use jet::{valve_jet, JetNoise, DOWNSTREAM_SHARE};
+use walls::{WallGroup, WallTaps};
 
 #[cfg(test)]
 mod tests;
@@ -221,6 +223,10 @@ pub struct GasExhaust {
     volume_outlets: Vec<OutletResampler>,
     volume_queues: Vec<VecDeque<f64>>,
     volume: Vec<f64>,
+    walls: Vec<WallGroup>,
+    taps: WallTaps,
+    /// Pressure outside [Pa].
+    ambient_pressure: f64,
 }
 
 impl GasExhaust {
@@ -252,7 +258,11 @@ impl GasExhaust {
             .collect();
         let outlets = vec![OutletResampler::new(sample_rate); ducts.tailpipes.len()];
         let queues = vec![VecDeque::with_capacity(64); ducts.tailpipes.len()];
+        let walls = walls::groups(&ducts.shells, &ducts.network);
         let mut exhaust = Self {
+            taps: WallTaps::new(&walls, sample_rate),
+            walls,
+            ambient_pressure: ambient.pressure,
             ducts,
             gas,
             geometry: block.model.geometry,
@@ -353,10 +363,26 @@ impl GasExhaust {
         self.volume[bank]
     }
 
+    /// The stretches of wall with gas behind them.
+    pub fn wall_groups(&self) -> &[WallGroup] {
+        &self.walls
+    }
+
+    /// The pressure above ambient at each tap of [`Self::wall_groups`], in
+    /// their order, over the sample [`Self::next_sample`] last wrote [Pa].
+    pub fn wall_pressures(&self) -> &[f64] {
+        self.taps.pressures()
+    }
+
+    /// Sound speed [m/s] and density [kg/m^3] of the gas in a tap's cell.
+    pub fn wall_gas(&self, tap: &walls::Tap) -> (f64, f64) {
+        self.ducts.network.cell_gas(tap.duct, tap.cell)
+    }
+
     /// Runs the gas until the next output sample is complete and writes each
     /// mouth's mass flow into `mass_flow` [kg/s], positive outward.
     pub fn next_sample(&mut self, mass_flow: &mut [f64]) -> Result<(), DuctError> {
-        while self.queues.iter().any(VecDeque::is_empty) {
+        while self.queues.iter().any(VecDeque::is_empty) || self.taps.waiting() {
             self.substep()?;
         }
         for (out, queue) in mass_flow.iter_mut().zip(&mut self.queues) {
@@ -365,6 +391,7 @@ impl GasExhaust {
         for (out, queue) in self.volume.iter_mut().zip(&mut self.volume_queues) {
             *out = queue.pop_front().unwrap_or(0.0);
         }
+        self.taps.pop();
         Ok(())
     }
 
@@ -491,6 +518,8 @@ impl GasExhaust {
             let queue = &mut self.volume_queues[bank];
             self.volume_outlets[bank].push(h, volume, |x| queue.push_back(x));
         }
+        self.taps
+            .push(&self.ducts.network, self.ambient_pressure, h);
         Ok(())
     }
 

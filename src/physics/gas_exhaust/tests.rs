@@ -787,6 +787,7 @@ mod coupling {
         let duct = network.add_duct(GasDuct::new(length, &vec![pipe; cells + 1], rig.gas));
         let valve = network.add_valve((duct, End::Left));
         rig.ducts = ExhaustDucts {
+            shells: Vec::new(),
             network,
             valves: vec![valve],
             primaries: vec![duct],

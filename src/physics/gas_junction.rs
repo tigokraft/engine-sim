@@ -330,6 +330,21 @@ impl GasNetwork {
         &self.ducts[id]
     }
 
+    /// The pressure against the shell at a duct's cell: the outer ring of its
+    /// packing where it is lined, else the bore's [Pa].
+    pub fn wall_pressure(&self, duct: usize, cell: usize) -> f64 {
+        self.elements
+            .outer_pressure(duct, cell)
+            .unwrap_or_else(|| self.ducts[duct].cell(cell).pressure)
+    }
+
+    /// Sound speed [m/s] and density [kg/m^3] of the gas in a duct's cell.
+    pub fn cell_gas(&self, duct: usize, cell: usize) -> (f64, f64) {
+        let duct = &self.ducts[duct];
+        let w = duct.cell(cell);
+        (duct.gas().sound_speed(&w), w.density)
+    }
+
     /// A duct, to set its cells, wall and unconnected ends. Stepping it on its
     /// own panics once it is connected.
     pub fn duct_mut(&mut self, id: usize) -> &mut GasDuct {

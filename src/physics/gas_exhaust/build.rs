@@ -42,8 +42,10 @@
 //!   the ambient pressure, so it reflects everything. The loss to radiation is
 //!   missing inside the pipe.
 
+use crate::materials::Wall;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
 use crate::physics::gas_elements::channel_diameter;
+use crate::physics::gas_exhaust::walls::{Part, ShellRun};
 use crate::physics::gas_junction::{GasNetwork, Port};
 use crate::physics::plumbing::{Crossover, ExhaustSystem, PipeSection, Silencer};
 
@@ -124,6 +126,8 @@ pub struct ExhaustDucts {
     /// for each outlet of a shared muffler.
     pub tailpipes: Vec<usize>,
     pub ducts: Vec<DuctInfo>,
+    /// The ducts with a shell of their own, in the order built.
+    pub shells: Vec<ShellRun>,
     /// The tube ends that open into a space the flow separates on entering
     /// from: a muffler's chamber, or the open air at a mouth.
     pub entries: Vec<Port>,
@@ -133,15 +137,18 @@ pub struct ExhaustDucts {
 #[derive(Debug, Clone)]
 struct Pending {
     ports: Vec<Port>,
+    /// How far along the exhaust from the port [m].
+    at: f64,
     /// Chamber volume where more than two ends meet [m^3].
     volume: f64,
 }
 
 impl Pending {
-    fn end(port: Port) -> Self {
+    fn end(port: Port, at: f64) -> Self {
         Self {
             ports: vec![port],
             volume: 0.0,
+            at,
         }
     }
 }
@@ -154,6 +161,13 @@ struct Builder {
     ducts: Vec<DuctInfo>,
     banks: usize,
     entries: Vec<Port>,
+    shells: Vec<ShellRun>,
+    /// What the next ducts are inside, where they have a shell of their own,
+    /// and on which branch.
+    shell: Option<(Part, Wall)>,
+    branch: usize,
+    /// Where the next duct starts along the exhaust [m].
+    at: f64,
 }
 
 fn bore(area: f64) -> f64 {
@@ -215,6 +229,17 @@ impl Builder {
             burned_fraction: 1.0,
         });
         let id = self.network.add_duct(duct);
+        if let Some((part, wall)) = self.shell {
+            self.shells.push(ShellRun {
+                duct: id,
+                part,
+                branch: self.branch,
+                wall,
+                diameter,
+                length,
+                from: self.at,
+            });
+        }
         self.ducts.push(DuctInfo {
             duct: id,
             station,
@@ -253,9 +278,10 @@ impl Builder {
         station: Station,
         temperature: f64,
     ) -> usize {
+        self.at = pending.at;
         let id = self.duct(length, from, to, station, temperature);
         self.connect(pending, (id, End::Left));
-        *pending = Pending::end((id, End::Right));
+        *pending = Pending::end((id, End::Right), self.at + length);
         id
     }
 
@@ -278,9 +304,10 @@ impl Builder {
         station: Station,
         temperature: f64,
     ) -> usize {
+        self.at = pending.at;
         let id = self.shaped(pipe, station, temperature);
         self.connect(pending, (id, End::Left));
-        *pending = Pending::end((id, End::Right));
+        *pending = Pending::end((id, End::Right), self.at + pipe.length);
         id
     }
 
@@ -305,8 +332,10 @@ impl Builder {
         station: Station,
         temperature: f64,
     ) {
+        self.branch = 0;
         let link = self.duct(length, area, area, station, temperature);
-        for (pending, end) in banks.into_iter().zip([End::Left, End::Right]) {
+        for (branch, (pending, end)) in banks.into_iter().zip([End::Left, End::Right]).enumerate() {
+            self.branch = branch;
             self.tee_after_run(pending, (link, end), run_area, station, temperature);
             self.pipe(pending, bore(run_area), run_area, station, temperature);
         }
@@ -327,8 +356,11 @@ impl Builder {
             Crossover::HPipe { position, .. } | Crossover::XPipe { position, .. } => position,
         };
         if position > 0.0 {
-            for pending in chains.iter_mut().flatten() {
-                self.pipe(pending, position, outlet, station, temperature);
+            for (branch, pending) in chains.iter_mut().enumerate() {
+                if let Some(pending) = pending {
+                    self.branch = branch;
+                    self.pipe(pending, position, outlet, station, temperature);
+                }
             }
         }
         let [Some(first), Some(second), ..] = chains else {
@@ -348,13 +380,17 @@ impl Builder {
             }
             Crossover::Balance180 => {
                 let lead = bore(outlet);
-                let out = [0, 1].map(|_| self.duct(lead, outlet, outlet, station, temperature));
+                let at = pair[0].at.max(pair[1].at);
+                let out = [0, 1].map(|branch| {
+                    (self.branch, self.at) = (branch, at);
+                    self.duct(lead, outlet, outlet, station, temperature)
+                });
                 let mut ports = [pair[0].ports.as_slice(), pair[1].ports.as_slice()].concat();
                 ports.extend(out.map(|d| (d, End::Left)));
                 self.network
                     .add_junction(2.0 * outlet * bore(outlet), &ports);
                 for (pending, d) in pair.into_iter().zip(out) {
-                    *pending = Pending::end((d, End::Right));
+                    *pending = Pending::end((d, End::Right), at + lead);
                 }
             }
         }
@@ -364,6 +400,10 @@ impl Builder {
     fn line(&mut self, duct: usize, depth: f64) {
         if depth > 0.0 {
             self.network.add_lining(duct, depth);
+            // The shell is outside the packing.
+            if let Some(shell) = self.shells.last_mut().filter(|run| run.duct == duct) {
+                shell.diameter += 2.0 * depth;
+            }
         }
     }
 
@@ -397,6 +437,10 @@ impl Builder {
                 // Its channels' laminar friction is the element's; the pipe
                 // wall's own, and its cooling, do not apply.
                 self.ducts.pop();
+                // The can is round the whole face.
+                if let Some(run) = self.shells.last_mut() {
+                    run.diameter = bore(*face);
+                }
                 self.network.add_monolith(
                     substrate,
                     channel_diameter(*cells_per_square_inch, *open_area_ratio),
@@ -481,6 +525,10 @@ pub fn build(
         ducts: Vec::new(),
         banks: bank_count,
         entries: Vec::new(),
+        shells: Vec::new(),
+        shell: None,
+        branch: 0,
+        at: 0.0,
     };
     let outlet = exhaust.collector.outlet_area;
 
@@ -493,6 +541,8 @@ pub fn build(
         } else {
             exhaust.primaries[cylinder % exhaust.primaries.len()]
         };
+        b.shell = Some((Part::Header, spec.wall.unwrap_or_else(Wall::standard)));
+        b.branch = bank;
         let id = b.shaped(&spec, Station::Primary(cylinder), spec.wall_temperature);
         valves[cylinder] = b.network.add_valve((id, End::Left));
         primaries[cylinder] = id;
@@ -505,10 +555,25 @@ pub fn build(
         .map_or(850.0, |p| p.wall_temperature);
     let cool = exhaust.tailpipe.wall_temperature;
 
+    let collector = exhaust.shells.collector.unwrap_or_else(Wall::standard);
+    // The crossover's own pipes are of the collector's metal.
+    let crossing = Some((Part::Pipe, collector));
+    // The shell round silencer `i` of the list.
+    let shell_of = |i: usize, silencer: &Silencer| {
+        let stated = exhaust.shells.silencers.get(i).copied().flatten();
+        let (part, wall) = match silencer {
+            Silencer::Pipe(pipe) => (Part::Pipe, pipe.wall),
+            Silencer::Catalyst { .. } => (Part::Catalyst, stated),
+            _ => (Part::Silencer(i), stated),
+        };
+        Some((part, wall.unwrap_or_else(Wall::standard)))
+    };
+
     // Collectors.
     let mut chains: Vec<Option<Pending>> = heads
         .iter()
-        .map(|head| {
+        .enumerate()
+        .map(|(branch, head)| {
             if head.is_empty() {
                 return None;
             }
@@ -517,9 +582,11 @@ pub fn build(
             let mut pending = Pending {
                 ports: head.iter().map(|(port, _)| *port).collect(),
                 volume: area * primary_bore,
+                at: head.iter().map(|(_, p)| p.length).fold(0.0, f64::max),
             };
             let from = if head.len() > 1 { area } else { outlet };
             let taper = exhaust.collector.taper_length.max(grid.cell_length);
+            (b.shell, b.branch) = (Some((Part::Collector, collector)), branch);
             b.append(&mut pending, taper, from, outlet, Station::Collector, warm);
             Some(pending)
         })
@@ -546,10 +613,14 @@ pub fn build(
         Crossover::None | Crossover::Balance180 => 0,
     };
     if behind == 0 {
+        b.shell = crossing;
         b.crossover(&mut chains, exhaust, Station::Collector, warm);
     }
-    for pending in chains.iter_mut().flatten() {
+    for (branch, pending) in chains.iter_mut().enumerate() {
+        let Some(pending) = pending else { continue };
+        b.branch = branch;
         if let Some(turbine) = &exhaust.turbine {
+            b.shell = Some((Part::Collector, collector));
             let throat = outlet * turbine.throat_area_ratio();
             b.pipe(
                 pending,
@@ -560,6 +631,7 @@ pub fn build(
             );
         }
         for section in &exhaust.secondary {
+            b.shell = Some((Part::Pipe, section.wall.unwrap_or_else(Wall::standard)));
             b.run(
                 pending,
                 section,
@@ -567,31 +639,41 @@ pub fn build(
                 section.wall_temperature,
             );
         }
-        for silencer in &before[..behind] {
+        for (i, silencer) in before[..behind].iter().enumerate() {
+            b.shell = shell_of(i, silencer);
             b.silencer(pending, silencer, outlet, cool);
         }
     }
     if behind > 0 {
+        b.shell = crossing;
         b.crossover(&mut chains, exhaust, Station::Tail, cool);
     }
-    for pending in chains.iter_mut().flatten() {
-        for silencer in &before[behind..] {
+    for (branch, pending) in chains.iter_mut().enumerate() {
+        let Some(pending) = pending else { continue };
+        b.branch = branch;
+        for (i, silencer) in before.iter().enumerate().skip(behind) {
+            b.shell = shell_of(i, silencer);
             b.silencer(pending, silencer, outlet, cool);
         }
     }
     let mut chains: Vec<Pending> = chains.into_iter().flatten().collect();
     let mut after = after.iter();
-    if let Some(Silencer::SharedMuffler(muffler)) = after.next() {
-        chains = b.muffler(chains, muffler, cool);
+    if let Some(silencer @ Silencer::SharedMuffler(muffler)) = after.next() {
+        let shell = shell_of(before.len(), silencer);
+        chains = b.muffler(chains, muffler, shell, cool);
     }
     let after = after.as_slice();
     let mouths = chains.len();
     let mut tailpipes = Vec::with_capacity(mouths);
-    for pending in &mut chains {
+    let first_after = silencers.len() - after.len();
+    for (branch, pending) in chains.iter_mut().enumerate() {
+        b.branch = branch;
         let first = b.ducts.len();
-        for silencer in after {
+        for (i, silencer) in after.iter().enumerate() {
+            b.shell = shell_of(first_after + i, silencer);
             b.silencer(pending, silencer, outlet, cool);
         }
+        b.shell = Some((Part::Tail, tail.wall.unwrap_or_else(Wall::standard)));
         let id = b.run(pending, &tail, Station::Tail, cool);
         for info in &mut b.ducts[first..] {
             info.share = 1.0 / mouths as f64;
@@ -618,6 +700,7 @@ pub fn build(
         primaries,
         tailpipes,
         ducts: b.ducts,
+        shells: b.shells,
         entries: b.entries,
     }
 }

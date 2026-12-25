@@ -420,6 +420,14 @@ impl Elements {
             .push(Separation::entry(id, duct, end, sample_rate, seed));
     }
 
+    /// The pressure in the outer ring of duct `id`'s packing at `cell`, where
+    /// it has packing [Pa].
+    pub(crate) fn outer_pressure(&self, id: usize, cell: usize) -> Option<f64> {
+        let lining = self.linings.iter().find(|lining| lining.duct == id)?;
+        let at = (lining.rings - 1) * lining.cells + cell;
+        Some(lining.mass[at] * lining.stiffness[at])
+    }
+
     pub(crate) fn set_flow_noise(&mut self, on: bool) {
         self.quiet = !on;
     }

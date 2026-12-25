@@ -37,6 +37,7 @@ use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::{DuctError, End, Gas};
 use crate::physics::gas_exhaust::build::{self as exhaust_build, Ambient, ExhaustDucts, Grid};
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
+use crate::physics::gas_exhaust::walls::{self, Tap, WallGroup, WallTaps};
 use crate::physics::gas_exhaust::{self, MouthGas, ValveNoise};
 use crate::physics::gas_intake::build::{self as intake_build, IntakeDucts};
 use crate::physics::gas_intake::IntakeFrame;
@@ -249,6 +250,9 @@ pub struct GasEngine {
     intake_mouths: Mouths,
     exhaust_mouths: Mouths,
     indicators: Indicators,
+    /// The exhaust's shells, and the pressure behind them.
+    walls: Vec<WallGroup>,
+    wall_taps: WallTaps,
     /// Pressure outside [Pa].
     ambient_pressure: f64,
     /// Net mass [kg] and energy [J] in from outside.
@@ -303,7 +307,10 @@ impl GasEngine {
         let intake_mouths = Mouths::new(&intake.mouths, sample_rate);
         let exhaust_mouths = Mouths::new(&exhaust.tailpipes, sample_rate);
         let indicators = Indicators::new(cylinders.len(), sample_rate);
+        let walls = walls::groups(&exhaust.shells, &exhaust.network);
         let mut engine = Self {
+            wall_taps: WallTaps::new(&walls, sample_rate),
+            walls,
             indicators,
             ambient_pressure: ambient.pressure,
             flows: vec![Default::default(); cylinders.len()],
@@ -386,6 +393,22 @@ impl GasEngine {
     /// Tailpipe `mouth` as of the last sample.
     pub fn exhaust_mouth(&self, mouth: usize) -> MouthState {
         self.exhaust_mouths.state(&self.exhaust.network, mouth)
+    }
+
+    /// The exhaust's stretches of wall with gas behind them.
+    pub fn wall_groups(&self) -> &[WallGroup] {
+        &self.walls
+    }
+
+    /// The pressure above ambient at each tap of [`Self::wall_groups`], in
+    /// their order, at the last output sample [Pa].
+    pub fn wall_pressures(&self) -> &[f64] {
+        self.wall_taps.pressures()
+    }
+
+    /// Sound speed [m/s] and density [kg/m^3] of the gas in a tap's cell.
+    pub fn wall_gas(&self, tap: &Tap) -> (f64, f64) {
+        self.exhaust.network.cell_gas(tap.duct, tap.cell)
     }
 
     /// Lets every cycle of every cylinder burn differently, or all alike; they
@@ -510,6 +533,7 @@ impl GasEngine {
         while self.intake_mouths.waiting()
             || self.exhaust_mouths.waiting()
             || self.indicators.waiting()
+            || self.wall_taps.waiting()
             || (self.mouths() == (0, 0) && self.time < until)
         {
             self.step()?;
@@ -517,6 +541,7 @@ impl GasEngine {
         self.intake_mouths.pop(intake);
         self.exhaust_mouths.pop(exhaust);
         self.indicators.pop();
+        self.wall_taps.pop();
         Ok(())
     }
 
@@ -608,6 +633,7 @@ impl GasEngine {
         self.intake_mouths.push(&self.intake.network, h);
         self.exhaust_mouths.push(&self.exhaust.network, h);
         let ambient = self.ambient_pressure;
+        self.wall_taps.push(&self.exhaust.network, ambient, h);
         self.indicators
             .push(h, self.cylinders.iter().map(|c| c.gas().pressure - ambient));
         self.turn(omega * h, work - self.crankcase_pressure * swept);
