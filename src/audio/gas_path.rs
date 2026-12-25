@@ -91,16 +91,137 @@ pub(crate) fn incident(volume: f32, outside: f32, lip: &MouthGas, area: f32) -> 
     (outside * inside).sqrt() * volume / (2.0 * area)
 }
 
-/// The gas exhaust and its mouths.
+/// The tailpipes outside: each a radiator of the volume it passes and the jet
+/// leaving it.
 #[derive(Debug, Clone)]
-pub struct GasPath {
-    exhaust: GasExhaust,
+struct Tailpipes {
     mouths: Vec<Mouth>,
     jets: Vec<JetNoise>,
     /// The ambient gas's speed of sound and characteristic impedance.
     ambient: (f64, f64),
     /// [kg/m^3].
     ambient_density: f32,
+}
+
+impl Tailpipes {
+    /// The tailpipes of `block`, each given by its area [m^2] and the gas at
+    /// its lip.
+    fn new(
+        block: &EngineBlock,
+        sample_rate: f32,
+        lips: impl Iterator<Item = (f64, MouthGas)>,
+    ) -> Self {
+        let mouths: Vec<Mouth> = lips
+            .map(|(area, gas)| {
+                let radius = (area / std::f64::consts::PI).sqrt();
+                Mouth::new(
+                    sample_rate,
+                    radius as f32,
+                    block.exhaust.tailpipe_flanged,
+                    gas.sound_speed as f32,
+                )
+            })
+            .collect();
+        Self {
+            jets: (0..mouths.len())
+                .map(|bank| JetNoise::new(f64::from(sample_rate), 0xBB67_AE85 + bank as u32))
+                .collect(),
+            mouths,
+            ambient: {
+                let t = block.environment.temperature;
+                let c = (1.4 * 287.05 * t).sqrt();
+                (c, block.environment.pressure / (287.05 * t) * c)
+            },
+            ambient_density: block.environment.air_density() as f32,
+        }
+    }
+
+    /// Pressure at one metre of mouth `bank` passing `volume` [m^3/s] and
+    /// `mass_flow` [kg/s] through `area` [m^2], with `gas` at its lip [Pa].
+    fn radiate(
+        &mut self,
+        bank: usize,
+        area: f64,
+        gas: &MouthGas,
+        volume: f64,
+        mass_flow: f64,
+    ) -> f32 {
+        let area = area as f32;
+        let c = gas.sound_speed as f32;
+        let flow = mass_flow as f32;
+        let volume = volume as f32;
+        let outside = self.ambient_density * self.ambient.0 as f32;
+        let incident = incident(volume, outside, gas, area);
+        let pulse = self.mouths[bank].radiate_flow(incident);
+        let jet = free_jet(
+            f64::from(flow),
+            f64::from((volume.abs() / area).min(c)),
+            2.0 * f64::from(area / std::f32::consts::PI).sqrt(),
+            self.ambient.0,
+        );
+        // Spread over a sphere of the reference radius.
+        let sphere = 4.0 * std::f64::consts::PI * f64::from(REFERENCE_DISTANCE).powi(2);
+        let mean_square = jet.power * self.ambient.1 / sphere;
+        let noise = self.jets[bank].next(mean_square, jet.peak_hz) as f32;
+        pulse + noise
+    }
+
+    fn tune(&mut self, bank: usize, gas: &MouthGas) {
+        self.mouths[bank].tune(gas.sound_speed as f32);
+        self.mouths[bank].heat(gas.excess);
+    }
+}
+
+/// The intake's mouths outside. No jet noise: a mouth mostly draws in.
+#[derive(Debug, Clone)]
+struct Trumpets {
+    mouths: Vec<Mouth>,
+    /// `rho c` of the air outside [Pa s/m].
+    outside: f32,
+}
+
+impl Trumpets {
+    fn new(
+        block: &EngineBlock,
+        sample_rate: f32,
+        lips: impl Iterator<Item = (f64, MouthGas)>,
+    ) -> Self {
+        Self {
+            mouths: lips
+                .map(|(area, gas)| {
+                    let radius = (area / std::f64::consts::PI).sqrt();
+                    Mouth::new(
+                        sample_rate,
+                        radius as f32,
+                        block.intake_system.trumpet_flanged,
+                        gas.sound_speed as f32,
+                    )
+                })
+                .collect(),
+            outside: (block.environment.air_density()
+                * (1.4 * 287.05 * block.environment.temperature).sqrt())
+                as f32,
+        }
+    }
+
+    /// Pressure at one metre of mouth `i` passing `volume` [m^3/s] through
+    /// `area` [m^2], with `gas` at its lip [Pa].
+    fn radiate(&mut self, i: usize, area: f64, gas: &MouthGas, volume: f64) -> f32 {
+        let incident = incident(volume as f32, self.outside, gas, area as f32);
+        self.mouths[i].radiate_flow(incident)
+    }
+
+    fn tune(&mut self, i: usize, gas: &MouthGas) {
+        self.mouths[i].tune(gas.sound_speed as f32);
+        self.mouths[i].heat(gas.excess);
+    }
+}
+
+/// The gas exhaust and its mouths.
+#[derive(Debug, Clone)]
+pub struct GasPath {
+    exhaust: GasExhaust,
+    tailpipes: Tailpipes,
     flow: Vec<f64>,
     failure: Option<DuctError>,
 }
@@ -120,29 +241,14 @@ impl GasPath {
     ) -> Self {
         let exhaust = GasExhaust::new(block, f64::from(sample_rate), grid, open_cutout);
         let banks = exhaust.mouths();
-        let mouths = (0..banks)
-            .map(|bank| {
-                let radius = (exhaust.mouth_area(bank) / std::f64::consts::PI).sqrt();
-                Mouth::new(
-                    sample_rate,
-                    radius as f32,
-                    block.exhaust.tailpipe_flanged,
-                    exhaust.mouth_gas(bank).sound_speed as f32,
-                )
-            })
-            .collect();
+        let tailpipes = Tailpipes::new(
+            block,
+            sample_rate,
+            (0..banks).map(|bank| (exhaust.mouth_area(bank), exhaust.mouth_gas(bank))),
+        );
         Self {
             exhaust,
-            mouths,
-            jets: (0..banks)
-                .map(|bank| JetNoise::new(f64::from(sample_rate), 0xBB67_AE85 + bank as u32))
-                .collect(),
-            ambient: {
-                let t = block.environment.temperature;
-                let c = (1.4 * 287.05 * t).sqrt();
-                (c, block.environment.pressure / (287.05 * t) * c)
-            },
-            ambient_density: block.environment.air_density() as f32,
+            tailpipes,
             flow: vec![0.0; banks],
             failure: None,
         }
@@ -165,13 +271,13 @@ impl GasPath {
 
     /// Number of tailpipes.
     pub fn mouths(&self) -> usize {
-        self.mouths.len()
+        self.tailpipes.mouths.len()
     }
 
     /// A copy of each mouth's radiator as it now stands, for something else
     /// that radiates from the same pipes.
     pub fn mouth_radiators(&self) -> Vec<Mouth> {
-        self.mouths.clone()
+        self.tailpipes.mouths.clone()
     }
 
     /// Solves on `threads` threads; see [`GasExhaust::set_threads`].
@@ -181,10 +287,8 @@ impl GasPath {
 
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
-        for (bank, mouth) in self.mouths.iter_mut().enumerate() {
-            let gas = self.exhaust.mouth_gas(bank);
-            mouth.tune(gas.sound_speed as f32);
-            mouth.heat(gas.excess);
+        for bank in 0..self.mouths() {
+            self.tailpipes.tune(bank, &self.exhaust.mouth_gas(bank));
         }
     }
 
@@ -206,27 +310,16 @@ impl GasPath {
             self.failure = Some(error);
             return;
         }
-        let (mouths, places) = (self.mouths.len(), out.len());
+        let (mouths, places) = (self.mouths(), out.len());
         for bank in 0..mouths {
-            let gas = self.exhaust.mouth_gas(bank);
-            let area = self.exhaust.mouth_area(bank) as f32;
-            let c = gas.sound_speed as f32;
-            let flow = self.flow[bank] as f32;
-            let volume = self.exhaust.volume_flow(bank) as f32;
-            let outside = self.ambient_density * self.ambient.0 as f32;
-            let incident = incident(volume, outside, &gas, area);
-            let pulse = self.mouths[bank].radiate_flow(incident);
-            let jet = free_jet(
-                f64::from(flow),
-                f64::from((volume.abs() / area).min(c)),
-                2.0 * f64::from(area / std::f32::consts::PI).sqrt(),
-                self.ambient.0,
+            let pressure = self.tailpipes.radiate(
+                bank,
+                self.exhaust.mouth_area(bank),
+                &self.exhaust.mouth_gas(bank),
+                self.exhaust.volume_flow(bank),
+                self.flow[bank],
             );
-            // Spread over a sphere of the reference radius.
-            let sphere = 4.0 * std::f64::consts::PI * f64::from(REFERENCE_DISTANCE).powi(2);
-            let mean_square = jet.power * self.ambient.1 / sphere;
-            let noise = self.jets[bank].next(mean_square, jet.peak_hz) as f32;
-            out[bank * places / mouths] += (pulse + noise) / PASCALS_PER_UNIT;
+            out[bank * places / mouths] += pressure / PASCALS_PER_UNIT;
         }
     }
 }
@@ -236,13 +329,11 @@ impl GasPath {
 ///
 /// Offline renders with the gas exhaust use it in place of the linear intake of
 /// [`intake_voice`](crate::audio::intake_voice); live play still uses the
-/// linear one. No jet noise: a mouth mostly draws in.
+/// linear one.
 #[derive(Debug, Clone)]
 pub struct IntakePath {
     intake: GasIntake,
-    mouths: Vec<Mouth>,
-    /// `rho c` of the air outside [Pa s/m].
-    outside: f32,
+    trumpets: Trumpets,
     flow: Vec<f64>,
     failure: Option<DuctError>,
 }
@@ -254,24 +345,16 @@ impl IntakePath {
     /// so it has no mouth to hear and the linear one has to stand in.
     pub fn new(block: &EngineBlock, sample_rate: f32, grid: Grid) -> Option<Self> {
         let intake = GasIntake::new(block, f64::from(sample_rate), grid);
-        let mouths: Vec<Mouth> = (0..intake.mouths())
-            .map(|i| {
-                let radius = (intake.mouth_area(i) / std::f64::consts::PI).sqrt();
-                Mouth::new(
-                    sample_rate,
-                    radius as f32,
-                    block.intake_system.trumpet_flanged,
-                    intake.mouth_gas(i).sound_speed as f32,
-                )
-            })
-            .collect();
-        (!mouths.is_empty()).then(|| Self {
-            flow: vec![0.0; mouths.len()],
+        let trumpets = Trumpets::new(
+            block,
+            sample_rate,
+            (0..intake.mouths()).map(|i| (intake.mouth_area(i), intake.mouth_gas(i))),
+        );
+        let mouths = trumpets.mouths.len();
+        (mouths > 0).then(|| Self {
+            flow: vec![0.0; mouths],
             intake,
-            mouths,
-            outside: (block.environment.air_density()
-                * (1.4 * 287.05 * block.environment.temperature).sqrt())
-                as f32,
+            trumpets,
             failure: None,
         })
     }
@@ -283,7 +366,7 @@ impl IntakePath {
 
     /// Number of mouths: one a cylinder for open trumpets, else one.
     pub fn mouths(&self) -> usize {
-        self.mouths.len()
+        self.trumpets.mouths.len()
     }
 
     /// Solves on `threads` threads; see [`GasIntake::set_threads`].
@@ -293,10 +376,8 @@ impl IntakePath {
 
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
-        for (i, mouth) in self.mouths.iter_mut().enumerate() {
-            let gas = self.intake.mouth_gas(i);
-            mouth.tune(gas.sound_speed as f32);
-            mouth.heat(gas.excess);
+        for i in 0..self.mouths() {
+            self.trumpets.tune(i, &self.intake.mouth_gas(i));
         }
     }
 
@@ -316,12 +397,14 @@ impl IntakePath {
             self.failure = Some(error);
             return;
         }
-        for (i, out) in out.iter_mut().enumerate().take(self.mouths.len()) {
-            let gas = self.intake.mouth_gas(i);
-            let area = self.intake.mouth_area(i) as f32;
-            let volume = self.intake.volume_flow(i) as f32;
-            let incident = incident(volume, self.outside, &gas, area);
-            *out = self.mouths[i].radiate_flow(incident) / PASCALS_PER_UNIT;
+        for (i, out) in out.iter_mut().enumerate().take(self.mouths()) {
+            let pressure = self.trumpets.radiate(
+                i,
+                self.intake.mouth_area(i),
+                &self.intake.mouth_gas(i),
+                self.intake.volume_flow(i),
+            );
+            *out = pressure / PASCALS_PER_UNIT;
         }
     }
 }
