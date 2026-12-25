@@ -1,0 +1,24 @@
+# The passenger compartment of a compact car, 1.45 x 2.0 x 1.2 m.
+# Surface shares and panel surface masses [kg/m^2] are estimates (steel 7850 kg/m^3, glass 2500 kg/m^3).
+kind = "box"
+lo = [-0.725, -1.4, 0.25]
+hi = [0.725, 0.6, 1.45]
+
+[faces]
+neg_x = [{ surface = "window_glass", share = 0.5 }, { surface = "plywood_panel", share = 0.5 }]
+pos_x = [{ surface = "window_glass", share = 0.5 }, { surface = "plywood_panel", share = 0.5 }]
+neg_y = [{ surface = "fabric_seats", share = 0.7 }, { surface = "window_glass", share = 0.3 }]
+pos_y = [{ surface = "window_glass", share = 0.5 }, { surface = "plywood_panel", share = 0.5 }]
+floor = [{ surface = "carpet_on_concrete", share = 0.5 }, { surface = "fabric_seats", share = 0.5 }]
+ceiling = "carpet_on_foam"
+
+[cabin]
+leak = 1.0e-4
+
+[cabin.faces]
+neg_x = [[0.6, 11.0], [0.4, 10.0]]
+pos_x = [[0.6, 11.0], [0.4, 10.0]]
+neg_y = [[0.5, 9.0], [0.5, 8.75]]
+pos_y = [[0.5, 12.0], [0.5, 12.5]]
+floor = [[0.5, 10.0], [0.5, 10.0]]
+ceiling = [[0.5, 9.0], [0.5, 9.0]]

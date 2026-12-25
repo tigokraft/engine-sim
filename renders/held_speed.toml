@@ -1,0 +1,13 @@
+engine = "../engines/inline_4.toml"
+exhaust = "stock"
+cell_mm = 20.0
+listen = "beside"
+environment = "asphalt"
+stems = false
+out = "held_speed.wav"
+
+[[segments]]
+type = "hold"
+seconds = 2.0
+rpm = 3000.0
+throttle = 0.25

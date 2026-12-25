@@ -601,7 +601,7 @@ fn run_sweep(preset: &EnginePreset, param: SweepParam, steps: usize) -> Result<(
             Predicts::Tailpipe => predicted_tailpipe_hz(&p, &gas),
         };
 
-        let render = RenderPlan::new(&p, &script).render();
+        let render = RenderPlan::new(&p, &script).render()?;
         let mono = render.mono();
         let peaks = orders::resonances(&mono, render.sample_rate, SWEEP_PEAKS);
         let placement = orders::place(predicted_hz, &peaks, PLACEMENT_WINDOW_PCT);
@@ -671,7 +671,7 @@ fn run_mode_comparison(preset: &EnginePreset) -> Result<()> {
         let mut p = preset.clone();
         p.exhaust = apply(p.exhaust);
         let script = calibration_sweep(&p);
-        let render = RenderPlan::new(&p, &script).render();
+        let render = RenderPlan::new(&p, &script).render()?;
         let bands = orders::octave_bands(&render.mono(), render.sample_rate);
         // Indices 6..10 of the ISO table are 2, 4, 8 and 16 kHz.
         let mean_high = (bands[6] + bands[7] + bands[8] + bands[9]) / 4.0;

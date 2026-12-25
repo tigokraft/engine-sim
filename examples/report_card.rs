@@ -109,7 +109,8 @@ fn render(preset: &EnginePreset, segments: Vec<Segment>, gain: f64, mix: (f64, f
         .with_gas_exhaust(Grid::default())
         .with_gain(gain)
         .with_mix(mix.0, mix.1)
-        .render();
+        .render()
+        .expect("a catalogue engine renders");
     Recording {
         samples: render.samples,
         channels: render.channels,

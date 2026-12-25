@@ -1019,3 +1019,26 @@ mod coupling {
         }
     }
 }
+
+/// Held 1000 Pa above the still air in it, the supply sends a wave of that
+/// height into its duct. The gas at that end moves at u = 1000 / (rho c)
+/// = 1000 / (1.177 * 347) = 2.4 m/s, and its static pressure is the
+/// reservoir's less rho u^2 / 2 = 3.5 Pa: 996.5 Pa above the air.
+#[test]
+fn a_held_supply_sends_its_pressure_into_its_duct() {
+    let mut ducts = build(
+        &system(ThrottleLayout::Single { bore: 0.070 }),
+        &row(4),
+        SPACING,
+        AIR,
+        AMBIENT,
+        Grid::default(),
+        true,
+    );
+    let id = ducts.supply.expect("a supply");
+    ducts.set_supply(AMBIENT.pressure + 1000.0, AMBIENT.temperature);
+    // One substep, before anything comes back from the other end.
+    ducts.network.advance(1.0e-7).unwrap();
+    let rise = ducts.network.duct(id).end_state(End::Right).pressure - AMBIENT.pressure;
+    assert!((rise - 996.5).abs() < 5.0, "{rise} Pa");
+}

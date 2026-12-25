@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{Control, Kind, Layout, Pipe, Port, Profile};
+use crate::physics::plumbing::Shape;
 
 /// How far a cylinder side's valve shares may miss 1 [-].
 const SHARE_TOLERANCE: f64 = 1e-9;
@@ -31,11 +32,39 @@ fn fraction(part: &str, what: &str, value: f64) -> Result<(), String> {
     }
 }
 
+/// Whether the face areas the builder makes of a taper from `area_a` to
+/// `area_b` stay above zero, however many cells it is cut into. A far narrower
+/// `b` is lost in the rounding of `area_a + (area_b - area_a) * i / cells`,
+/// whose product and quotient miss the difference by less than two epsilons of
+/// it at the last face.
+fn taper_stays_open(area_a: f64, area_b: f64) -> bool {
+    area_a + (area_b - area_a) * (1.0 + 2.0 * f64::EPSILON) > 0.0
+}
+
+/// Whether every section of `shape` keeps a bore to its outlet, where the
+/// builder takes it as `inlet + (outlet - inlet)`.
+fn sections_stay_open(shape: Shape) -> bool {
+    let Shape::Sections(sections) = shape else {
+        return true;
+    };
+    sections.iter().all(|section| {
+        let (a, b) = (section.inlet_diameter(), section.outlet_diameter());
+        a + (b - a) > 0.0
+    })
+}
+
 fn pipe(name: &str, pipe: &Pipe) -> Result<(), String> {
     match pipe.profile {
-        Profile::Section { length, area, .. } => {
+        Profile::Section {
+            length,
+            area,
+            shape,
+        } => {
             positive(name, "length", length)?;
             positive(name, "area", area)?;
+            if !sections_stay_open(shape) {
+                return Err(format!("{name}: a cone narrows to nothing"));
+            }
         }
         Profile::Taper {
             length,
@@ -45,6 +74,11 @@ fn pipe(name: &str, pipe: &Pipe) -> Result<(), String> {
             positive(name, "length", length)?;
             positive(name, "area at a", area_a)?;
             positive(name, "area at b", area_b)?;
+            if !taper_stays_open(area_a, area_b) {
+                return Err(format!(
+                    "{name}: area at b, {area_b}, is too small beside {area_a} at a: the taper closes"
+                ));
+            }
         }
     }
     if let Some(depth) = pipe.packing_depth {

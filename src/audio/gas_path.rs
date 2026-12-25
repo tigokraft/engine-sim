@@ -1191,8 +1191,8 @@ mod tests {
         let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
         let script = RenderScript::new("walls", "", vec![Segment::hold(0.2, 5000.0, 1.0)]);
         let plan = RenderPlan::new(&preset, &script).with_gas_exhaust(COARSE);
-        let with = plan.render().samples;
-        let without = plan.without_walls().render().samples;
+        let with = plan.render().unwrap().samples;
+        let without = plan.without_walls().render().unwrap().samples;
         assert!(apart(&with, &without) > 1.0e-3);
     }
 }

@@ -40,6 +40,7 @@ pub mod cycles;
 pub mod orders;
 pub mod reference;
 pub mod render;
+pub mod render_config;
 pub mod scan;
 pub mod script;
 pub mod strip;

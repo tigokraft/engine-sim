@@ -106,7 +106,7 @@ fn measure(preset: EnginePreset, scale: f64, wav_dir: Option<&Path>) -> Result<M
     for script in script::catalogue(&preset) {
         let full = script.seconds();
         let script = script.scaled_to(full * scale);
-        let render = RenderPlan::new(&preset, &script).render();
+        let render = RenderPlan::new(&preset, &script).render()?;
         let mono = render.mono();
 
         if let Some(dir) = wav_dir {

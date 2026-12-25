@@ -1,0 +1,12 @@
+# A single storey of an underground car park, 20 x 30 x 2.5 m.
+kind = "box"
+lo = [-10.0, -15.0, 0.0]
+hi = [10.0, 15.0, 2.5]
+
+[faces]
+neg_x = "coarse_block"
+pos_x = "coarse_block"
+neg_y = "coarse_block"
+pos_y = "coarse_block"
+floor = "concrete"
+ceiling = "concrete"

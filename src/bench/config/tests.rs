@@ -371,3 +371,15 @@ fn every_shipped_preset_builds_its_pipes() {
     }
     assert!(files >= 18, "only {files} engine files");
 }
+
+/// Four 44 mm primaries are 4 * pi * 0.022^2 = 6.1e-3 m^2 where the collector
+/// starts, and a 1e-9 m outlet is 7.9e-19 m^2: 1.3e-16 of that, under the
+/// rounding of the taper's face areas (2 * 2.2e-16).
+#[test]
+fn a_collector_outlet_that_closes_the_taper_is_refused() {
+    let file = std::fs::read_to_string("engines/bmw_s65.toml").unwrap();
+    assert!(file.contains("outlet_diameter = 0.063"));
+    let file = file.replacen("outlet_diameter = 0.063", "outlet_diameter = 1e-9", 1);
+    let why = EnginePreset::from_toml(&file).unwrap_err().to_string();
+    assert!(why.contains("exhaust.collector.outlet_diameter"), "{why}");
+}

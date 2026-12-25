@@ -6,6 +6,7 @@
 //! valve events, pipe lengths, silencer configurations, rev limiter strategies,
 //! and acoustic aperture positions without recompiling.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::Path;
@@ -16,16 +17,14 @@ use crate::audio::car_body::CarBody;
 use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, CentrifugalVoicing, ImpulsiveSpec, Induction,
-    MechanicalSpec, RootsVoicing, SourceRate, TurboVoicing, WastegateVoicing,
+    MechanicalSpec, RootsVoicing, SourceOverride, SourceRate, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
 use crate::materials::Wall;
 use crate::physics::cam::{CamPhasing, CamSwitch};
 use crate::physics::compressor::FrameSize;
-use crate::physics::control::{
-    IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG,
-};
+use crate::physics::control::{IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG};
 use crate::physics::cylinder::{
     default_float_rpm, default_reciprocating_mass, deg, CylinderGeometry,
 };
@@ -77,6 +76,9 @@ pub struct EngineConfig {
     /// listener beside the car on open asphalt.
     #[serde(default, skip_serializing_if = "is_default")]
     pub listening: Listening,
+    /// Optional per-source geometry overrides, `[sources.<name>]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, SourceOverride>,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -1626,7 +1628,8 @@ impl EngineConfig {
             acoustics,
             body: preset.aperture_positions.body,
             driveline,
-            listening: preset.listening,
+            listening: preset.listening.clone(),
+            sources: preset.sources.clone(),
         }
     }
 
@@ -2133,7 +2136,8 @@ impl EngineConfig {
             inertia: self.block.inertia,
             load: (self.block.load[0], self.block.load[1], self.block.load[2]),
             aperture_positions,
-            listening: self.listening,
+            listening: self.listening.clone(),
+            sources: self.sources.clone(),
             anti_lag: self.block.anti_lag,
             limiter_mode: self.block.limiter_mode,
             limiter_cut: self.block.limiter_cut,
@@ -2184,6 +2188,11 @@ fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> String {
         .and_then(|(part, _)| table.rows.get(part.parse::<usize>().ok()?)?.shell);
     let piece = match shell.map(|shell| shell.part) {
         Some(Part::Header) => "exhaust.primaries".to_string(),
+        // The collector's taper and the turbine's throat both narrow to what
+        // the file gives as the outlet.
+        Some(Part::Collector) if why.contains("area at b") => {
+            "exhaust.collector.outlet_diameter".to_string()
+        }
         Some(Part::Collector) => "exhaust.collector".to_string(),
         Some(Part::Pipe) => "exhaust pipe".to_string(),
         Some(Part::Catalyst) => "exhaust catalyst".to_string(),
@@ -2202,6 +2211,12 @@ impl EnginePreset {
             .exhaust
             .check()
             .and_then(|()| config.intake.check())
+            .and_then(|()| {
+                for (name, ov) in &config.sources {
+                    ov.validate(name)?;
+                }
+                Ok(())
+            })
             .map_err(<toml::de::Error as serde::de::Error>::custom)?;
         if config.intake.filter_box.is_some() != config.intake.tube.is_some() {
             return Err(serde::de::Error::custom(
@@ -2243,7 +2258,21 @@ impl EnginePreset {
     }
 
     /// Reads and parses an engine preset from a TOML file.
+    ///
+    /// A `[sources.<name>]` the engine does not have is an error.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
+        let path = path.as_ref();
+        let preset = Self::read_file(path)?;
+        preset
+            .check_source_names()
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        Ok(preset)
+    }
+
+    /// [`Self::from_file`] without the check of the source names, for the
+    /// catalogue: it would answer a wrong name with the built-in engine, so
+    /// live play checks the names itself.
+    pub(crate) fn read_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
         let path_ref = path.as_ref();
         let content = match fs::read_to_string(path_ref) {
             Ok(c) => c,

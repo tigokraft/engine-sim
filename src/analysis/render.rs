@@ -87,6 +87,8 @@ pub struct RenderPlan<'a> {
     /// Whether the car's body stands around the engine, as a listener beside
     /// the car has it. A comparison of sources renders without.
     pub car_around_engine: bool,
+    /// Whether to capture per-source pre-nonlinear stems alongside the mix.
+    pub stems: bool,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -103,6 +105,7 @@ impl<'a> RenderPlan<'a> {
             walls: true,
             mix: (1.0, 1.0),
             car_around_engine: true,
+            stems: false,
         }
     }
 
@@ -149,8 +152,14 @@ impl<'a> RenderPlan<'a> {
         self
     }
 
+    /// Captures per-source stereo stems and the summed pre-nonlinear bus.
+    pub fn with_stems(mut self, enabled: bool) -> Self {
+        self.stems = enabled;
+        self
+    }
+
     /// The synth of `block`, its gas paths fitted and primed at `rpm`.
-    fn synth_at(&self, block: &EngineBlock, rpm: f64) -> EngineSynth {
+    fn synth_at(&self, block: &EngineBlock, rpm: f64) -> Result<(EngineSynth, f64)> {
         let mut config = self
             .preset
             .synth_config(block, self.sample_rate)
@@ -159,6 +168,7 @@ impl<'a> RenderPlan<'a> {
         config.exhaust_level *= self.mix.0;
         config.structure_level *= self.mix.1;
         config.car_around_engine = self.car_around_engine;
+        let master_gain = config.master_gain;
         let mut synth = EngineSynth::new(config);
         if let Some(grid) = self.gas_exhaust {
             match EnginePath::new(block, self.sample_rate, grid) {
@@ -179,7 +189,8 @@ impl<'a> RenderPlan<'a> {
                 }
             }
         }
-        synth
+        synth.validate_sources().map_err(anyhow::Error::msg)?;
+        Ok((synth, master_gain))
     }
 
     /// Runs the physics and the synth through the whole script.
@@ -188,7 +199,12 @@ impl<'a> RenderPlan<'a> {
     /// steps, the script is a function of elapsed time alone, and the synth's
     /// stochastic layers run off a fixed seed. Two calls with the same plan
     /// return the same samples, bit for bit.
-    pub fn render(&self) -> Render {
+    ///
+    /// # Errors
+    ///
+    /// If the preset's `[sources]` names a source the engine does not have, or
+    /// gives one a geometry that cannot be.
+    pub fn render(&self) -> Result<Render> {
         let dt = 1.0 / PHYSICS_HZ;
         let mut block = self.preset.block(self.environment);
 
@@ -198,7 +214,7 @@ impl<'a> RenderPlan<'a> {
         block.throttle = self.script.at(0.0).1.throttle;
         // The idle valve is the live driveline's. The script imposes the speed,
         // so the governor can set the air but not close its loop on it.
-        let mut driveline = Driveline::new(&self.preset);
+        let mut driveline = Driveline::new(self.preset);
         driveline.rpm = idle;
         driveline.throttle = block.throttle;
         for _ in 0..PRIME_STEPS {
@@ -206,7 +222,7 @@ impl<'a> RenderPlan<'a> {
             block.update(dt, idle);
         }
 
-        let mut synth = self.synth_at(&block, idle);
+        let (mut synth, master_gain) = self.synth_at(&block, idle)?;
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
         // anything is listening to it, and they have to agree.
@@ -221,6 +237,23 @@ impl<'a> RenderPlan<'a> {
         let mut samples = Vec::with_capacity(steps * frames_per_step * CHANNELS);
         let mut chunk = vec![0.0f32; frames_per_step * CHANNELS];
         let mut speeds = Vec::with_capacity(steps + 1);
+        let stem_names: Vec<String> = if self.stems {
+            synth
+                .source_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut stem_buffers: Vec<Vec<f32>> = (0..stem_names.len())
+            .map(|_| Vec::with_capacity(steps * frames_per_step * CHANNELS))
+            .collect();
+        let mut pre_nonlinear_mix: Vec<f32> = if self.stems {
+            Vec::with_capacity(steps * frames_per_step * CHANNELS)
+        } else {
+            Vec::new()
+        };
 
         let started = Instant::now();
         let mut synth_seconds = 0.0f64;
@@ -243,7 +276,16 @@ impl<'a> RenderPlan<'a> {
             synth.update_gas_exhaust(&block);
 
             let entered = Instant::now();
-            synth.render(&mut chunk, CHANNELS);
+            if self.stems {
+                synth.render_with_stems(
+                    &mut chunk,
+                    CHANNELS,
+                    &mut stem_buffers,
+                    &mut pre_nonlinear_mix,
+                );
+            } else {
+                synth.render(&mut chunk, CHANNELS);
+            }
             synth_seconds += entered.elapsed().as_secs_f64();
 
             samples.extend_from_slice(&chunk);
@@ -256,7 +298,8 @@ impl<'a> RenderPlan<'a> {
 
         let sample_rate = self.sample_rate as f64;
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
-        Render {
+        Ok(Render {
+            master_gain,
             samples,
             channels: CHANNELS,
             sample_rate,
@@ -266,7 +309,9 @@ impl<'a> RenderPlan<'a> {
                 wall_seconds,
                 synth_seconds,
             },
-        }
+            stems: stem_names.into_iter().zip(stem_buffers).collect(),
+            pre_nonlinear_mix,
+        })
     }
 }
 
@@ -313,6 +358,9 @@ impl RenderCost {
 /// One offline render: the audio, the speed that produced it, and its cost.
 #[derive(Debug, Clone)]
 pub struct Render {
+    /// What the synth multiplied its mix by ahead of the clipper, the plan's
+    /// gain included.
+    pub master_gain: f64,
     /// Interleaved output, [`Self::channels`] samples per frame.
     pub samples: Vec<f32>,
     /// Channels in the interleave.
@@ -323,9 +371,32 @@ pub struct Render {
     pub rpm: RpmCurve,
     /// What the render cost.
     pub cost: RenderCost,
+    /// Per-source pre-nonlinear stereo stems, empty unless `RenderPlan::stems` was set.
+    pub stems: Vec<(String, Vec<f32>)>,
+    /// Summed stereo mix before DC blocking, master gain, and clipping.
+    pub pre_nonlinear_mix: Vec<f32>,
 }
 
 impl Render {
+    /// Levels a render made at `rendered_at` times the normal master gain: the
+    /// samples go back to the normal gain and through [`set_level`], whose
+    /// answer is returned, and the stems, captured ahead of the master gain,
+    /// are brought to the level of the samples.
+    pub fn level(&mut self, rendered_at: f64, gain_db: Option<f64>) -> f64 {
+        for sample in &mut self.samples {
+            *sample *= rendered_at.recip() as f32;
+        }
+        let applied = set_level(&mut self.samples, gain_db);
+        let gain = (self.master_gain / rendered_at * 10f64.powf(applied / 20.0)) as f32;
+        let stems = self.stems.iter_mut().map(|(_, buffer)| buffer);
+        for buffer in stems.chain([&mut self.pre_nonlinear_mix]) {
+            for sample in buffer {
+                *sample *= gain;
+            }
+        }
+        applied
+    }
+
     /// Length of the audio [s].
     pub fn seconds(&self) -> f64 {
         self.samples.len() as f64 / (self.channels.max(1) as f64 * self.sample_rate)
@@ -352,6 +423,29 @@ impl Render {
             self.channels as u16,
             self.sample_rate as u32,
         )
+    }
+
+    /// Writes each captured stem and `pre_nonlinear_mix.wav` into `dir`.
+    pub fn write_stems(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("creating stem directory {}", dir.display()))?;
+        for (name, buf) in &self.stems {
+            write_wav(
+                &dir.join(format!("{name}.wav")),
+                buf,
+                CHANNELS as u16,
+                self.sample_rate as u32,
+            )?;
+        }
+        if !self.pre_nonlinear_mix.is_empty() {
+            write_wav(
+                &dir.join("pre_nonlinear_mix.wav"),
+                &self.pre_nonlinear_mix,
+                CHANNELS as u16,
+                self.sample_rate as u32,
+            )?;
+        }
+        Ok(())
     }
 
     /// Measures what distinguishes clean output from a glitchy one.
@@ -677,12 +771,19 @@ struct Idle {
     extra_load: f64,
     /// One frame of audio.
     chunk: Vec<f32>,
+    /// What the synth multiplies its mix by.
+    master_gain: f64,
+    /// Whether the frames' stems are kept, and what has been: one buffer a
+    /// source, and their sum.
+    capture: bool,
+    stems: Vec<Vec<f32>>,
+    pre_nonlinear_mix: Vec<f32>,
 }
 
 impl Idle {
     /// Primed at the preset's idle speed and then set free. The plan's script
     /// is not looked at.
-    fn new(plan: &RenderPlan) -> Result<Self, GasEngineError> {
+    fn new(plan: &RenderPlan) -> Result<Self> {
         let preset = plan.preset;
         let dt = 1.0 / PHYSICS_HZ;
         let mut block = preset.block(plan.environment);
@@ -694,13 +795,13 @@ impl Idle {
         }
         // A rotary has no solved cylinders to turn it.
         if block.rotary {
-            return Err(GasEngineError::Rotary);
+            return Err(GasEngineError::Rotary.into());
         }
         let plan = RenderPlan {
             gas_exhaust: Some(plan.gas_exhaust.unwrap_or_default()),
             ..plan.clone()
         };
-        let mut synth = plan.synth_at(&block, preset.idle);
+        let (mut synth, master_gain) = plan.synth_at(&block, preset.idle)?;
         synth
             .engine_path_mut()
             .expect("an engine with cylinders has the coupled path")
@@ -715,6 +816,10 @@ impl Idle {
             load: preset.load,
             extra_load: 0.0,
             chunk: vec![0.0; frames * CHANNELS],
+            master_gain,
+            capture: false,
+            stems: Vec::new(),
+            pre_nonlinear_mix: Vec::new(),
         })
     }
 
@@ -759,7 +864,16 @@ impl Idle {
         if let Some(path) = self.synth.engine_path_mut() {
             path.set_resisting_torque(torque);
         }
-        self.synth.render(&mut self.chunk, CHANNELS);
+        if self.capture {
+            self.synth.render_with_stems(
+                &mut self.chunk,
+                CHANNELS,
+                &mut self.stems,
+                &mut self.pre_nonlinear_mix,
+            );
+        } else {
+            self.synth.render(&mut self.chunk, CHANNELS);
+        }
         if let Some(error) = self.synth.gas_exhaust_failure() {
             panic!("the gas exhaust failed: {error}");
         }
@@ -865,16 +979,17 @@ impl RenderPlan<'_> {
     /// Idles the engine by itself and records `seconds` of it, once its speed
     /// has settled. The script is not looked at, and the exhaust is always the
     /// gas solver's.
-    pub fn render_idle(&self, seconds: f64) -> Result<IdleRender, GasEngineError> {
+    ///
+    /// # Errors
+    ///
+    /// For a rotary engine, which has no cylinders to turn it, and for the
+    /// `[sources]` that [`Self::render`] refuses.
+    pub fn render_idle(&self, seconds: f64) -> Result<IdleRender> {
         self.render_idle_loaded(seconds, 0.0)
     }
 
     /// [`Self::render_idle`] with `extra_load` on the shaft throughout [N m].
-    fn render_idle_loaded(
-        &self,
-        seconds: f64,
-        extra_load: f64,
-    ) -> Result<IdleRender, GasEngineError> {
+    fn render_idle_loaded(&self, seconds: f64, extra_load: f64) -> Result<IdleRender> {
         let started = Instant::now();
         let mut idle = Idle::new(self)?;
         idle.extra_load = extra_load;
@@ -891,6 +1006,14 @@ impl RenderPlan<'_> {
         } else {
             (seconds * PHYSICS_HZ).round() as usize
         };
+        let stem_names: Vec<String> = if self.stems {
+            let names = idle.synth.source_names();
+            names.into_iter().map(str::to_string).collect()
+        } else {
+            Vec::new()
+        };
+        idle.stems = vec![Vec::new(); stem_names.len()];
+        idle.capture = self.stems;
         let mut samples = Vec::with_capacity(frames * idle.chunk.len());
         let mut speeds = Vec::with_capacity(frames);
         let (mut bypass, mut residual) = (0.0, 0.0);
@@ -942,6 +1065,9 @@ impl RenderPlan<'_> {
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
         Ok(IdleRender {
             render: Render {
+                master_gain: idle.master_gain,
+                stems: stem_names.into_iter().zip(idle.stems).collect(),
+                pre_nonlinear_mix: idle.pre_nonlinear_mix,
                 samples,
                 channels: CHANNELS,
                 sample_rate,
@@ -1001,8 +1127,8 @@ mod tests {
         let preset = EnginePreset::inline_four();
         let script = script::sweep_up(&preset).scaled_to(1.5);
 
-        let first = RenderPlan::new(&preset, &script).render();
-        let second = RenderPlan::new(&preset, &script).render();
+        let first = RenderPlan::new(&preset, &script).render().unwrap();
+        let second = RenderPlan::new(&preset, &script).render().unwrap();
 
         assert_eq!(first.samples.len(), second.samples.len());
         assert!(!first.samples.is_empty(), "the render produced nothing");
@@ -1025,7 +1151,7 @@ mod tests {
     fn every_preset_renders_without_a_dropout() {
         for preset in EnginePreset::catalogue() {
             let script = script::idle_hold(&preset).scaled_to(1.0);
-            let render = RenderPlan::new(&preset, &script).render();
+            let render = RenderPlan::new(&preset, &script).render().unwrap();
             let report = render.continuity();
             assert!(report.is_clean(), "{} rendered {report:?}", preset.name);
             assert!(report.rms > 0.0, "{} rendered silence", preset.name);
@@ -1037,7 +1163,7 @@ mod tests {
     fn a_render_is_as_long_as_its_script() {
         let preset = EnginePreset::inline_four();
         let script = script::tip_in(&preset).scaled_to(2.0);
-        let render = RenderPlan::new(&preset, &script).render();
+        let render = RenderPlan::new(&preset, &script).render().unwrap();
 
         assert!((render.seconds() - 2.0).abs() < 1e-3);
         assert!((render.rpm.seconds() - 2.0).abs() < 0.01);
@@ -1125,6 +1251,7 @@ mod tests {
     #[test]
     fn mono_averages_the_channels() {
         let render = Render {
+            master_gain: 1.0,
             samples: vec![1.0, 0.0, 0.5, 0.5],
             channels: 2,
             sample_rate: OFFLINE_RATE as f64,
@@ -1134,6 +1261,8 @@ mod tests {
                 wall_seconds: 1.0,
                 synth_seconds: 0.5,
             },
+            stems: Vec::new(),
+            pre_nonlinear_mix: Vec::new(),
         };
         assert_eq!(render.mono(), vec![0.5, 0.5]);
         assert!((render.cost.synth_core_load() - 0.5).abs() < 1e-12);
@@ -1149,6 +1278,7 @@ mod tests {
             RenderPlan::new(&preset, &script)
                 .with_induction(Induction::NaturallyAspirated)
                 .render()
+                .unwrap()
                 .continuity()
                 .rms
         };
@@ -1299,5 +1429,140 @@ mod tests {
         let at = idled.stalled_at.expect("no stall reported");
         assert!(at < 5.0 && !idled.settled, "stalled after {at} s");
         assert!(idled.render.samples.is_empty());
+    }
+
+    #[test]
+    fn stems_sum_to_pre_nonlinear_mix_in_open_air_and_room() {
+        use crate::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
+        for env_name in ["asphalt", "garage"] {
+            let mut preset = EnginePreset::inline_four();
+            preset.listening = Listening {
+                position: ListeningPosition::Beside,
+                environment: AcousticEnvironment::load(env_name).unwrap(),
+            };
+            let script = script::idle_hold(&preset).scaled_to(0.2);
+            let render = RenderPlan::new(&preset, &script)
+                .with_stems(true)
+                .render()
+                .unwrap();
+            assert!(!render.stems.is_empty(), "{env_name}: no stems");
+            assert_eq!(
+                render.stems.iter().any(|(n, _)| n == "surroundings"),
+                env_name == "garage",
+                "{env_name}: surroundings stem presence mismatch"
+            );
+            let mix = &render.pre_nonlinear_mix;
+            let mut max_diff = 0.0f32;
+            for i in 0..mix.len() {
+                let sum: f32 = render.stems.iter().map(|(_, buf)| buf[i]).sum();
+                max_diff = max_diff.max((sum - mix[i]).abs());
+            }
+            assert!(
+                max_diff < 1.0e-5,
+                "{env_name}: stems diverged from pre_nonlinear_mix by {max_diff}"
+            );
+        }
+    }
+
+    /// A `[sources]` table naming nothing the engine has is refused, from the
+    /// file and from a plan, naming the source; it used to panic in the render.
+    #[test]
+    fn an_unknown_source_name_is_an_error_not_a_panic() {
+        use crate::audio::SourceOverride;
+        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/engines/inline_4.toml");
+        let text = std::fs::read_to_string(shipped).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "engine_sim_unknown_source_{}.toml",
+            std::process::id()
+        ));
+        let load = |name: &str| {
+            let with = format!("{text}\n[sources.{name}]\narea = 0.01\n");
+            std::fs::write(&path, with).unwrap();
+            EnginePreset::from_file(&path).map_err(|why| why.to_string())
+        };
+        let refused = load("not_a_source").unwrap_err();
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
+        assert!(refused.contains("sources.not_a_source"), "{refused}");
+        // Grouped away in live play, or fitted only with a solved exhaust.
+        for name in ["timing_chain", "wall_0"] {
+            assert!(load(name).is_ok(), "{name} was refused");
+        }
+        let _ = std::fs::remove_file(&path);
+
+        let mut preset = EnginePreset::inline_four();
+        preset
+            .sources
+            .insert("not_a_source".to_string(), SourceOverride::default());
+        let script = script::idle_hold(&preset).scaled_to(0.1);
+        let refused = RenderPlan::new(&preset, &script).render().err().unwrap();
+        assert!(
+            refused.to_string().contains("sources.not_a_source"),
+            "{refused}"
+        );
+    }
+
+    /// A source moved through a wall is refused in the room it left, and only
+    /// there.
+    #[test]
+    fn a_source_outside_the_room_is_refused() {
+        use crate::audio::listening::{AcousticEnvironment, Listening};
+        use crate::audio::SourceOverride;
+        let mut preset = EnginePreset::inline_four();
+        preset.sources.insert(
+            "starter".to_string(),
+            SourceOverride {
+                position: Some([0.0, 0.8, 3.0]),
+                ..SourceOverride::default()
+            },
+        );
+        let script = script::idle_hold(&preset).scaled_to(0.1);
+        assert!(RenderPlan::new(&preset, &script).render().is_ok());
+        preset.listening = Listening {
+            environment: AcousticEnvironment::load("garage").unwrap(),
+            ..Listening::default()
+        };
+        let refused = RenderPlan::new(&preset, &script)
+            .render()
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.contains("sources.starter"), "{refused}");
+        assert!(refused.contains("outside"), "{refused}");
+        assert_eq!(preset.check_sources().unwrap_err(), refused);
+    }
+
+    /// The stems of a levelled pull add up to the file once their sum is put
+    /// through what stands between them in the synth: the DC blocker and the
+    /// output stage, whose filters shift phase even where it does not clip.
+    #[test]
+    fn levelled_stems_add_up_to_the_file() {
+        const RENDERED_AT: f64 = 1e-4;
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset).scaled_to(1.0);
+        let mut render = RenderPlan::new(&preset, &script)
+            .with_gain(RENDERED_AT)
+            .with_stems(true)
+            .render()
+            .unwrap();
+        let applied = render.level(RENDERED_AT, Some(-6.0));
+        use crate::audio::filters::{DcBlocker, OversampledClipper};
+        let mut blockers = [DcBlocker::default(); CHANNELS];
+        let mut stages = [OversampledClipper::new(), OversampledClipper::new()];
+        // What the levelled stems are times what went into the output stage.
+        let gain = (10f64.powf(applied / 20.0) / RENDERED_AT) as f32;
+        let (mut left_over, mut whole) = (0.0f64, 0.0f64);
+        for (i, &written) in render.samples.iter().enumerate() {
+            let sum: f32 = render.stems.iter().map(|(_, buffer)| buffer[i]).sum();
+            let ear = i % CHANNELS;
+            let heard = stages[ear].process(blockers[ear].process(sum) / gain) * gain;
+            // Past the fade-in and what the blocker remembers of it.
+            if i >= render.samples.len() / 2 {
+                left_over += f64::from(written - heard).powi(2);
+                whole += f64::from(written).powi(2);
+            }
+        }
+        assert!(whole > 0.0);
+        let ratio = (left_over / whole).sqrt();
+        assert!(ratio < 1e-3, "stems are {ratio} of the file away from it");
     }
 }

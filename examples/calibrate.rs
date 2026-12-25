@@ -624,7 +624,7 @@ fn calibrate(preset: EnginePreset, recording: Option<&Recorded>) -> Result<Calib
         ),
         None => script::calibration_sweep(&preset),
     };
-    let render = RenderPlan::new(&preset, &script).render();
+    let render = RenderPlan::new(&preset, &script).render()?;
     let mono = render.mono();
     let synth = Reference::extract(&mono, render.sample_rate, &render.rpm, &wanted);
 

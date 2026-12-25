@@ -72,7 +72,50 @@
 //! envelope in the bore-wall speed of sound. Nothing in this module is typed in
 //! per engine.
 
-use crate::audio::filters::{block_resonance_hz, Biquad, BiquadCoeffs};
+use crate::audio::filters::{block_resonance_hz, BiquadCoeffs};
+
+/// Direct-form II transposed biquad with `f64` state so auxiliary linear
+/// banks preserve superposition without low-frequency `f32` quantization noise.
+#[derive(Debug, Clone, Copy, Default)]
+struct Biquad64 {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad64 {
+    fn new(coeffs: BiquadCoeffs) -> Self {
+        Self {
+            b0: f64::from(coeffs.b0),
+            b1: f64::from(coeffs.b1),
+            b2: f64::from(coeffs.b2),
+            a1: f64::from(coeffs.a1),
+            a2: f64::from(coeffs.a2),
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
+    #[inline(always)]
+    fn process(&mut self, x: f32) -> f32 {
+        let x = f64::from(x);
+        let y = self.b0 * x + self.z1;
+        let z1 = self.b1 * x - self.a1 * y + self.z2;
+        let z2 = self.b2 * x - self.a2 * y;
+        self.z1 = if z1.abs() < 1.0e-30 { 0.0 } else { z1 };
+        self.z2 = if z2.abs() < 1.0e-30 { 0.0 } else { z2 };
+        y as f32
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Material and shape constants
@@ -458,7 +501,7 @@ pub fn shaking_drive(force: f32) -> f32 {
 /// construction and the audio thread only ever runs the difference equations.
 #[derive(Debug, Clone)]
 pub struct StructuralPath {
-    modes: [Biquad; STRUCTURAL_MODES],
+    modes: [Biquad64; STRUCTURAL_MODES],
     gains: [f32; STRUCTURAL_MODES],
     frequencies: [f32; STRUCTURAL_MODES],
     qs: [f32; STRUCTURAL_MODES],
@@ -471,14 +514,14 @@ impl StructuralPath {
     /// relative to the residual; nothing here knows what a block is.
     pub fn new(sample_rate: f32, modes: &[StructuralMode; STRUCTURAL_MODES]) -> Self {
         let mut path = Self {
-            modes: [Biquad::default(); STRUCTURAL_MODES],
+            modes: [Biquad64::default(); STRUCTURAL_MODES],
             gains: [0.0; STRUCTURAL_MODES],
             frequencies: [0.0; STRUCTURAL_MODES],
             qs: [0.0; STRUCTURAL_MODES],
         };
         for (i, mode) in modes.iter().enumerate() {
             let frequency = mode.frequency.clamp(5.0, 0.45 * sample_rate);
-            path.modes[i] = Biquad::new(BiquadCoeffs::bandpass(sample_rate, frequency, mode.q));
+            path.modes[i] = Biquad64::new(BiquadCoeffs::bandpass(sample_rate, frequency, mode.q));
             path.gains[i] = mode.weight * (MODAL_PEAK_RATIO - 1.0);
             path.frequencies[i] = frequency;
             path.qs[i] = mode.q;
@@ -512,7 +555,7 @@ impl StructuralPath {
 
     /// Clears every mode's state.
     pub fn reset(&mut self) {
-        self.modes.iter_mut().for_each(Biquad::reset);
+        self.modes.iter_mut().for_each(Biquad64::reset);
     }
 }
 

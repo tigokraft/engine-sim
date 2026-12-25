@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use eframe::egui::{
-    self, Align, ColorImage, Key, Layout, Pos2, Rect, RichText, UiBuilder, Vec2,
-};
+use eframe::egui::{self, Align, ColorImage, Key, Layout, Pos2, Rect, RichText, UiBuilder, Vec2};
+use rust_engine_sim::audio::listening::AcousticEnvironment;
 use rust_engine_sim::audio::AudioScope;
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::vehicle::Gear;
@@ -32,6 +31,7 @@ struct Shot {
 pub struct Bench {
     session: Session,
     presets: Vec<&'static str>,
+    environments: Vec<String>,
     telemetry: Telemetry,
     audio_status: String,
     /// The tap on the rendered sound, once a stream has opened.
@@ -57,6 +57,7 @@ impl Bench {
             .iter()
             .map(|preset| preset.name)
             .collect();
+        let environments = AcousticEnvironment::available();
         let after = Duration::from_secs_f64(options.after);
         let shot = options.screenshot.map(|path| Shot {
             path,
@@ -69,6 +70,7 @@ impl Bench {
         Self {
             session,
             presets,
+            environments,
             telemetry: Telemetry::default(),
             audio_status: "audio: starting".to_string(),
             scope: None,
@@ -183,6 +185,7 @@ impl eframe::App for Bench {
 
         let telemetry = &self.telemetry;
         let presets = &self.presets;
+        let environments = &self.environments;
         let audio_status = &self.audio_status;
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -198,6 +201,19 @@ impl eframe::App for Bench {
                 picker_now = egui::ComboBox::is_open(ui.ctx(), picker.response.id);
                 if chosen != telemetry.preset {
                     commands.push(Command::SelectPreset(chosen));
+                }
+                let mut chosen_env = telemetry.acoustic_environment.clone();
+                let env_picker = egui::ComboBox::from_id_salt("environment")
+                    .width(110.0)
+                    .selected_text(telemetry.acoustic_environment.as_str())
+                    .show_ui(ui, |ui| {
+                        for name in environments {
+                            ui.selectable_value(&mut chosen_env, name.clone(), name.as_str());
+                        }
+                    });
+                picker_now |= egui::ComboBox::is_open(ui.ctx(), env_picker.response.id);
+                if chosen_env != telemetry.acoustic_environment {
+                    commands.push(Command::SelectAcousticEnvironment(chosen_env));
                 }
                 if ui.button("Start").on_hover_text("Key E").clicked() {
                     commands.push(Command::StartEngine);

@@ -68,8 +68,26 @@ fn measured_rt60(response: &[f32]) -> f32 {
     (-60.0 / slope) as f32
 }
 
+use crate::audio::listening::AcousticEnvironment;
+
+fn load_room(name: &str) -> Room {
+    AcousticEnvironment::load(name)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .room()
+        .unwrap_or_else(|| panic!("{name} is not a room"))
+        .clone()
+}
+
+fn load_cabin_body() -> Body {
+    AcousticEnvironment::load("cabin")
+        .expect("cabin loads")
+        .cabin_body()
+        .expect("cabin has body")
+        .clone()
+}
+
 fn enclosed() -> [(&'static str, Room); 2] {
-    [("garage", Room::garage()), ("dyno", Room::dyno_cell())]
+    [("garage", load_room("garage")), ("dyno", load_room("dyno"))]
 }
 
 fn solve(room: &Room, ear: [f32; 3]) -> RoomAcoustics {
@@ -255,10 +273,16 @@ fn the_tail_starts_with_what_diffuse_theory_has_still_to_come() {
 fn a_room_never_gains_energy() {
     let pipe = point([0.0, -2.2, 0.35]);
     let driver = Listener::new([-0.37, -0.3, 1.15]);
-    let cabin = RoomAcoustics::cabin(&Room::cabin(), &Body::car(), &[pipe], &driver, FS);
+    let cabin = RoomAcoustics::cabin(
+        &load_room("cabin"),
+        &load_cabin_body(),
+        &[pipe],
+        &driver,
+        FS,
+    );
     let places = enclosed()
         .into_iter()
-        .chain([("street", Room::street())])
+        .chain([("street", load_room("street"))])
         .map(|(name, room)| (name, solve(&room, [1.0, -0.5, 1.2])))
         .chain([("cabin", cabin)]);
     for (name, mut acoustics) in places {
@@ -293,7 +317,7 @@ fn a_room_never_gains_energy() {
 fn inside(body: &Body, band: usize) -> f32 {
     let listener = Listener::new([-0.37, -0.3, 1.15]);
     let pipe = point([0.0, -2.2, 0.35]);
-    let mut acoustics = RoomAcoustics::cabin(&Room::cabin(), body, &[pipe], &listener, FS);
+    let mut acoustics = RoomAcoustics::cabin(&load_room("cabin"), body, &[pipe], &listener, FS);
     solo(&mut acoustics, band);
     impulse_response(&mut acoustics, 24_000)
         .iter()
@@ -305,7 +329,7 @@ fn inside(body: &Body, band: usize) -> f32 {
 fn doubling_the_bodys_mass_takes_six_decibels_off_the_cabin() {
     let sealed = Body {
         leak: 0.0,
-        ..Body::car()
+        ..load_cabin_body()
     };
     let mut heavy = sealed.clone();
     for panel in heavy.faces.iter_mut().flatten() {
@@ -322,7 +346,7 @@ fn doubling_the_bodys_mass_takes_six_decibels_off_the_cabin() {
 fn a_leak_bounds_what_a_heavier_body_can_do() {
     let leaky = Body {
         leak: 1.0e-2,
-        ..Body::car()
+        ..load_cabin_body()
     };
     let mut heavy = leaky.clone();
     for panel in heavy.faces.iter_mut().flatten() {
@@ -338,13 +362,13 @@ fn a_leak_bounds_what_a_heavier_body_can_do() {
 /// bottom.
 #[test]
 fn an_image_path_across_the_car_loses_its_top() {
-    let room = Room::street();
+    let room = load_room("street");
     let source = point([0.0, 1.1, 0.55]);
     let listener = Listener {
         position: [0.0, -4.0, 1.2],
         ear_spacing: 0.0,
     };
-    let energy = |body: Option<(CarBody, usize)>| {
+    let energy = |body: Option<(CarBody, &[bool])>| {
         let mut acoustics = RoomAcoustics::around_body(&room, &[source], body, &listener, FS);
         let mut power = [0.0f32; BANDS];
         for tap in &acoustics.early[0] {
@@ -355,7 +379,10 @@ fn an_image_path_across_the_car_loses_its_top() {
         acoustics.reset();
         power
     };
-    let (bare, shadowed) = (energy(None), energy(Some((CarBody::default(), 0))));
+    let (bare, shadowed) = (
+        energy(None),
+        energy(Some((CarBody::default(), &[false][..]))),
+    );
     let lost = |band: usize| 10.0 * (shadowed[band] / bare[band]).log10();
     assert!(lost(0) < -0.5, "{}", lost(0));
     assert!(lost(5) < lost(0) - 3.0, "{} {}", lost(0), lost(5));

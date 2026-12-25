@@ -202,8 +202,7 @@ fn parse() -> Result<Options> {
 
 fn preset_named(name: &str) -> Result<EnginePreset> {
     if name.ends_with(".toml") {
-        return EnginePreset::from_file(name)
-            .map_err(|error| anyhow::anyhow!("{name}: {error}"));
+        return EnginePreset::from_file(name).map_err(|error| anyhow::anyhow!("{name}: {error}"));
     }
     let catalogue = EnginePreset::catalogue();
     let names: Vec<&str> = catalogue.iter().map(|p| p.name).collect();
@@ -235,19 +234,22 @@ fn renders(
         options.positions.clone()
     };
     let environments = if options.environments.is_empty() {
-        AcousticEnvironment::ALL.to_vec()
+        AcousticEnvironment::available()
+            .into_iter()
+            .map(|name| AcousticEnvironment::load(&name))
+            .collect::<std::result::Result<Vec<_>, _>>()?
     } else {
         options.environments.clone()
     };
     let mut out = Vec::new();
     for &throttle in &options.throttles {
         let script = script(throttle);
-        for &environment in &environments {
+        for environment in &environments {
             for &place in &positions {
                 let mut preset = preset.clone();
                 preset.listening = Listening {
                     position: place.position(&preset)?,
-                    environment,
+                    environment: environment.clone(),
                 };
                 if let Err(refused) = preset.listening.listener(&preset.aperture_positions) {
                     eprintln!("skipped: {refused}");
@@ -263,7 +265,7 @@ fn renders(
                         ..Grid::default()
                     });
                 }
-                let render = plan.render();
+                let render = plan.render()?;
                 let render = Recording {
                     samples: render.samples,
                     channels: render.channels,

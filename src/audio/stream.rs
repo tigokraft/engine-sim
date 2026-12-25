@@ -393,6 +393,7 @@ impl EngineAudio {
         // Refused here as an error, before the synth is asked to build a place
         // that cannot exist.
         config.listening.listener(&config.aperture_positions)?;
+        EngineSynth::check_sources(&config).map_err(|why| anyhow!(why))?;
 
         let host = cpal::default_host();
         let device = host
@@ -799,5 +800,18 @@ mod tests {
         }
         assert_eq!(accepted, 4);
         assert_eq!(dropped, 12);
+    }
+
+    /// Refused before a device is asked for, so this needs none.
+    #[test]
+    fn a_stream_refuses_an_unknown_source_name() {
+        let mut config = SynthConfig::cross_plane_v8(48_000.0);
+        config.group_sources = true;
+        config.sources.insert(
+            "not_a_source".to_string(),
+            crate::audio::SourceOverride::default(),
+        );
+        let refused = EngineAudio::start(config).err().unwrap().to_string();
+        assert!(refused.contains("sources.not_a_source"), "{refused}");
     }
 }

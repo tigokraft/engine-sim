@@ -3316,7 +3316,71 @@ fn every_open_trumpet_has_its_own_place() {
         }
     }
     let synth = EngineSynth::new(config);
-    assert_eq!(synth.propagation.other_intake_paths.len(), 7);
+    assert_eq!(
+        synth
+            .propagation
+            .sources
+            .iter()
+            .filter(|s| s.name.starts_with("intake_"))
+            .count(),
+        8
+    );
+}
+
+/// A block signal shared out over separated positions loses or gains level with
+/// frequency, so each comes from one point: the block's.
+#[test]
+fn each_block_signal_is_one_source_at_the_block() {
+    let cfg = SynthConfig::cross_plane_v8(FS);
+    let block = cfg.aperture_positions.block.map(|x| x as f32);
+    let synth = EngineSynth::new(cfg);
+    for name in ["core_structure", "struck"] {
+        let idx = synth.propagation.source_index(name).expect(name);
+        let aperture = synth.propagation.sources[idx].path.aperture;
+        assert_eq!(aperture.position, block, "{name}");
+        assert_eq!(aperture.facing, [0.0, 0.0, 1.0], "{name}");
+    }
+    for name in synth.source_names() {
+        assert!(
+            !["head_cover", "block_", "sump", "front_cover"]
+                .iter()
+                .any(|part| name.starts_with(part)),
+            "{name} carries a part of a split block signal"
+        );
+    }
+}
+
+#[test]
+fn a_source_override_moves_its_source_and_an_unknown_name_is_refused() {
+    let mut cfg = SynthConfig::cross_plane_v8(FS);
+    cfg.sources.insert(
+        "timing_chain".to_string(),
+        SourceOverride {
+            position: Some([0.1, 1.5, 0.7]),
+            facing: Some([0.0, 1.0, 0.0]),
+            area: Some(0.01),
+        },
+    );
+    let synth = EngineSynth::new(cfg);
+    assert!(synth.validate_sources().is_ok());
+    let idx = synth.propagation.source_index("timing_chain").unwrap();
+    assert_eq!(
+        synth.propagation.sources[idx].path.aperture.position,
+        [0.1, 1.5, 0.7]
+    );
+
+    let mut bad_cfg = SynthConfig::cross_plane_v8(FS);
+    bad_cfg.sources.insert(
+        "not_a_real_source".to_string(),
+        SourceOverride {
+            position: Some([0.0, 0.0, 0.5]),
+            facing: None,
+            area: None,
+        },
+    );
+    let bad_synth = EngineSynth::new(bad_cfg);
+    let err = bad_synth.validate_sources().unwrap_err();
+    assert!(err.contains("not_a_real_source"), "{err}");
 }
 
 /// With a coupled engine it is a solved cylinder's knock that strikes the

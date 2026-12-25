@@ -23,12 +23,14 @@
 pub mod config;
 pub use config::EngineConfig;
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use crate::audio::dsp::EngineSynth;
 use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, EngineControls, ImpulsiveSpec, Induction, MechanicalSpec,
-    SnapshotSource, SynthConfig, WastegateVoicing,
+    SnapshotSource, SourceOverride, SynthConfig, WastegateVoicing,
 };
 use crate::environment::Environment;
 use crate::physics::cam::{CamPhasing, CamSwitch, Switching};
@@ -172,6 +174,8 @@ pub struct EnginePreset {
     pub aperture_positions: AperturePositions,
     /// Where it is heard from.
     pub listening: Listening,
+    /// Optional per-source geometry overrides keyed by source name.
+    pub sources: BTreeMap<String, SourceOverride>,
     /// Whether anti-lag is enabled on lift for this engine.
     pub anti_lag: bool,
     /// Rev limiter intervention mode.
@@ -190,6 +194,49 @@ pub struct EnginePreset {
     /// Default clutch coupling the crank to it.
     pub clutch: Clutch,
 }
+
+/// An engine file and the built-in engine of the same name.
+type CatalogueEntry = (&'static str, fn() -> EnginePreset);
+
+/// The catalogue's engine files, in order, each with the built-in engine that
+/// stands in where the file cannot be read.
+const CATALOGUE: [CatalogueEntry; 17] = [
+    ("engines/inline_4.toml", EnginePreset::inline_four),
+    ("engines/cross_plane_v8.toml", EnginePreset::cross_plane_v8),
+    (
+        "engines/big_cam_chopping_v8.toml",
+        EnginePreset::big_cam_chopping_v8,
+    ),
+    ("engines/flat_plane_v8.toml", EnginePreset::flat_plane_v8),
+    ("engines/v10.toml", EnginePreset::v10),
+    ("engines/v12.toml", EnginePreset::v12),
+    (
+        "engines/2_rotor_wankel.toml",
+        EnginePreset::two_rotor_wankel,
+    ),
+    (
+        "engines/turbo_inline_4.toml",
+        EnginePreset::turbo_inline_four,
+    ),
+    ("engines/twin_turbo_v8.toml", EnginePreset::twin_turbo_v8),
+    (
+        "engines/turbo_inline_6.toml",
+        EnginePreset::turbo_inline_six,
+    ),
+    (
+        "engines/turbodiesel_i4.toml",
+        EnginePreset::turbo_diesel_four,
+    ),
+    ("engines/big_single.toml", EnginePreset::big_single),
+    ("engines/gt3_cup_992.toml", EnginePreset::gt3_cup_992),
+    ("engines/gt3_cup_997.toml", EnginePreset::gt3_cup_997),
+    ("engines/amg_gt3.toml", EnginePreset::amg_gt3),
+    (
+        "engines/ferrari_458_gt3.toml",
+        EnginePreset::ferrari_458_gt3,
+    ),
+    ("engines/r8_lms_gt3.toml", EnginePreset::r8_lms_gt3),
+];
 
 impl EnginePreset {
     /// Total swept volume [m^3].
@@ -232,6 +279,30 @@ impl EnginePreset {
         SnapshotSource::with_induction(block, self.induction)
     }
 
+    /// Refuses a `[sources]` table this engine cannot be played with where it
+    /// is listened to. See [`EngineSynth::check_sources`].
+    pub fn check_sources(&self) -> Result<(), String> {
+        self.check_with(EngineSynth::check_sources)
+    }
+
+    /// The part of [`Self::check_sources`] that holds wherever it is heard.
+    pub(crate) fn check_source_names(&self) -> Result<(), String> {
+        self.check_with(EngineSynth::check_source_names)
+    }
+
+    fn check_with(&self, check: fn(&SynthConfig) -> Result<(), String>) -> Result<(), String> {
+        if self.sources.is_empty() {
+            return Ok(());
+        }
+        let block = self.block(Environment::default());
+        check(&self.synth_config(&block, 48_000.0))
+    }
+
+    /// The engine file the catalogue reads entry `index` from.
+    pub fn catalogue_file(index: usize) -> Option<&'static str> {
+        CATALOGUE.get(index).map(|&(path, _)| path)
+    }
+
     /// The synth configuration for this engine, voiced for its induction and mechanical spec.
     pub fn synth_config(&self, block: &EngineBlock, sample_rate: f32) -> SynthConfig {
         let mut mechanical = self.mechanical;
@@ -253,7 +324,8 @@ impl EnginePreset {
             .with_mechanical(mechanical);
         config.structure = config.structure.with_bore_spacing(self.bore_spacing);
         config.aperture_positions = self.aperture_positions.clone();
-        config.listening = self.listening;
+        config.listening = self.listening.clone();
+        config.sources = self.sources.clone();
         config.car_around_engine = true;
         config
     }
@@ -290,7 +362,9 @@ impl EnginePreset {
 
     /// [`Self::from_file_or`], handing back what it has to say.
     fn from_file_or_complaint(path: &str, fallback: fn() -> Self) -> (Self, Option<String>) {
-        match Self::from_file(path) {
+        // Source names are not checked here: live play does that, and reports
+        // it in place of playing the built-in engine.
+        match Self::read_file(path) {
             Ok(engine) => (engine, None),
             Err(why) => {
                 let absent = why
@@ -310,31 +384,7 @@ impl EnginePreset {
     /// the two inline-fours and the two V8s sit near enough to each other to
     /// hear what a compressor does to a note.
     pub fn catalogue() -> Vec<EnginePreset> {
-        type PresetSource = (&'static str, fn() -> EnginePreset);
-        let engine_files: [PresetSource; 17] = [
-            ("engines/inline_4.toml", Self::inline_four),
-            ("engines/cross_plane_v8.toml", Self::cross_plane_v8),
-            (
-                "engines/big_cam_chopping_v8.toml",
-                Self::big_cam_chopping_v8,
-            ),
-            ("engines/flat_plane_v8.toml", Self::flat_plane_v8),
-            ("engines/v10.toml", Self::v10),
-            ("engines/v12.toml", Self::v12),
-            ("engines/2_rotor_wankel.toml", Self::two_rotor_wankel),
-            ("engines/turbo_inline_4.toml", Self::turbo_inline_four),
-            ("engines/twin_turbo_v8.toml", Self::twin_turbo_v8),
-            ("engines/turbo_inline_6.toml", Self::turbo_inline_six),
-            ("engines/turbodiesel_i4.toml", Self::turbo_diesel_four),
-            ("engines/big_single.toml", Self::big_single),
-            ("engines/gt3_cup_992.toml", Self::gt3_cup_992),
-            ("engines/gt3_cup_997.toml", Self::gt3_cup_997),
-            ("engines/amg_gt3.toml", Self::amg_gt3),
-            ("engines/ferrari_458_gt3.toml", Self::ferrari_458_gt3),
-            ("engines/r8_lms_gt3.toml", Self::r8_lms_gt3),
-        ];
-
-        engine_files
+        CATALOGUE
             .into_iter()
             .map(|(path, fallback)| Self::from_file_or(path, fallback))
             .collect()
@@ -440,6 +490,7 @@ impl EnginePreset {
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_single(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -515,6 +566,7 @@ impl EnginePreset {
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -608,6 +660,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -697,6 +750,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::mid_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -794,6 +848,7 @@ shells: Default::default(),
                 body: None,
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -876,6 +931,7 @@ shells: Default::default(),
                 body: None,
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -989,6 +1045,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::rotary(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1109,6 +1166,7 @@ shells: Default::default(),
                 body: None,
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: true,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1228,6 +1286,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1335,6 +1394,7 @@ shells: Default::default(),
                 body: None,
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::HardCut,
             limiter_cut: LimiterCut::Spark,
@@ -1499,6 +1559,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::front_engine_single(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::HardCut,
             limiter_cut: LimiterCut::Fuel,
@@ -1620,6 +1681,7 @@ shells: Default::default(),
                 body: None,
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1699,6 +1761,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::rear_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1778,6 +1841,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::rear_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1861,6 +1925,7 @@ shells: Default::default(),
                 body: None,
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -1943,6 +2008,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::mid_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -2025,6 +2091,7 @@ shells: Default::default(),
             clutch: Clutch::generic_road_car(),
             aperture_positions: AperturePositions::mid_engine_dual(),
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             anti_lag: false,
             limiter_mode: LimiterMode::RotatingStutter,
             limiter_cut: LimiterCut::Spark,
@@ -2224,9 +2291,11 @@ impl Driveline {
             throttle: 0.0,
             throttle_target: 0.0,
             manual_cut: false,
-            idle_governor: preset
-                .idle_governor
-                .for_engine(preset.inertia, preset.displacement(), preset.idle),
+            idle_governor: preset.idle_governor.for_engine(
+                preset.inertia,
+                preset.displacement(),
+                preset.idle,
+            ),
             idle_hunt: IdleHunt::default(),
             redline: preset.redline,
             idle: preset.idle,
