@@ -156,7 +156,9 @@ fn hump(x: f64) -> f64 {
 fn acoustic_pulse_travels_at_the_speed_of_sound_and_converges_at_second_order() {
     let (x0, distance) = (0.5, 1.0);
     let mut errors = Vec::new();
-    for n in [100, 200, 400, 800] {
+    // Beyond 400 cells the error is the pulse's own steepening, 9e-7, which
+    // the linear reference does not have.
+    for n in [50, 100, 200, 400] {
         let (mut duct, c) = pulse(n, x0);
         let time = distance / c;
         advance(&mut duct, time);
