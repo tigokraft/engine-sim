@@ -2120,4 +2120,33 @@ mod tests {
             "moving source b must change stem b"
         );
     }
+
+    #[test]
+    fn add_sources_preserves_direct_monitoring() {
+        let fs = 48_000.0;
+        let listener = Listener::new([1.5, -1.0, 1.2]);
+        let s0 = PropagationSource::new(
+            "a",
+            Aperture::new([0.0, 0.5, 0.5], 1e-6, [0.0, 1.0, 0.0]),
+            fs,
+            false,
+        );
+        let env = AcousticEnvironment::load("asphalt").unwrap();
+        let m = PropagationModel::from_sources(listener, vec![s0], fs)
+            .with_environment(env)
+            .with_direct_monitoring(true);
+        let s1 = PropagationSource::new(
+            "b",
+            Aperture::new([0.0, -2.0, 0.4], 1e-6, [0.0, -1.0, 0.0]),
+            fs,
+            true,
+        );
+        let m = m.add_sources(vec![s1]);
+        assert_eq!(m.sources.len(), 2);
+        for s in &m.sources {
+            assert!(!s.path.directivity, "{} lost direct monitoring", s.name);
+            assert!(!s.path.diffraction, "{} lost direct monitoring", s.name);
+            assert!(!s.path.ground_reflection, "{} kept ground reflection", s.name);
+        }
+    }
 }
