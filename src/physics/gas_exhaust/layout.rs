@@ -177,3 +177,6 @@ pub fn ducts(built: Built, table: &Table) -> ExhaustDucts {
     let _ = (built, table);
     todo!("piece: exhaust-layout")
 }
+
+#[cfg(test)]
+mod tests;
