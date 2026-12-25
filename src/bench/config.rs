@@ -778,6 +778,17 @@ impl ExhaustConfig {
             let name = |why| format!("exhaust.silencers[{}]: {why}", i + 1);
             let (thickness, material) = silencer.wall_fields();
             Wall::from_file_fields(thickness, material).map_err(name)?;
+            if let SilencerConfig::Catalyst {
+                open_area_ratio: open,
+                ..
+            } = *silencer
+            {
+                if !(open > 0.0 && open <= 1.0) {
+                    return Err(name(format!(
+                        "open_area_ratio must be above 0 and at most 1, not {open}"
+                    )));
+                }
+            }
             if let Some(pipe) = silencer.pipe(self.tailpipe.temperature) {
                 pipe.map_err(name)?;
             }
