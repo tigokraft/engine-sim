@@ -170,14 +170,13 @@ fn a_tighter_lobe_separation_buys_overlap() {
 }
 
 #[test]
-fn overlap_raises_reversion_and_reversion_costs_burn_completeness() {
-    // The first two links of the lope loop, measured rather than asserted:
-    // a wider overlap traps more of last cycle's exhaust, and a charge
-    // with more of last cycle's exhaust in it burns less of its fuel.
+fn overlap_raises_reversion() {
+    // The first link of the lope loop, measured rather than asserted: a wider
+    // overlap traps more of last cycle's exhaust.
     // Same engine, same speed, same throttle — only the cam is re-ground,
     // and it is re-ground with the vocabulary this stage added.
     let dt = 1.0 / 480.0;
-    let residual_at = |extra_duration: f64| -> (f64, f64) {
+    let residual_at = |extra_duration: f64| -> f64 {
         let mut preset = EnginePreset::cross_plane_v8();
         let stock = preset.model.valves;
         let mut wider = stock;
@@ -193,14 +192,7 @@ fn overlap_raises_reversion_and_reversion_costs_burn_completeness() {
         for _ in 0..(8.0 / dt) as usize {
             block.update(dt, 900.0);
         }
-        let residual = block.master.latch.dilution;
-        let wiebe = block
-            .model
-            .combustion
-            .spark()
-            .expect("the cross-plane V8 has spark plugs")
-            .diluted(residual);
-        (residual, 1.0 - (-wiebe.efficiency_parameter).exp())
+        block.master.latch.dilution
     };
 
     // Thirty degrees, not sixty: past this the shut plate stops being the
@@ -212,17 +204,12 @@ fn overlap_raises_reversion_and_reversion_costs_burn_completeness() {
     // it re-pressurises the manifold past the shut throttle altogether
     // and, past around forty-five degrees, actually erodes the residual
     // *fraction* by flooding the cylinder with more trapped mass overall.
-    let (stock_residual, stock_completeness) = residual_at(0.0);
-    let (lopey_residual, lopey_completeness) = residual_at(deg(30.0));
+    let stock_residual = residual_at(0.0);
+    let lopey_residual = residual_at(deg(30.0));
     assert!(
         lopey_residual > stock_residual * 1.05,
         "thirty degrees more overlap must trap meaningfully more residual: \
          {stock_residual:.4} to {lopey_residual:.4}"
-    );
-    assert!(
-        lopey_completeness < stock_completeness,
-        "more residual must cost burn completeness: {stock_completeness:.5} \
-         to {lopey_completeness:.5}"
     );
     assert!(
         stock_residual > 0.0,

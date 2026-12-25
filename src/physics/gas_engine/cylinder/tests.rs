@@ -156,7 +156,7 @@ fn heat_at_constant_volume_raises_the_temperature_by_the_energy_balance() {
     let HeatRelease::Spark(wiebe) = model.combustion else {
         panic!("the default is a spark engine");
     };
-    let burnt = 1.0 - (-wiebe.diluted(x0).efficiency_parameter).exp();
+    let burnt = 1.0 - (-wiebe.efficiency_parameter).exp();
     let heat = fuel * model.fuel_lhv * wiebe.combustion_efficiency * burnt;
     let x1 = x0 + (1.0 - x0) * burnt;
     let mass = cylinder.state().cylinder.mass;

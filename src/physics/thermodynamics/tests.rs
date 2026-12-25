@@ -101,71 +101,6 @@ fn wiebe_rate_peaks_inside_the_burn_window() {
 }
 
 #[test]
-fn an_undiluted_charge_burns_exactly_as_it_did_before_dilution_existed() {
-    // The neutrality half of the dilution model. A cylinder that scavenged
-    // perfectly has nothing inert in it, so nothing about its burn may
-    // move — not by a tolerance, exactly.
-    let wiebe = WiebeProfile::default();
-    assert_eq!(wiebe.diluted(0.0), wiebe);
-    assert_eq!(
-        wiebe.diluted(-1.0),
-        wiebe,
-        "a negative residual is no residual"
-    );
-}
-
-#[test]
-fn a_diluted_charge_burns_slower_and_less_completely() {
-    // Both halves of the claim, against the analytic Wiebe rather than
-    // against a rendered anything. `x_b` at the end of the nominal burn is
-    // `1 - exp(-a)` by construction, so the completeness is readable
-    // straight off the efficiency parameter.
-    let wiebe = WiebeProfile::default();
-    let clean = 1.0 - (-wiebe.efficiency_parameter).exp();
-
-    let mut previous_completeness = clean;
-    let mut previous_duration = wiebe.duration;
-    for residual in [0.05, 0.10, 0.20, 0.30] {
-        let diluted = wiebe.diluted(residual);
-        let completeness = 1.0 - (-diluted.efficiency_parameter).exp();
-        assert!(
-            completeness < previous_completeness,
-            "burn completeness must fall with residual: {completeness:.4} at \
-             {residual} is not under {previous_completeness:.4}"
-        );
-        assert!(
-            diluted.duration > previous_duration,
-            "burn duration must rise with residual: {:.1} deg at {residual} is \
-             not over {:.1} deg",
-            diluted.duration.to_degrees(),
-            previous_duration.to_degrees()
-        );
-        previous_completeness = completeness;
-        previous_duration = diluted.duration;
-    }
-
-    // At the dilution limit the flame is a misfire rather than a divide by
-    // zero: a finite, very long burn that consumes almost nothing.
-    let dead = wiebe.diluted(DILUTION_LIMIT);
-    assert!(dead.duration.is_finite() && dead.duration > 4.0 * wiebe.duration);
-    let dead_completeness = 1.0 - (-dead.efficiency_parameter).exp();
-    assert!(
-        dead_completeness < 0.3,
-        "a charge past the dilution limit must barely light: {dead_completeness:.3}"
-    );
-
-    // And the fuel that does not burn is what leaves through the port.
-    // A tenth residual is a percent or two of the charge's fuel going out
-    // unburnt, which is the quantity the backfire voice reads.
-    let lopey = wiebe.diluted(0.10);
-    let unburnt = (-lopey.efficiency_parameter).exp();
-    assert!(
-        (0.005..0.10).contains(&unburnt),
-        "a tenth residual should leave a few per cent of the fuel unburnt, got {unburnt:.4}"
-    );
-}
-
-#[test]
 fn a_stock_ramp_reproduces_the_raised_cosine_it_replaced() {
     // The neutrality proof for the profile parameter. Every preset in the
     // catalogue ships the default ramp, so the lift curve they were
@@ -1147,13 +1082,12 @@ fn burnt_fraction_reaches_the_fresh_charge_without_clamping() {
     st.cylinder.burned_fraction = residual;
     st.latch.fuel_mass = 3e-5;
     st.latch.dilution = residual;
-    let burn = wiebe.diluted(residual);
     let mut highest = 0.0_f64;
-    for _ in 0..(burn.duration.to_degrees() / 0.25).ceil() as usize + 40 {
+    for _ in 0..(wiebe.duration.to_degrees() / 0.25).ceil() as usize + 40 {
         st = solver.substep(&model, &st, omega, deg(0.25), &ports);
         highest = highest.max(st.cylinder.burned_fraction);
     }
-    let expected = 1.0 - (1.0 - residual) * (-burn.efficiency_parameter).exp();
+    let expected = 1.0 - (1.0 - residual) * (-wiebe.efficiency_parameter).exp();
     // The Wiebe rate stops dead at the end of the burn, so the last step is
     // only first-order accurate.
     approx(st.cylinder.burned_fraction, expected, 5e-4);
@@ -1174,7 +1108,7 @@ fn unburnt_remainder_does_not_depend_on_the_frame_rate() {
                 block.update(1.0 / hz, rpm);
             }
             let latch = block.master.latch;
-            // `a` as this cycle's charge dilutes it.
+            // What each Wiebe of this cycle leaves unburnt.
             let expected: f64 = block
                 .model
                 .combustion_of(&latch)

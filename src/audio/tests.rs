@@ -383,16 +383,15 @@ fn spark_cut_puts_fuel_into_the_exhaust() {
 
     let config = SynthConfig::from_block(&block, 48_000.0);
     let latch = block.master.latch;
-    let wiebe = block
+    let wiebe = *block
         .model
         .combustion
         .spark()
-        .expect("the V8 has spark plugs")
-        .diluted(latch.dilution);
+        .expect("the V8 has spark plugs");
 
     // Ignition live: only what the Wiebe never burns reaches the pipe,
-    // `exp(-a)` of the latched fuel, with `a` = 5 lowered by residual gas.
-    // The 2 % covers the ring's sampling of the charge at EVO.
+    // `exp(-a)` of the latched fuel. The 2 % covers the ring's sampling of the
+    // charge at EVO.
     let remainder = (-wiebe.efficiency_parameter).exp() * latch.fuel_mass;
     let burning = source.sample(&block, 4_000.0, dt, EngineControls::wide_open());
     let left = burning.unburnt_fuel_mass as f64;
