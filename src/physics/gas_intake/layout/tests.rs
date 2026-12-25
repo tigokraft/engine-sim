@@ -724,6 +724,15 @@ fn ducts_go_by_the_table() {
     // All five wide open, the filter with them: nothing else ever sets it.
     let network = format!("{:?}", d.network);
     assert_eq!(network.matches("throat: inf").count(), 5);
+    // Each keeps its resistance: none for the throttles, and for the filter
+    // 1000 rayl of medium, ten times the airbox's 0.012 m^2 in pleats.
+    let kept: Vec<f64> = network
+        .split("throat: inf, resistance: ")
+        .skip(1)
+        .map(|rest| rest.split(',').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(kept[..4], [0.0; 4]);
+    close(kept[4], 1.0e3 / 0.12);
     // Made from the far end, listed from the inlet.
     assert_eq!(d.places, [1, 0]);
     assert_eq!(d.chamber, Some(1));
