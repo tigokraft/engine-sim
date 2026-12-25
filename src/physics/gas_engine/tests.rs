@@ -628,3 +628,75 @@ fn pressure_pulses_differ_only_with_scatter_on() {
     assert!(spread(&alike) < 5e-3);
     assert!(spread(&unlike) > 2e-2);
 }
+
+#[test]
+fn cam_phasing_held_where_the_cams_are_changes_nothing() {
+    let held: crate::physics::cam::CamPhasing = toml::from_str(
+        "intake_range_deg = [72.0, 130.0]\n\
+         exhaust_range_deg = [81.0, 129.0]\n\
+         slew_deg_per_s = 200.0\n\
+         rpm = [3000.0]\n\
+         load = [0.5]\n\
+         intake_deg = [[115.0]]\n\
+         exhaust_deg = [[115.0]]\n",
+    )
+    .unwrap();
+    let run_with = |cam: Option<crate::physics::cam::CamPhasing>| {
+        let mut preset = s65();
+        preset.cam_phasing = cam;
+        let mut block = preset.block(Environment::default());
+        for _ in 0..240 {
+            block.update(1.0 / 240.0, 3000.0);
+        }
+        let mut engine = engine(&block, RATE, 3000.0);
+        run(&mut engine, 2);
+        (engine.torque_trace().to_vec(), trapped(&engine))
+    };
+    assert_eq!(run_with(Some(held)), run_with(None));
+}
+
+/// The coupled engine's cams follow the block's a step at a time, and every
+/// cylinder still traps one charge a cycle while they turn.
+#[test]
+fn the_coupled_engine_turns_its_cams_to_the_blocks() {
+    let mut preset = s65();
+    preset.cam_phasing = Some(
+        toml::from_str(
+            "intake_range_deg = [72.0, 130.0]\n\
+             exhaust_range_deg = [81.0, 129.0]\n\
+             slew_deg_per_s = 200.0\n\
+             rpm = [3000.0]\n\
+             load = [0.5]\n\
+             intake_deg = [[90.0]]\n\
+             exhaust_deg = [[100.0]]\n",
+        )
+        .unwrap(),
+    );
+    let mut block = preset.block(Environment::default());
+    let mut engine = engine(&block, RATE, 3000.0);
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, 3000.0);
+    }
+    engine.update(&block);
+    let at = |engine: &GasEngine| {
+        let valves = engine.cylinders()[0].model().valves;
+        [valves.intake_centreline(), valves.exhaust_centreline()]
+    };
+    let start = at(&engine);
+    // Two cycles are 80 ms, in which 200 deg/s turns 16 degrees of the 25.
+    let closed: Vec<u64> = engine.cylinders().iter().map(|c| c.closed()).collect();
+    run(&mut engine, 2);
+    let turned = (start[0] - at(&engine)[0]).to_degrees();
+    let expected = 200.0 * engine.time();
+    assert!(
+        (turned - expected).abs() < 0.1,
+        "{turned} against {expected}"
+    );
+    for (cylinder, before) in engine.cylinders().iter().zip(closed) {
+        let done = cylinder.closed() - before;
+        assert!((1..=3).contains(&done), "{done} closings in two cycles");
+    }
+    run(&mut engine, 5);
+    let [intake, exhaust] = at(&engine).map(f64::to_degrees);
+    assert!((intake - 90.0).abs() < 1e-6 && (exhaust - 100.0).abs() < 1e-6);
+}

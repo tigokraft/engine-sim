@@ -213,6 +213,7 @@ impl EnginePreset {
         block.ecu.limiter_mode = self.limiter_mode;
         block.ecu.limiter_cut_type = self.limiter_cut;
         block.rotary = self.rotary;
+        block.cam = self.cam_phasing.clone();
         for (spec, banks, twin_scroll) in &self.forced_induction {
             block.fit_forced_induction(
                 spec.build(&environment, &self.model.gas),

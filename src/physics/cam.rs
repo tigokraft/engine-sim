@@ -11,6 +11,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::physics::cylinder::{wrap_cycle, CYCLE_ANGLE};
+use crate::physics::thermodynamics::{ValveEvent, ValveTrain};
+
+/// How near an event the crank counts as on it [rad].
+const ON_EVENT: f64 = 1e-6;
+
 /// The phasers of an engine's two cams and the map that commands them,
 /// `[cylinder.cam_phasing]`. Every position in the map is inside its range.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +121,43 @@ impl CamPhasing {
     pub fn slew(&self) -> f64 {
         self.0.slew_deg_per_s.to_radians()
     }
+}
+
+/// Turns each cam of `valves` towards its lobe centre in `target` [rad; intake
+/// after, exhaust before gas-exchange TDC] by no more than `most` radians of
+/// crank angle. Both events of a side shift by the same angle, so its lift at a
+/// fixed crank angle changes by no more than the flank's slope times `most`.
+///
+/// `theta` is the crank angle of the cylinder these valves belong to. A cam
+/// waits, for this one call, where turning it would carry across the crank the
+/// event the solver acts on: the intake's closing, which traps the charge, and
+/// the exhaust's opening. Carried across, that event would be missed or happen
+/// twice. The crank is much the faster, so it has passed by the next call.
+pub fn turn(valves: &mut ValveTrain, target: [f64; 2], most: f64, theta: f64) {
+    let towards = |from: f64, to: f64| {
+        let short = (to - from + 0.5 * CYCLE_ANGLE).rem_euclid(CYCLE_ANGLE) - 0.5 * CYCLE_ANGLE;
+        short.clamp(-most, most)
+    };
+    let intake = towards(valves.intake_centreline(), target[0]);
+    let closing = valves.intake.close_angle();
+    shift(&mut valves.intake, intake, closing, theta);
+    // The exhaust's centre is counted backwards from TDC.
+    let exhaust = -towards(valves.exhaust_centreline(), target[1]);
+    let opening = valves.exhaust.open_angle;
+    shift(&mut valves.exhaust, exhaust, opening, theta);
+}
+
+/// Moves `event` later by `by` radians, unless that takes `edge` across `theta`.
+fn shift(event: &mut ValveEvent, by: f64, edge: f64, theta: f64) {
+    // Less than the rounding of a lobe centre is no movement at all.
+    if by.abs() < 1e-12 {
+        return;
+    }
+    let ahead = if by > 0.0 { theta - edge } else { edge - theta };
+    if wrap_cycle(ahead + ON_EVENT) <= by.abs() + 2.0 * ON_EVENT {
+        return;
+    }
+    event.open_angle = wrap_cycle(event.open_angle + by);
 }
 
 #[cfg(test)]

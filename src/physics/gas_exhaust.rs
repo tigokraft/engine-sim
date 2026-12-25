@@ -280,6 +280,8 @@ impl GasExhaust {
 
     /// Takes the block's state as it now stands.
     pub fn update(&mut self, block: &EngineBlock) {
+        // Where the cam now has it.
+        self.valve = block.model.valves.exhaust;
         self.frame.update(block);
         set_walls(&mut self.ducts, &self.frame);
     }

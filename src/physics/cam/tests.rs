@@ -56,3 +56,76 @@ fn an_engine_file_keeps_its_cam_phasing_and_refuses_a_park_outside_it() {
     preset.model.valves.intake.open_angle += 40f64.to_radians();
     assert!(EnginePreset::from_toml(&preset.to_toml().unwrap()).is_err());
 }
+
+fn centres(valves: &ValveTrain) -> [f64; 2] {
+    [valves.intake_centreline(), valves.exhaust_centreline()]
+}
+
+#[test]
+fn turning_a_cam_shifts_its_lift_curve_by_the_same_angle() {
+    let parked = ValveTrain::default().with_aggressiveness(0.4);
+    let by = 17f64.to_radians();
+    let mut turned = parked;
+    let [intake, exhaust] = centres(&parked);
+    // Intake later, exhaust earlier: the centres are counted from TDC
+    // outwards. The crank is far from both events.
+    turn(&mut turned, [intake + by, exhaust + by], 1.0, 5.0);
+    for degree in 0..720 {
+        let theta = f64::from(degree).to_radians();
+        let later = turned.intake.lift(wrap_cycle(theta + by));
+        let earlier = turned.exhaust.lift(wrap_cycle(theta - by));
+        assert!((later - parked.intake.lift(theta)).abs() < 1e-12);
+        assert!((earlier - parked.exhaust.lift(theta)).abs() < 1e-12);
+    }
+}
+
+/// Crank turning at 2000 rev/min in steps of 100 us, the phasers at 200 deg/s
+/// commanded 40 degrees away: each step's movement stays within the slew, the
+/// lift changes only by what the flank moves in that, the cams arrive after the
+/// 0.2 s it takes, and every cycle meets each acted-on event exactly once.
+#[test]
+fn the_phaser_keeps_its_slew_rate_and_loses_no_event() {
+    let start = centres(&ValveTrain::default());
+    let forty = 40f64.to_radians();
+    for way in [1.0, -1.0] {
+        let mut valves = ValveTrain::default();
+        let target = [start[0] + way * forty, start[1] + way * forty];
+        let (omega, h) = (2000.0 * std::f64::consts::PI / 30.0, 1e-4);
+        let most = 200f64.to_radians() * h;
+        let mut theta = 0.0;
+        let (mut closings, mut openings, mut cycles) = (0, 0, 0.0);
+        let mut arrived = None;
+        for step in 0..6000 {
+            let before = valves;
+            turn(&mut valves, target, most, theta);
+            for (old, new) in centres(&before).iter().zip(centres(&valves)) {
+                assert!((new - old).abs() <= most * (1.0 + 1e-9));
+            }
+            // Steepest a raised cosine of this lift and length gets [m/rad].
+            let flank = std::f64::consts::PI * 0.010 / 240f64.to_radians();
+            let jump = valves.intake.lift(theta) - before.intake.lift(theta);
+            assert!(jump.abs() <= flank * most * 1.001);
+            let end = theta + omega * h;
+            let reached = |target: f64| {
+                let ahead = wrap_cycle(target - theta);
+                ahead > 0.0 && ahead <= omega * h
+            };
+            closings += u32::from(reached(valves.intake.close_angle()));
+            openings += u32::from(reached(valves.exhaust.open_angle));
+            theta = wrap_cycle(end);
+            cycles += omega * h / CYCLE_ANGLE;
+            let there = centres(&valves)
+                .iter()
+                .zip(target)
+                .all(|(a, b)| (a - b).abs() < 1e-9);
+            if there && arrived.is_none() {
+                arrived = Some(f64::from(step + 1) * h);
+            }
+        }
+        let arrived = arrived.expect("never arrived");
+        assert!((arrived - 0.2).abs() < 0.001, "{arrived}");
+        // Ten cycles: one of each event a cycle, give or take the ends.
+        assert!((f64::from(closings) - cycles).abs() < 1.0, "{closings}");
+        assert!((f64::from(openings) - cycles).abs() < 1.0, "{openings}");
+    }
+}

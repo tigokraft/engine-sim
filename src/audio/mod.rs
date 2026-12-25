@@ -66,8 +66,8 @@
 pub mod car_body;
 pub mod dsp;
 pub mod filters;
-pub mod gas_live;
 pub mod gas_force;
+pub mod gas_live;
 pub mod gas_path;
 pub mod ground;
 pub mod impacts;
@@ -223,7 +223,7 @@ impl SnapshotSource {
     /// snapshot-shaping state.
     pub fn with_induction(block: &EngineBlock, _induction: Induction) -> Self {
         Self {
-            evo_angle: block.model.valves.exhaust.open_angle,
+            evo_angle: block.table_origin(),
             inertia: 0.25,
         }
     }
@@ -497,8 +497,8 @@ impl SnapshotSource {
         }
 
         let n_cylinders = block.firing.len().max(1) as f64;
-        let cycle_work = block.cylinder_mean(|ring| ring.indicated_work(block.crankcase_pressure))
-            * n_cylinders;
+        let cycle_work =
+            block.cylinder_mean(|ring| ring.indicated_work(block.crankcase_pressure)) * n_cylinders;
         let mean_indicated_torque = cycle_work / crate::physics::cylinder::CYCLE_ANGLE;
 
         let mut burn_shift = [0.0f32; MAX_CYLINDERS];
@@ -570,7 +570,7 @@ impl SynthConfig {
     /// `theta_master - firing_offset_i`; it therefore reaches EVO when the
     /// master is at `theta_EVO + firing_offset_i`.
     pub fn from_block(block: &EngineBlock, sample_rate: f32) -> Self {
-        let evo = block.model.valves.exhaust.open_angle;
+        let evo = block.table_origin();
         let bank_count = block.firing.bank_count().max(1);
         // A block is as long as its longest bank, whatever the other one does.
         let cylinders_per_bank = (0..bank_count)
