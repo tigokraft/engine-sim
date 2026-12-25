@@ -6,8 +6,8 @@
 //! `h` seconds goes:
 //!
 //! 1. `h` is the shorter of the two networks' stable steps, no more than
-//!    [`MAX_CRANK_STEP`] of crank, cut so that the steps land on every output
-//!    sample;
+//!    [`MAX_CRANK_STEP`] of crank; output samples are resampled from the uneven
+//!    steps, so none has to end on one;
 //! 2. each cylinder with a valve open is predicted at `t + h/2` on the flows of
 //!    the last step, and shown to both networks with its areas there;
 //! 3. both networks advance by `h`, splitting it themselves if they have to;
@@ -17,12 +17,17 @@
 //! Nothing is replayed and nothing is lumped, so what leaves a network enters a
 //! cylinder. Pumping work is inside the cylinders' own `p dV` and nowhere else.
 //!
+//! No two cycles need burn alike: with [`GasEngine::set_scatter`] every charge
+//! is drawn from [`CombustionScatter`] as it is trapped, with the spread its
+//! own cylinder's residual and last IMEP give.
+//!
 //! The crank speed is given; torque is an output. What the control unit decides,
 //! spark, mixture, throttle, boost and wall temperatures, is read from an
 //! [`EngineBlock`] by [`GasEngine::update`]. The gas itself is fixed when the
 //! engine is built: the networks and the cylinders must count energy alike.
 //!
-//! It runs offline and has no caller in the sound path yet.
+//! For its sound the flow also makes noise, with [`GasEngine::set_noise`], and
+//! each mouth tells what it passes and the gas at its lip.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -32,11 +37,13 @@ use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::{DuctError, End, Gas};
 use crate::physics::gas_exhaust::build::{self as exhaust_build, Ambient, ExhaustDucts, Grid};
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
+use crate::physics::gas_exhaust::{self, MouthGas, ValveNoise};
 use crate::physics::gas_intake::build::{self as intake_build, IntakeDucts};
 use crate::physics::gas_intake::IntakeFrame;
 use crate::physics::gas_junction::GasNetwork;
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::ValveFlow;
+use crate::physics::scatter::{imep_cov, CombustionScatter};
 
 pub mod cylinder;
 
@@ -48,10 +55,6 @@ pub const MAX_CRANK_STEP: f64 = std::f64::consts::PI / 180.0;
 
 /// Bins of the torque trace over one engine cycle: one a degree.
 pub const TORQUE_BINS: usize = 720;
-
-/// A connecting rod this many strokes long is the stand-in for a rotor, whose
-/// volume is close to a sinusoid. No piston engine has one.
-const ROTOR_ROD_RATIO: f64 = 3.0;
 
 /// Why a block cannot be solved as a coupled engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,32 +98,62 @@ pub struct Balance {
     pub work: f64,
 }
 
+/// One mouth as it stands at the last output sample.
+#[derive(Debug, Clone, Copy)]
+pub struct MouthState {
+    /// [m^2].
+    pub area: f64,
+    /// The gas at its lip, as its load has it.
+    pub gas: MouthGas,
+    /// Volume each second through it [m^3/s], positive outward.
+    pub volume_flow: f64,
+}
+
 /// Mouth flows of one network, resampled to the output rate.
 #[derive(Debug, Clone)]
 struct Mouths {
     ducts: Vec<usize>,
     outlets: Vec<OutletResampler>,
     queues: Vec<VecDeque<f64>>,
+    /// The same for the volume each mouth passes, and the latest sample of it.
+    volume_outlets: Vec<OutletResampler>,
+    volume_queues: Vec<VecDeque<f64>>,
+    volume: Vec<f64>,
 }
 
 impl Mouths {
     fn new(ducts: &[usize], sample_rate: f64) -> Self {
+        let outlets = vec![OutletResampler::new(sample_rate); ducts.len()];
+        let queues = vec![VecDeque::with_capacity(64); ducts.len()];
         Self {
             ducts: ducts.to_vec(),
-            outlets: vec![OutletResampler::new(sample_rate); ducts.len()],
-            queues: vec![VecDeque::with_capacity(64); ducts.len()],
+            volume_outlets: outlets.clone(),
+            volume_queues: queues.clone(),
+            volume: vec![0.0; ducts.len()],
+            outlets,
+            queues,
         }
     }
 
     fn push(&mut self, network: &GasNetwork, h: f64) {
-        for ((&duct, outlet), queue) in self
-            .ducts
-            .iter()
-            .zip(&mut self.outlets)
-            .zip(&mut self.queues)
-        {
+        for (m, &duct) in self.ducts.iter().enumerate() {
             let mass = network.end_flux((duct, End::Right)).mass;
-            outlet.push(h, mass, |x| queue.push_back(x));
+            // By the face's own density: where hot gas meets cold at the mouth
+            // the mass flow jumps and the velocity does not.
+            let volume = mass / network.duct(duct).end_state(End::Right).density;
+            let queue = &mut self.queues[m];
+            self.outlets[m].push(h, mass, |x| queue.push_back(x));
+            let queue = &mut self.volume_queues[m];
+            self.volume_outlets[m].push(h, volume, |x| queue.push_back(x));
+        }
+    }
+
+    fn state(&self, network: &GasNetwork, mouth: usize) -> MouthState {
+        let duct = network.duct(self.ducts[mouth]);
+        MouthState {
+            area: duct.cell_area(duct.cells() - 1),
+            gas: duct.lip_gas(End::Right),
+            volume_flow: self.volume[mouth],
         }
     }
 
@@ -130,6 +163,9 @@ impl Mouths {
 
     fn pop(&mut self, out: &mut [f64]) {
         for (out, queue) in out.iter_mut().zip(&mut self.queues) {
+            *out = queue.pop_front().unwrap_or(0.0);
+        }
+        for (out, queue) in self.volume.iter_mut().zip(&mut self.volume_queues) {
             *out = queue.pop_front().unwrap_or(0.0);
         }
     }
@@ -152,11 +188,19 @@ pub struct GasEngine {
     alpha: f64,
     crankcase_pressure: f64,
     time: f64,
-    /// Seconds between output samples, and how many have been stepped to.
+    /// Seconds between output samples, and how many have been asked for.
     period: f64,
     ticks: u64,
     max_step: f64,
     cycles: u64,
+    /// Each exhaust valve's jet, whether it is open, and whether the flow
+    /// sounds.
+    jets: Vec<ValveNoise>,
+    open: Vec<bool>,
+    noise: bool,
+    gas: Gas,
+    /// The draws, while the cycles scatter.
+    scatter: Option<CombustionScatter>,
     intake_mouths: Mouths,
     exhaust_mouths: Mouths,
     /// Net mass [kg] and energy [J] in from outside.
@@ -173,8 +217,7 @@ impl GasEngine {
     /// ambient pressure, the crank at zero and not turning. `sample_rate` is
     /// that of the mouth flows [Hz].
     pub fn new(block: &EngineBlock, sample_rate: f64, grid: Grid) -> Result<Self, GasEngineError> {
-        let geometry = block.model.geometry;
-        if geometry.rod_length > ROTOR_ROD_RATIO * geometry.stroke {
+        if block.rotary {
             return Err(GasEngineError::Rotary);
         }
         let gas = Gas::from(block.model.gas.mixture);
@@ -189,8 +232,10 @@ impl GasEngine {
             .iter()
             .map(|c| c.bank as usize % banks_fitted)
             .collect();
-        let exhaust = exhaust_build::build(&block.exhaust, &banks, gas, ambient, grid, false);
-        let intake = intake_build::build(
+        let mut exhaust = exhaust_build::build(&block.exhaust, &banks, gas, ambient, grid, false);
+        let jets = gas_exhaust::add_noise(&mut exhaust, sample_rate, block.firing.len());
+        exhaust.network.set_flow_noise(false);
+        let mut intake = intake_build::build(
             &block.intake_system,
             &block.firing,
             block.bore_spacing,
@@ -199,6 +244,7 @@ impl GasEngine {
             grid,
             !block.forced_induction.is_empty(),
         );
+        intake.network.set_flow_noise(false);
         let cylinders: Vec<GasCylinder> = block
             .firing
             .cylinders
@@ -223,6 +269,11 @@ impl GasEngine {
             ticks: 0,
             max_step: f64::INFINITY,
             cycles: 0,
+            jets,
+            open: vec![false; block.firing.len()],
+            noise: false,
+            gas,
+            scatter: None,
             intake_mouths,
             exhaust_mouths,
             mass_in: 0.0,
@@ -261,6 +312,40 @@ impl GasEngine {
         self.alpha = rpm_per_second * std::f64::consts::PI / 30.0;
     }
 
+    /// Turns the noise the flow makes on or off: the exhaust valves' jets and
+    /// the flow separating inside the pipes. It is off from the start.
+    pub fn set_noise(&mut self, on: bool) {
+        self.noise = on;
+        self.intake.network.set_flow_noise(on);
+        self.exhaust.network.set_flow_noise(on);
+    }
+
+    /// Solves each network on `threads` threads; see
+    /// [`GasNetwork::set_threads`].
+    pub fn set_threads(&mut self, threads: usize) {
+        self.intake.network.set_threads(threads);
+        self.exhaust.network.set_threads(threads);
+    }
+
+    /// Intake mouth `mouth` as of the last sample.
+    pub fn intake_mouth(&self, mouth: usize) -> MouthState {
+        self.intake_mouths.state(&self.intake.network, mouth)
+    }
+
+    /// Tailpipe `mouth` as of the last sample.
+    pub fn exhaust_mouth(&self, mouth: usize) -> MouthState {
+        self.exhaust_mouths.state(&self.exhaust.network, mouth)
+    }
+
+    /// Lets every cycle of every cylinder burn differently, or all alike; they
+    /// are alike from the start. The draws are seeded, the same from the same
+    /// start, and apply from each cylinder's next intake valve close.
+    pub fn set_scatter(&mut self, on: bool) {
+        if on != self.scatter.is_some() {
+            self.scatter = on.then(CombustionScatter::default);
+        }
+    }
+
     /// Caps the outer step [s], to see what its length does to a result.
     pub fn set_max_step(&mut self, seconds: f64) {
         self.max_step = seconds.max(1e-9);
@@ -274,6 +359,17 @@ impl GasEngine {
     /// Seconds solved so far.
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// Crank angle turned since the engine was built [rad].
+    pub fn angle(&self) -> f64 {
+        self.cycles as f64 * CYCLE_ANGLE + self.crank
+    }
+
+    /// How far the mouth flows lag: sample `k`, counting from zero, is the
+    /// engine at `k / sample_rate - delay()` seconds [s].
+    pub fn delay(&self) -> f64 {
+        OutletResampler::new(1.0 / self.period).delay()
     }
 
     /// Engine cycles, 720 degrees of crank, completed.
@@ -343,17 +439,19 @@ impl GasEngine {
 
     /// Runs the engine until the next output sample is complete and writes the
     /// mass flow of each intake mouth and each tailpipe [kg/s], positive
-    /// outward.
+    /// outward. After an error the engine is no longer whole and is to be
+    /// dropped.
     pub fn next_sample(
         &mut self,
         intake: &mut [f64],
         exhaust: &mut [f64],
     ) -> Result<(), DuctError> {
         // With no mouth at all there is nothing to wait for but the time.
-        let asked = self.ticks + 1;
+        self.ticks += 1;
+        let until = self.ticks as f64 * self.period;
         while self.intake_mouths.waiting()
             || self.exhaust_mouths.waiting()
-            || (self.mouths() == (0, 0) && self.ticks < asked)
+            || (self.mouths() == (0, 0) && self.time < until)
         {
             self.step()?;
         }
@@ -373,19 +471,8 @@ impl GasEngine {
         if self.omega > 0.0 {
             h = h.min(MAX_CRANK_STEP / self.omega);
         }
-        // Equal parts of what is left to the next sample, so that no sliver of
-        // a step is left in front of it.
-        let tick = (self.ticks + 1) as f64 * self.period;
-        let left = tick - self.time;
-        let parts = (left / h).ceil().max(1.0);
-        h = left / parts;
         self.couple(h)?;
-        if parts <= 1.0 {
-            self.ticks += 1;
-            self.time = tick;
-        } else {
-            self.time += h;
-        }
+        self.time += h;
         Ok(())
     }
 
@@ -404,8 +491,32 @@ impl GasEngine {
                 self.intake.network.set_cylinder(valves[0], seen);
                 self.exhaust.network.set_cylinder(valves[1], seen);
             }
+            let mut fluctuation = 0.0;
+            if outlet > 0.0 {
+                if !self.open[i] {
+                    self.open[i] = true;
+                    self.jets[i].opened(self.time);
+                }
+                if self.noise {
+                    let (state, lift) = cylinder.at_exhaust_valve(h, omega);
+                    fluctuation = self.jets[i].fluctuation(
+                        &self.exhaust,
+                        i,
+                        self.gas,
+                        state,
+                        lift,
+                        self.time,
+                        self.period,
+                    );
+                }
+            } else if self.open[i] {
+                self.open[i] = false;
+                self.jets[i].shut();
+            }
             self.intake.network.set_valve_area(valves[0], inlet);
-            self.exhaust.network.set_valve_area(valves[1], outlet);
+            self.exhaust
+                .network
+                .set_valve_area(valves[1], outlet * (1.0 + fluctuation));
         }
 
         self.intake.network.step(h)?;
@@ -422,7 +533,13 @@ impl GasEngine {
             let geometry = cylinder.model().geometry;
             let volume = geometry.safe_volume(cylinder.state().cylinder.theta);
             let done = cylinder.totals().work;
+            let closed = cylinder.closed();
             cylinder.advance(h, omega, flows.0, flows.1);
+            if let Some(scatter) = &mut self.scatter {
+                if cylinder.closed() != closed {
+                    scatter_charge(scatter, i, cylinder, omega);
+                }
+            }
             work += cylinder.totals().work - done;
             swept += geometry.safe_volume(cylinder.state().cylinder.theta) - volume;
         }
@@ -482,6 +599,32 @@ impl GasEngine {
             }
         }
     }
+}
+
+/// Draws the burn of the charge cylinder `i` has just trapped, from that
+/// charge's residual and the IMEP of the cycle before it.
+fn scatter_charge(
+    scatter: &mut CombustionScatter,
+    i: usize,
+    cylinder: &mut GasCylinder,
+    omega: f64,
+) {
+    let Some(last) = cylinder.last_cycle().copied() else {
+        return;
+    };
+    let model = cylinder.model();
+    let cov = if model.fuel_cut || model.misfire {
+        0.0
+    } else {
+        imep_cov(last.imep, cylinder.tally().residual)
+    };
+    scatter.draw(i, cov);
+    cylinder.scatter_burn(
+        scatter.burn_shift(i),
+        scatter.burn_scale(i),
+        scatter.deviation(i),
+        omega,
+    );
 }
 
 #[cfg(test)]

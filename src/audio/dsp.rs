@@ -93,7 +93,7 @@ use crate::audio::filters::{
 };
 use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_force::{crossover_hz, read_spline, spline, Crossover, LowBand};
-use crate::audio::gas_path::{GasPath, IntakePath, BLOCK_PASCALS, PASCALS_PER_UNIT};
+use crate::audio::gas_path::{EnginePath, GasPath, IntakePath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::impacts::{
     drive_points, Casting, CastingRadiator, ValveImpacts, ValveSize, BORE_CENTRE,
     POINTS_PER_CYLINDER,
@@ -3401,6 +3401,8 @@ pub struct EngineSynth {
     gas: Option<GasPath>,
     /// The solved intake, which then plays in place of `intake_network`.
     gas_intake: Option<IntakePath>,
+    /// The coupled engine, which then plays both sets of mouths.
+    engine_path: Option<EnginePath>,
     /// The same solved on another thread as the engine runs, crossfaded with
     /// the waveguide's.
     live: Slot,
@@ -3745,6 +3747,7 @@ impl EngineSynth {
             tailpipe_pressures: vec![0.0; config.bank_count],
             gas: None,
             gas_intake: None,
+            engine_path: None,
             live: Slot::default(),
             live_intake: 0.0,
             pops: [0.0; MAX_BANKS],
@@ -4031,6 +4034,9 @@ impl EngineSynth {
         }
         if let Some(intake) = &mut self.gas_intake {
             intake.tune();
+        }
+        if let Some(path) = &mut self.engine_path {
+            path.tune();
         }
         self.mechanical
             .tune(&self.snapshot, cycle_hz, self.config.cylinders.len());
@@ -4519,7 +4525,16 @@ impl EngineSynth {
         );
 
         let exhaust_level = self.exhaust_level.next_value();
-        if let Some(gas) = &mut self.gas {
+        if let Some(path) = &mut self.engine_path {
+            path.step(
+                turned,
+                &mut self.tailpipe_pressures,
+                &mut self.intake_mouths,
+            );
+            for tp in &mut self.tailpipe_pressures {
+                *tp *= exhaust_level;
+            }
+        } else if let Some(gas) = &mut self.gas {
             gas.step(cycle_hz, &mut self.tailpipe_pressures);
             for tp in &mut self.tailpipe_pressures {
                 *tp *= exhaust_level;
@@ -4611,9 +4626,10 @@ impl EngineSynth {
             + blow_off
             + wastegate
             + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
+        let solved = self.engine_path.as_ref().is_some_and(|p| p.mouths().0 > 0);
         if let Some(intake) = &mut self.gas_intake {
             intake.step(cycle_hz, &mut self.intake_mouths);
-        } else {
+        } else if !solved {
             self.intake_network.step(&self.intake_excitations);
             let intake_gain = self.intake_gain.unwrap_or(self.config.intake_level as f32);
             for (out, &mouth) in self
@@ -4704,6 +4720,35 @@ impl EngineSynth {
         self.gas_intake = Some(intake);
     }
 
+    /// Plays the exhaust and the intake from the coupled engine from here on;
+    /// [`Self::update_gas_exhaust`] then feeds it. The synth takes up the speed
+    /// the path was primed at, and its crank the solved one's place.
+    /// Behind a compressor the intake stays the linear one. Offline renders
+    /// only.
+    ///
+    /// # Panics
+    ///
+    /// If it was built for an engine with other intake mouths than this
+    /// synth's.
+    pub fn set_engine_path(&mut self, path: EnginePath) {
+        let (intake, _) = path.mouths();
+        if intake > 0 {
+            assert_eq!(intake, self.intake_mouths.len(), "intake mouths");
+        }
+        self.cycle_hz.snap((path.engine().rpm() / 120.0) as f32);
+        self.phase_fixed = (path.crank_phase() * f64::from(PHASE_ONE)) as u32;
+        self.block_gain = BLOCK_PASCALS;
+        let pascals = self.intake_network.pascals(self.config.sample_rate);
+        self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
+        self.engine_path = Some(path);
+    }
+
+    /// The synth's crank in its cycle, `0..1`, and the coupled engine.
+    #[cfg(test)]
+    pub(crate) fn crank_and_path(&self) -> (f32, Option<&EnginePath>) {
+        (self.cycle_phase(), self.engine_path.as_ref())
+    }
+
     /// Plays a gas exhaust solved on another thread whenever it keeps up.
     ///
     /// The block and the intake move to pascals beside it once it has first
@@ -4724,6 +4769,9 @@ impl EngineSynth {
         if let Some(intake) = &mut self.gas_intake {
             intake.update(block);
         }
+        if let Some(path) = &mut self.engine_path {
+            path.update(block);
+        }
     }
 
     /// Why the gas solver stopped, in the exhaust or the intake, if it did.
@@ -4732,6 +4780,7 @@ impl EngineSynth {
             .as_ref()
             .and_then(GasPath::failure)
             .or_else(|| self.gas_intake.as_ref().and_then(IntakePath::failure))
+            .or_else(|| self.engine_path.as_ref().and_then(EnginePath::failure))
     }
 
     /// Fills an interleaved output buffer.

@@ -1505,6 +1505,8 @@ pub struct Motored {
 pub struct EngineBlock {
     /// Per-cylinder physics.
     pub model: CylinderModel,
+    /// A Wankel mapped onto cylinders, from the preset's data.
+    pub rotary: bool,
     /// Firing arrangement.
     pub firing: FiringOrder,
     /// RK4 solver with its watchdog and angular budget.
@@ -1654,6 +1656,7 @@ impl EngineBlock {
 
         Self {
             model,
+            rotary: false,
             firing: firing.clone(),
             solver: Rk4Solver::default(),
             master,

@@ -6,8 +6,7 @@
 //! cargo run --release --example gas_engine -- --preset engines/v12.toml --rpm 3000,6000
 //! ```
 //!
-//! `--rate HZ` sets the rate of the mouth flows, which the solver's step lands
-//! on.
+//! `--rate HZ` sets the rate of the mouth flows.
 
 use std::env;
 

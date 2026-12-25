@@ -15,10 +15,11 @@ use anyhow::{Context, Result};
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
-use crate::audio::gas_path::{GasPath, IntakePath};
+use crate::audio::gas_path::{EnginePath, GasPath, IntakePath};
 use crate::audio::{Induction, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
+use crate::physics::gas_engine::GasEngineError;
 use crate::physics::gas_exhaust::build::Grid;
 
 /// Physics updates per second.
@@ -100,8 +101,13 @@ impl<'a> RenderPlan<'a> {
         }
     }
 
-    /// Plays the exhaust, and a naturally aspirated engine's intake, from the
-    /// gas solver on `grid`.
+    /// Plays the exhaust and the intake from the gas solver on `grid`: the
+    /// coupled engine ([`EnginePath`]), every cylinder its own, with the intake
+    /// of a boosted one still the linear model's.
+    ///
+    /// A rotary engine ([`EngineBlock::rotary`](crate::physics::engine_block::EngineBlock::rotary))
+    /// has no cylinders to couple and falls back on the one-way paths,
+    /// [`GasPath`] and, unboosted, [`IntakePath`].
     pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
         self.gas_exhaust = Some(grid);
         self
@@ -166,11 +172,19 @@ impl<'a> RenderPlan<'a> {
         config.car_around_engine = self.car_around_engine;
         let mut synth = EngineSynth::new(config);
         if let Some(grid) = self.gas_exhaust {
-            synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
-            // The solved intake with it, where the engine has a mouth to solve
-            // for; live play keeps the linear one.
-            if let Some(intake) = IntakePath::new(&block, self.sample_rate, grid) {
-                synth.set_gas_intake(intake);
+            match EnginePath::new(&block, self.sample_rate, grid) {
+                Ok(mut path) => {
+                    path.prime(idle);
+                    synth.set_engine_path(path);
+                }
+                Err(GasEngineError::Rotary) => {
+                    synth.set_gas_exhaust(GasPath::new(&block, self.sample_rate, grid));
+                    // The solved intake with it, where the engine has a mouth
+                    // to solve for; live play keeps the linear one.
+                    if let Some(intake) = IntakePath::new(&block, self.sample_rate, grid) {
+                        synth.set_gas_intake(intake);
+                    }
+                }
             }
         }
         // Built from the same induction the synth was, not from the preset's:

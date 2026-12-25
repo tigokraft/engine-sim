@@ -1540,6 +1540,22 @@ impl CycleCombustion {
         &self.mixture
     }
 
+    /// The same burn as one cycle of a scattering engine has it: every stage
+    /// half burned `shift` radians later and `stretch` times as long, and
+    /// `size` times the heat released.
+    pub(crate) fn scattered(mut self, shift: f64, stretch: f64, size: f64) -> Self {
+        for (_, stage) in self.stages.iter_mut().flatten() {
+            // Where a Wiebe is half burned, after its spark.
+            let half = stage.duration
+                * (std::f64::consts::LN_2 / stage.efficiency_parameter)
+                    .powf(1.0 / (stage.form_factor + 1.0));
+            stage.spark_angle = wrap_cycle(stage.spark_angle + shift - (stretch - 1.0) * half);
+            stage.duration *= stretch;
+        }
+        self.efficiency *= size;
+        self
+    }
+
     /// Heat released as `burned` more of the trapped charge's fresh part
     /// burns, a fraction or a rate of it [J, or W].
     pub(super) fn heat(&self, latch: &CycleLatch, lhv: f64, burned: f64) -> f64 {
