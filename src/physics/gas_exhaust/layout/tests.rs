@@ -1074,6 +1074,34 @@ fn shared_muffler() {
     ]);
 }
 
+// What follows a shared muffler keeps its own place in the list, and so its
+// own shell.
+#[test]
+fn silencers_behind_a_shared_muffler_keep_their_shells() {
+    let plain = |length| Silencer::Absorptive {
+        length,
+        area: 2.8e-3,
+        packing_thickness: 0.0,
+        packing_absorption: 0.8,
+    };
+    let mut e = system(vec![muffler(1), plain(0.4), plain(0.3)]);
+    e.shells.silencers = vec![Some(wall(0.001)), Some(wall(0.002)), Some(wall(0.003))];
+    let v = view(&e, &[0, 1], &[0, 1], false);
+    let shells: Vec<_> = v
+        .pipes
+        .iter()
+        .filter_map(|(_, row)| row.shell)
+        .filter_map(|shell| match shell.part {
+            Part::Silencer(i) => Some((i, shell.wall)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shells,
+        [(0, wall(0.001)), (1, wall(0.002)), (2, wall(0.003))]
+    );
+}
+
 // A cut-out drops the silencers, and the crossover has nothing to sit behind.
 #[test]
 fn cutout() {
