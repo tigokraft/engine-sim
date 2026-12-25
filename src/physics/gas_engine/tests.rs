@@ -391,7 +391,6 @@ fn check_engine(height: f64, sealed: bool) -> TopLand {
 /// 100 mm^3 of hot top-land crevice at 1500 rev/min, up to 0.13 by speed. The
 /// band is wider, for an engine that is not theirs.
 #[test]
-#[ignore = "0.26 points against 0.10 to 0.13 published: no post-flame oxidation of crevice charge"]
 fn a_bigger_top_land_costs_the_published_efficiency() {
     let mut loss = 0.0;
     for sealed in [false, true] {
