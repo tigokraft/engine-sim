@@ -349,6 +349,38 @@ impl Render {
 }
 
 // ---------------------------------------------------------------------------
+// Level
+// ---------------------------------------------------------------------------
+
+/// Peak a file that would not fit is turned down to [dBFS].
+const CEILING_DBFS: f64 = -1.0;
+
+/// Sets the level of a finished buffer that no clipper has shaped, and returns
+/// the gain applied [dB], one gain for the whole buffer.
+///
+/// With no gain asked for, a buffer whose peak is over -1 dBFS is turned down to
+/// it and any other is left alone. A gain asked for is applied as it is, unless
+/// it would put the peak over full scale: then the largest gain that fits, to
+/// the hundredth of a decibel below, is applied and returned instead.
+pub fn set_level(samples: &mut [f32], gain_db: Option<f64>) -> f64 {
+    let peak = samples
+        .iter()
+        .filter(|s| s.is_finite())
+        .fold(0.0f32, |peak, s| peak.max(s.abs())) as f64;
+    // Gain that brings the peak to `dbfs`; infinite for a silent buffer.
+    let up_to = |dbfs: f64| dbfs - 20.0 * peak.log10();
+    let applied = match gain_db {
+        Some(asked) => asked.min((up_to(0.0) * 100.0).floor() / 100.0),
+        None => up_to(CEILING_DBFS).min(0.0),
+    };
+    let gain = 10.0f64.powf(applied / 20.0) as f32;
+    for s in samples {
+        *s *= gain;
+    }
+    applied
+}
+
+// ---------------------------------------------------------------------------
 // Continuity
 // ---------------------------------------------------------------------------
 
@@ -620,6 +652,26 @@ mod tests {
     ///
     /// If this ever fails, every order table in `docs/measurements/` becomes a
     /// record of the machine it was taken on rather than of the build.
+    #[test]
+    fn a_level_is_turned_down_only_when_it_does_not_fit() {
+        let peak = |s: &[f32]| analyse(s, 1, 48_000.0).peak;
+
+        // 2.0 is +6.0206 dBFS, so reaching -1 dBFS takes 7.0206 dB off.
+        let mut loud = [0.5f32, -2.0, 1.0];
+        let applied = set_level(&mut loud, None);
+        assert!((applied + 7.0206).abs() < 1e-4, "{applied}");
+        assert!((peak(&loud) - 0.8913).abs() < 1e-4);
+
+        let mut quiet = [0.25f32, -0.5];
+        assert_eq!(set_level(&mut quiet, None), 0.0);
+        assert_eq!(quiet, [0.25, -0.5]);
+
+        // Asked for more than fits: -6.0206 dB is the most, floored to -6.03.
+        let mut asked = [0.5f32, -2.0];
+        assert_eq!(set_level(&mut asked, Some(0.0)), -6.03);
+        assert!(peak(&asked) <= 1.0);
+    }
+
     #[test]
     fn two_renders_of_one_script_are_bit_identical() {
         let preset = EnginePreset::inline_four();

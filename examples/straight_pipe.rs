@@ -12,7 +12,7 @@
 //! the output directory, full scale being 200 Pa.
 
 use std::env;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
@@ -20,6 +20,7 @@ use std::thread;
 use anyhow::{anyhow, Context, Result};
 
 use rust_engine_sim::analysis::render::write_wav;
+use rust_engine_sim::analysis::strip::{strip, Case};
 use rust_engine_sim::audio::gas_path::{GasPath, PASCALS_PER_UNIT};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use rust_engine_sim::audio::propagation::{Aperture, PropagationModel};
@@ -27,7 +28,6 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::gas_exhaust::build::Grid;
 use rust_engine_sim::physics::gas_exhaust::GasExhaust;
-use rust_engine_sim::physics::plumbing::Silencer;
 
 const RATE: usize = 48_000;
 const PHYSICS_HZ: usize = 240;
@@ -37,52 +37,6 @@ const SPEEDS: [f64; 4] = [2000.0, 4000.0, 6000.0, 8000.0];
 const OCTAVES: [f64; 8] = [63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
 const DISTANCE: f64 = 0.5;
 const FULL_SCALE: f64 = 200.0;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Case {
-    Shipped,
-    CatalystsOnly,
-    Bare,
-}
-
-impl Case {
-    fn name(self) -> &'static str {
-        match self {
-            Case::Shipped => "shipped",
-            Case::CatalystsOnly => "catalysts",
-            Case::Bare => "bare",
-        }
-    }
-}
-
-/// Replaces silencers by plain pipe of the collector's outlet bore and of
-/// their own length, a catalyst's being its can and both cones.
-fn strip(preset: &mut EnginePreset, case: Case) {
-    if case == Case::Shipped {
-        return;
-    }
-    let outlet = preset.exhaust.collector.outlet_area;
-    let bore = |area: f64| 2.0 * (area / PI).sqrt();
-    for silencer in &mut preset.exhaust.silencers {
-        let length = match silencer {
-            Silencer::Absorptive { length, .. } => *length,
-            Silencer::Catalyst { length, area, .. } if case == Case::Bare => {
-                // As the builder cones it: 15 degrees half angle.
-                let cone = ((bore(*area) - bore(outlet)).abs() / (2.0 * 0.268))
-                    .max(Grid::default().cell_length);
-                *length + 2.0 * cone
-            }
-            Silencer::Catalyst { .. } | Silencer::Straight | Silencer::Pipe(_) => continue,
-            other => panic!("no plain pipe written for {other:?}"),
-        };
-        *silencer = Silencer::Absorptive {
-            length,
-            area: outlet,
-            packing_thickness: 0.0,
-            packing_absorption: 0.0,
-        };
-    }
-}
 
 /// Discrete Fourier transform of any length, by its smallest factor.
 fn fft(x: &[(f64, f64)]) -> Vec<(f64, f64)> {
@@ -158,7 +112,7 @@ struct Measured {
 }
 
 fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) -> Result<Measured> {
-    strip(&mut preset, case);
+    strip(&mut preset, case)?;
     let mut block = preset.block(Environment::default());
     block.throttle = 1.0;
     let dt = 1.0 / PHYSICS_HZ as f64;
@@ -336,7 +290,7 @@ fn main() -> Result<()> {
         .with_context(|| format!("reading {engine}"))?;
     for case in [Case::Shipped, Case::CatalystsOnly, Case::Bare] {
         let mut stripped = preset.clone();
-        strip(&mut stripped, case);
+        strip(&mut stripped, case)?;
         println!("{}: {:?}", case.name(), stripped.exhaust.silencers);
     }
 
