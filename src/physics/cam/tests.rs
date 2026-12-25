@@ -1,5 +1,6 @@
 use super::*;
 use crate::bench::EnginePreset;
+use crate::physics::cylinder::deg;
 
 fn file(extra: &str) -> Result<CamPhasing, toml::de::Error> {
     toml::from_str(&format!(
@@ -128,4 +129,120 @@ fn the_phaser_keeps_its_slew_rate_and_loses_no_event() {
         assert!((f64::from(closings) - cycles).abs() < 1.0, "{closings}");
         assert!((f64::from(openings) - cycles).abs() < 1.0, "{openings}");
     }
+}
+
+fn switch(extra: &str) -> Result<CamSwitch, toml::de::Error> {
+    toml::from_str(&format!(
+        "engage_rpm = 6000.0\nrelease_rpm = 5600.0\n{extra}"
+    ))
+}
+
+/// Longer, taller lobes than the default train's, on other centres.
+fn high_lobes() -> CamSwitch {
+    switch(
+        "intake_high = { open_deg = 690.0, duration_deg = 290.0, lift = 0.012 }\n\
+         exhaust_high = { open_deg = 470.0, duration_deg = 280.0, lift = 0.011 }\n",
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_side_changes_lobe_only_while_both_lobes_are_shut() {
+    let low = ValveTrain::default();
+    let mut fitted = Switching::new(&high_lobes(), low);
+    let high = high_lobes().high(low);
+    for (from, on) in [(low, false), (high, true)] {
+        fitted.commanded = !on;
+        let mut changed = [0, 0];
+        for degree in 0..720 {
+            let theta = deg(f64::from(degree));
+            let (mut valves, mut on_high) = (from, [on; 2]);
+            fitted.change(&mut valves, &mut on_high, theta);
+            let sides = [
+                (from.intake, valves.intake, on_high[0]),
+                (from.exhaust, valves.exhaust, on_high[1]),
+            ];
+            for (side, (before, after, now)) in sides.into_iter().enumerate() {
+                if now == on {
+                    assert_eq!(before, after);
+                } else {
+                    assert_eq!(before.lift(theta), 0.0, "{degree}");
+                    assert_eq!(after.lift(theta), 0.0, "{degree}");
+                    changed[side] += 1;
+                }
+            }
+        }
+        // The high lobe covers the low one on both sides, so the pin slides
+        // wherever the high one is shut, short of its two edges.
+        assert_eq!(changed, [720 - 290 - 1, 720 - 280 - 1]);
+    }
+}
+
+#[test]
+fn the_command_holds_between_release_and_engage() {
+    let mut fitted = Switching::new(&high_lobes(), ValveTrain::default());
+    let mut at = |rpm| {
+        fitted.command(rpm);
+        fitted.commanded
+    };
+    for rpm in [1000.0, 5600.0, 5800.0, 6000.0] {
+        assert!(!at(rpm), "{rpm}");
+    }
+    assert!(at(6001.0));
+    for rpm in [6000.0, 5800.0, 5600.0] {
+        assert!(at(rpm), "{rpm}");
+    }
+    assert!(!at(5599.0));
+    for rpm in [5600.0, 5800.0, 6000.0] {
+        assert!(!at(rpm), "{rpm}");
+    }
+}
+
+#[test]
+fn a_switch_that_cannot_work_does_not_load() {
+    let lobe = "intake_high = { open_deg = 700.0, duration_deg = 280.0, lift = 0.012 }\n";
+    assert!(switch(lobe).is_ok());
+    assert!(switch("").is_err());
+    for (key, value) in [
+        ("duration_deg = 280.0", "duration_deg = 0.0"),
+        ("duration_deg = 280.0", "duration_deg = 720.0"),
+        ("duration_deg = 280.0", "duration_deg = nan"),
+        ("lift = 0.012", "lift = 0.0"),
+        ("lift = 0.012", "lift = inf"),
+        ("open_deg = 700.0", "open_deg = nan"),
+        ("lift = 0.012", "lift = 0.012, ramp = 0.3"),
+    ] {
+        assert!(switch(&lobe.replace(key, value)).is_err(), "{value}");
+    }
+    for (engage, release) in [
+        ("6000.0", "6000.0"),
+        ("6000.0", "6100.0"),
+        ("inf", "5000.0"),
+        ("6000.0", "0.0"),
+        ("6000.0", "nan"),
+    ] {
+        let text = format!("engage_rpm = {engage}\nrelease_rpm = {release}\n{lobe}");
+        assert!(toml::from_str::<CamSwitch>(&text).is_err(), "{text}");
+    }
+}
+
+/// The default train's lobes are 240 degrees: a high one that is open all the
+/// rest of the cycle leaves the pin no moment to slide.
+#[test]
+fn lobes_that_are_never_both_shut_are_refused() {
+    let with = |open: f64, duration: f64| {
+        switch(&format!(
+            "intake_high = {{ open_deg = {open}, duration_deg = {duration}, lift = 0.01 }}\n"
+        ))
+        .unwrap()
+        .check(ValveTrain::default())
+    };
+    // The low intake is open from 700 to 220.
+    assert!(with(220.0, 480.0).is_err());
+    assert!(with(200.0, 520.0).is_err());
+    assert!(with(100.0, 700.0).is_err());
+    assert!(with(220.0, 479.0).is_ok());
+    assert!(with(230.0, 480.0).is_ok());
+    assert!(with(690.0, 710.0).is_ok());
+    assert!(with(700.0, 240.0).is_ok());
 }
