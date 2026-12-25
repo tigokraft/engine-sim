@@ -175,12 +175,7 @@ pub(crate) fn exhaust_cases(mut case: impl FnMut(ExhaustCase)) {
             .iter()
             .map(|c| c.bank as usize % count)
             .collect();
-        let positions: Vec<usize> = (1..=banks.len())
-            .map(|number| {
-                let at = |&n: &u8| usize::from(n) == number;
-                block.firing.sequence.iter().position(at).unwrap()
-            })
-            .collect();
+        let positions = block.firing.positions();
         for open in [false, true] {
             case(ExhaustCase {
                 group: &engine,

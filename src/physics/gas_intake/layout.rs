@@ -38,8 +38,8 @@
 //! - The left end of the airbox duct at the closed end, where one is built,
 //!   gets a [`Kind::Closed`].
 //! - Valve parts are one per cylinder in the order of `firing.cylinders`: side
-//!   intake, port 0, share 1, its `cylinder` the place in `firing.sequence` of
-//!   the number `i + 1`.
+//!   intake, port 0, share 1, its `cylinder` the cylinder's entry in
+//!   `firing.positions()`.
 //! - No runners stated: every cylinder has `from_diameter(0.30, 0.042, 310)`.
 //!   `warm` is the wall temperature of the airbox, else the snorkel, else the
 //!   ambient temperature.
@@ -326,15 +326,7 @@ pub fn layout(
     forced: bool,
 ) -> (Layout, Table) {
     let n = firing.len().max(1);
-    let positions: Vec<usize> = (0..n)
-        .map(|i| {
-            firing
-                .sequence
-                .iter()
-                .position(|&number| usize::from(number) == i + 1)
-                .expect("the sequence names every cylinder")
-        })
-        .collect();
+    let positions = firing.positions();
     let mut p = Parts {
         layout: Layout::default(),
         rows: Vec::new(),
