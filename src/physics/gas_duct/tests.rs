@@ -2,6 +2,8 @@ use super::*;
 use crate::physics::gas_duct::Ideal;
 use crate::physics::thermodynamics::flow_function;
 
+mod loss;
+
 const AIR: Ideal = Ideal {
     gamma: 1.4,
     gas_constant: 287.0,
