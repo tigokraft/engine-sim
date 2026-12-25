@@ -39,7 +39,8 @@
 use crate::physics::gas_duct::{End, GasDuct};
 use crate::physics::gas_exhaust::jet::JetNoise;
 
-/// Loss coefficient of a sharp-edged entry, on the pipe's dynamic head [-].
+/// Loss coefficient of a sharp-edged entry, such as a plain duct end drawing
+/// from the open air, on the pipe's dynamic head [-], Idelchik.
 pub const ENTRY_LOSS: f64 = 0.5;
 
 /// Third octaves in an octave.

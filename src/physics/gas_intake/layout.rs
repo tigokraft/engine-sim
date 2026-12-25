@@ -32,7 +32,7 @@
 //!   airbox. A restriction the old code never sets has resistance 0.
 //! - `open(duct, flanged)` is a radiating mouth on the right end, flanged as
 //!   `trumpet_flanged`, entry loss [`FLARED_ENTRY_LOSS`] if flanged else
-//!   [`PLAIN_ENTRY_LOSS`].
+//!   [`ENTRY_LOSS`].
 //! - A compressor's boundary is a [`Kind::Supply`] at the ambient pressure and
 //!   temperature, on the right end.
 //! - The left end of the airbox duct at the closed end, where one is built,
@@ -67,6 +67,7 @@ use std::f64::consts::PI;
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
 use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::Gas;
+use crate::physics::gas_elements::separation::ENTRY_LOSS;
 use crate::physics::gas_intake::ducts::{DuctInfo, IntakeDucts};
 use crate::physics::pipework::build::{bore, Ambient, Built, Grid};
 use crate::physics::pipework::{
@@ -81,11 +82,7 @@ pub const STUB_CELLS: usize = 2;
 /// chamber beside it.
 pub const MERGE_CELLS: f64 = 2.0;
 
-/// Entry loss coefficient of a plain duct end drawing from the open air [-],
-/// Idelchik.
-pub const PLAIN_ENTRY_LOSS: f64 = 0.5;
-
-/// The same for a flanged or bellmouth end [-], Idelchik.
+/// [`ENTRY_LOSS`] for a flanged or bellmouth end [-], Idelchik.
 pub const FLARED_ENTRY_LOSS: f64 = 0.05;
 
 /// What a part is to [`IntakeDucts`].
@@ -233,7 +230,7 @@ impl Parts {
         let entry_loss = if flanged {
             FLARED_ENTRY_LOSS
         } else {
-            PLAIN_ENTRY_LOSS
+            ENTRY_LOSS
         };
         let part = Kind::Mouth(Mouth {
             flanged,

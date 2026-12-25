@@ -42,17 +42,16 @@
 //!   inlet duct are all left out.
 //! - **Open end**: a mouth in the open air is as long as the pipe, looks into
 //!   the ambient pressure through its radiation load, which stands for the end
-//!   correction, and what comes in loses [`PLAIN_ENTRY_LOSS`] dynamic heads, or
+//!   correction, and what comes in loses [`ENTRY_LOSS`] dynamic heads, or
 //!   [`FLARED_ENTRY_LOSS`] at a trumpet. A mouth inside a box is a plain join,
 //!   with neither.
 
 use crate::audio::intake_voice::{FILTER_MEDIUM_RAYLS, FILTER_PLEAT_RATIO};
 use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::{Boundary, End, Gas, GasDuct, Primitive};
+use crate::physics::gas_elements::separation::ENTRY_LOSS;
 use crate::physics::gas_intake::ducts::{DuctInfo, IntakeDucts};
-use crate::physics::gas_intake::layout::{
-    FLARED_ENTRY_LOSS, MERGE_CELLS, PLAIN_ENTRY_LOSS, STUB_CELLS,
-};
+use crate::physics::gas_intake::layout::{FLARED_ENTRY_LOSS, MERGE_CELLS, STUB_CELLS};
 use crate::physics::gas_junction::{GasNetwork, Port};
 use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::plumbing::{IntakeSystem, PipeSection, ThrottleLayout};
@@ -112,7 +111,7 @@ impl Builder {
             if flanged {
                 FLARED_ENTRY_LOSS
             } else {
-                PLAIN_ENTRY_LOSS
+                ENTRY_LOSS
             },
         );
     }
