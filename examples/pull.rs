@@ -157,11 +157,15 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| String::from("pull.wav"));
     let stems_dir = cli_stems.or_else(|| {
         if config.as_ref().is_some_and(|c| c.stems) {
-            let stem = Path::new(&out)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("pull");
-            Some(format!("{stem}_stems"))
+            let path = Path::new(&out);
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("pull");
+            let dir = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => {
+                    parent.join(format!("{stem}_stems"))
+                }
+                _ => std::path::PathBuf::from(format!("{stem}_stems")),
+            };
+            Some(dir.display().to_string())
         } else {
             None
         }
@@ -216,7 +220,8 @@ fn main() -> Result<()> {
     render.write_wav(Path::new(&out))?;
     if let Some(dir) = &stems_dir {
         render.write_stems(Path::new(dir))?;
-        println!("stems             {dir} ({} files)", render.stems.len());
+        let files = render.stems.len() + usize::from(!render.pre_nonlinear_mix.is_empty());
+        println!("stems             {dir} ({files} files)");
     }
     let report = render.continuity();
 
