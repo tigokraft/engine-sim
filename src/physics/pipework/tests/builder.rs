@@ -724,3 +724,40 @@ fn the_k20a_merge_answers_after_2l_over_c() {
         expected * 1e3
     );
 }
+
+/// A pipe with a bend and nothing else to fit: 90 degrees at 2 bores radius
+/// after 0.1 m of straight loses the same as the duct given that bend by hand.
+#[test]
+fn a_bare_bent_pipe_gets_its_bend() {
+    let bent = PipeSection::from_sections(
+        vec![
+            Section::Straight {
+                length: 0.1,
+                diameter: 0.04,
+            },
+            Section::Bend {
+                diameter: 0.04,
+                radius: 0.08,
+                angle_deg: 90.0,
+                plane_deg: None,
+            },
+        ],
+        800.0,
+    )
+    .unwrap();
+    let mut l = Layout::default();
+    l.pipe("bent", Pipe::new(bent, HOT));
+    closed(&mut l, "bent.a");
+    closed(&mut l, "bent.b");
+    let built = built(&l, 1);
+
+    // 0.1 + 0.08 * pi / 2 = 0.22566 m, 11.3 cells of 20 mm, so 11. The bend
+    // runs from 0.1 m to the end.
+    let mut by_hand = GasNetwork::new(gas());
+    let id = by_hand.add_duct(hand_duct(bent.length, &bent.face_areas(11), HOT));
+    let bends = bent.bends();
+    assert_eq!(bends.len(), 1);
+    assert_eq!((bends[0].from, bends[0].to), (0.1, bent.length));
+    by_hand.add_bend(id, bends[0]);
+    same(&built.network, &by_hand);
+}
