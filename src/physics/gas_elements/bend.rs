@@ -21,8 +21,6 @@ use crate::physics::plumbing::BendSpan;
 #[derive(Debug, Clone)]
 pub(crate) struct Bends {
     duct: usize,
-    /// The cell at the middle of each bend, and its loss coefficient.
-    middles: Vec<(usize, f64)>,
     /// `k / (2 dx)` of each cell [1/m].
     drag: Vec<f64>,
     /// Momentum taken from each cell in a substep, and nothing of the rest
@@ -36,7 +34,6 @@ impl Bends {
         let zeros = vec![0.0; duct.cells()];
         Self {
             duct: id,
-            middles: Vec::new(),
             drag: zeros.clone(),
             momentum: zeros.clone(),
             none: zeros,
@@ -46,8 +43,6 @@ impl Bends {
     /// Spreads a bend's loss over the cells it lies in.
     pub(crate) fn add(&mut self, duct: &GasDuct, bend: BendSpan) {
         let dx = duct.dx();
-        let middle = (0.5 * (bend.from + bend.to) / dx) as usize;
-        self.middles.push((middle.min(duct.cells() - 1), bend.loss));
         for (i, drag) in self.drag.iter_mut().enumerate() {
             let from = (i as f64 * dx).max(bend.from);
             let to = ((i + 1) as f64 * dx).min(bend.to);
@@ -58,11 +53,6 @@ impl Bends {
 
     pub(crate) fn duct(&self) -> usize {
         self.duct
-    }
-
-    /// The cell at the middle of each bend, and its loss coefficient.
-    pub(crate) fn middles(&self) -> &[(usize, f64)] {
-        &self.middles
     }
 
     /// Takes a substep of `h` seconds' momentum from the gas.

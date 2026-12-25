@@ -30,13 +30,6 @@
 //! smallest loss of the orifices the collapse was made from, 1.4, so applying
 //! it here extrapolates. Flow leaving a tube makes a free jet instead, which
 //! has no force on a pipe and is not this source.
-//!
-//! A bend sounds as the same source at the middle of its arc, with `C_L` the
-//! bend's own loss coefficient, following the flow whichever way it runs. A
-//! smooth bend's 0.1 to 0.3 is further still below the collapse's 1.4, so this
-//! extrapolates more. Note what the formula does there: as `C_L` goes to zero
-//! `sigma` goes to one and the force to `rho A U^2`, not to nothing, so the
-//! level of a gentle bend is set by the flow far more than by the bend.
 
 use crate::physics::gas_duct::{End, GasDuct};
 use crate::physics::gas_exhaust::jet::JetNoise;
@@ -62,39 +55,23 @@ pub fn source_strength(strouhal: f64) -> f64 {
 /// with gas of `density` [kg/m^3] at `speed` [m/s] entering a pipe of `area`
 /// [m^2] [N^2].
 pub fn force_mean_square(frequency: f64, density: f64, speed: f64, area: f64) -> f64 {
-    loss_force_mean_square(ENTRY_LOSS, frequency, density, speed, area)
-}
-
-/// [`force_mean_square`] for a constriction of loss coefficient `loss` on the
-/// pipe's dynamic head [N^2].
-pub fn loss_force_mean_square(
-    loss: f64,
-    frequency: f64,
-    density: f64,
-    speed: f64,
-    area: f64,
-) -> f64 {
     if speed <= 0.0 {
         return 0.0;
     }
-    let sigma = openness(loss);
+    let sigma = openness(ENTRY_LOSS);
     let force = density * area * speed * speed / sigma;
     let width = (4.0 * area * sigma / std::f64::consts::PI).sqrt();
     let strouhal = frequency * sigma * width / speed;
     THIRDS * 2.0 * source_strength(strouhal) * force * force
 }
 
-/// One such entry or bend: a seeded random force on one cell of a duct.
+/// One such entry: a seeded random force on one cell of a duct.
 #[derive(Debug, Clone)]
 pub(crate) struct Separation {
     duct: usize,
     cell: usize,
     /// Which way along the duct flow entering it goes.
     inward: f64,
-    /// Flow the other way sounds too, as through a bend.
-    either_way: bool,
-    /// Loss coefficient [-].
-    loss: f64,
     noise: JetNoise,
     period: f64,
     /// The last two samples of the force [N] and when the later falls [s].
@@ -127,21 +104,10 @@ impl Separation {
             duct,
             cell,
             inward,
-            either_way: false,
-            loss: ENTRY_LOSS,
             noise: JetNoise::new(sample_rate, seed),
             period: 1.0 / sample_rate,
             force: [0.0; 2],
             at: 0.0,
-        }
-    }
-
-    /// A bend of loss coefficient `loss` whose middle is in `cell`.
-    pub(crate) fn bend(duct: usize, cell: usize, loss: f64, sample_rate: f64, seed: u32) -> Self {
-        Self {
-            either_way: true,
-            loss,
-            ..Self::at_cell(duct, cell, 1.0, sample_rate, seed)
         }
     }
 
@@ -155,15 +121,10 @@ impl Separation {
         while time >= self.at {
             let w = duct.cell(self.cell);
             let area = duct.cell_area(self.cell);
-            let speed = if self.either_way {
-                w.velocity.abs()
-            } else {
-                self.inward * w.velocity
-            };
-            let loss = self.loss;
+            let speed = self.inward * w.velocity;
             let next = self
                 .noise
-                .next_by_band(|f| loss_force_mean_square(loss, f, w.density, speed, area));
+                .next_by_band(|f| force_mean_square(f, w.density, speed, area));
             self.force = [self.force[1], next];
             self.at += self.period;
         }

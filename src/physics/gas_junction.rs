@@ -424,14 +424,7 @@ impl GasNetwork {
             .add_entry_noise(duct, &self.ducts[duct], end, sample_rate, seed);
     }
 
-    /// Makes the flow through every bend already fitted sound, its noise made
-    /// at `sample_rate`.
-    pub fn add_bend_noise(&mut self, sample_rate: f64, seed: u32) {
-        self.elements.add_bend_noise(sample_rate, seed);
-    }
-
-    /// Turns the entries' and the bends' noise off or on; it is on from the
-    /// start.
+    /// Turns the entries' noise off or on; it is on from the start.
     pub fn set_flow_noise(&mut self, on: bool) {
         self.elements.set_flow_noise(on);
     }
