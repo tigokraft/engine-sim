@@ -3332,23 +3332,64 @@ fn every_open_trumpet_has_its_own_place() {
 
 #[test]
 fn split_block_preserves_total_radiated_power() {
-    let core_power: f32 = CORE_SHARES.iter().map(|(_, s)| s.sqrt().powi(2)).sum();
+    let core_sum: f32 = CORE_SHARES.iter().map(|(_, s)| *s).sum();
     assert!(
-        (core_power - 1.0).abs() < 1.0e-6,
-        "CORE_SHARES power sum = {core_power}"
+        (core_sum - 1.0).abs() < 1.0e-6,
+        "CORE_SHARES linear sum = {core_sum}"
     );
     for banks in [1usize, 2, 4] {
-        let head_w = (STRUCK_SHARES[0].1 / banks as f32).sqrt();
-        let rest: f32 = STRUCK_SHARES[1..]
-            .iter()
-            .map(|(_, s)| s.sqrt().powi(2))
-            .sum();
-        let total = banks as f32 * head_w * head_w + rest;
+        let head_w = STRUCK_SHARES[0].1 / banks as f32;
+        let rest: f32 = STRUCK_SHARES[1..].iter().map(|(_, s)| *s).sum();
+        let total = banks as f32 * head_w + rest;
         assert!(
             (total - 1.0).abs() < 1.0e-6,
-            "STRUCK_SHARES power sum ({banks} banks) = {total}"
+            "STRUCK_SHARES linear sum ({banks} banks) = {total}"
         );
     }
+
+    let far_rms = |group_sources: bool| {
+        let mut cfg = SynthConfig::cross_plane_v8(FS);
+        cfg.exhaust_level = 0.0;
+        cfg.intake_level = 0.0;
+        cfg.car_around_engine = false;
+        cfg.group_sources = group_sources;
+        cfg.listening.position = crate::audio::listening::ListeningPosition::Trackside;
+        if !group_sources {
+            let block = cfg.aperture_positions.block;
+            let same_place = SourceOverride {
+                position: Some(block),
+                facing: Some([0.0, 0.0, 1.0]),
+                area: None,
+            };
+            for name in [
+                "head_cover_0",
+                "head_cover_1",
+                "block_left",
+                "block_right",
+                "sump",
+                "front_cover",
+                "injector",
+                "timing_chain",
+                "gear_whine",
+                "accessory",
+                "starter",
+            ] {
+                cfg.sources.insert(name.to_string(), same_place.clone());
+            }
+        }
+        let mut synth = EngineSynth::new(cfg);
+        synth.exhaust_level.snap(0.0);
+        synth.set_snapshot(&loaded_snapshot());
+        render(&mut synth, 24_000);
+        rms(&render(&mut synth, 48_000))
+    };
+    let split = far_rms(false);
+    let grouped = far_rms(true);
+    let diff_db = 20.0 * (split / grouped).log10();
+    assert!(
+        diff_db.abs() < 0.01,
+        "split block far-field RMS {split:.6} differs from grouped {grouped:.6} by {diff_db:+.4} dB"
+    );
 
     let mut cfg = SynthConfig::cross_plane_v8(FS);
     cfg.sources.insert(
