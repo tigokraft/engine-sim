@@ -99,7 +99,7 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow!("{e}"))
         .with_context(|| format!("reading {engine}"))?;
     strip(&mut preset, case)?;
-    preset.listening = listening;
+    preset.listening = listening.clone();
     listening.listener(&preset.aperture_positions)?;
     let to = to.unwrap_or(preset.redline);
     if to <= from {

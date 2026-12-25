@@ -29,10 +29,10 @@ use std::f32::consts::PI;
 
 use crate::audio::car_body::{CarBody, DiffractionFilter, Radiators, MAX_ARRIVALS};
 use crate::audio::filters::{DelayLine, OnePole};
-use crate::audio::ground::{SoftGround, GRASS_FLOW_RESISTIVITY};
-use crate::audio::listening::AcousticEnvironment;
+use crate::audio::ground::SoftGround;
+use crate::audio::listening::{AcousticEnvironment, EnvironmentKind, GroundSpec};
 use crate::audio::reflections::RoomAcoustics;
-use crate::audio::room::{Body, Room};
+use crate::audio::room::Room;
 
 /// Speed of sound in ambient air at reference conditions (20 °C, 101.3 kPa) [m/s].
 pub const SPEED_OF_SOUND_AIR: f32 = 343.2;
@@ -1074,7 +1074,7 @@ impl PropagationModel {
                 path
             })
             .collect();
-        match self.environment {
+        match self.environment.clone() {
             Some(environment) => self.with_environment(environment),
             None => self,
         }
@@ -1098,37 +1098,54 @@ impl PropagationModel {
             .map(|path| path.aperture)
             .collect();
         let body = self.body.map(|body| (body, self.tailpipe_paths.len()));
-        let room = |room: Room| {
+        let room = |room: &Room| {
             Surroundings::Room(Box::new(RoomAcoustics::around_body(
-                &room,
+                room,
                 &sources,
                 body,
                 &self.listener,
                 sample_rate,
             )))
         };
-        self.surroundings = match environment {
-            AcousticEnvironment::Asphalt => None,
-            AcousticEnvironment::Grass => Some(Surroundings::Ground(Box::new(SoftGround::new(
-                &sources,
-                &self.listener,
-                GRASS_FLOW_RESISTIVITY,
-                sample_rate,
-            )))),
-            AcousticEnvironment::Garage => Some(room(Room::garage())),
-            AcousticEnvironment::Dyno => Some(room(Room::dyno_cell())),
-            AcousticEnvironment::Street => Some(room(Room::street())),
-            AcousticEnvironment::Cabin => Some(Surroundings::Room(Box::new(RoomAcoustics::cabin(
-                &Room::cabin(),
-                &Body::car(),
-                &sources,
-                &self.listener,
-                sample_rate,
-            )))),
+        let (surroundings, path_ground, direct_path) = match &environment.spec().kind {
+            EnvironmentKind::Open {
+                ground: GroundSpec::Rigid,
+            } => (None, true, true),
+            EnvironmentKind::Open {
+                ground: GroundSpec::Porous { flow_resistivity },
+            } => (
+                Some(Surroundings::Ground(Box::new(SoftGround::new(
+                    &sources,
+                    &self.listener,
+                    *flow_resistivity,
+                    sample_rate,
+                )))),
+                false,
+                true,
+            ),
+            EnvironmentKind::Box {
+                room: r,
+                cabin: None,
+            } => (Some(room(r)), false, true),
+            EnvironmentKind::Box {
+                room: r,
+                cabin: Some(cabin_body),
+            } => (
+                Some(Surroundings::Room(Box::new(RoomAcoustics::cabin(
+                    r,
+                    cabin_body,
+                    &sources,
+                    &self.listener,
+                    sample_rate,
+                )))),
+                false,
+                false,
+            ),
         };
+        self.surroundings = surroundings;
         self.environment = Some(environment);
-        self.path_ground = environment == AcousticEnvironment::Asphalt;
-        self.direct_path = environment != AcousticEnvironment::Cabin;
+        self.path_ground = path_ground;
+        self.direct_path = direct_path;
         self.set_direct_monitoring(false);
         self
     }
@@ -1925,7 +1942,8 @@ mod tests {
     #[test]
     fn open_air_over_asphalt_is_the_model_as_it_was_to_the_bit() {
         let mut plain = model(Listener::default());
-        let mut placed = model(Listener::default()).with_environment(AcousticEnvironment::Asphalt);
+        let asphalt = AcousticEnvironment::load("asphalt").unwrap();
+        let mut placed = model(Listener::default()).with_environment(asphalt);
         let (a, b) = (drive(&mut plain, 4_096), drive(&mut placed, 4_096));
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(
@@ -1937,9 +1955,10 @@ mod tests {
 
     #[test]
     fn every_environment_sounds_and_then_dies_away() {
-        for environment in AcousticEnvironment::ALL {
+        for name in AcousticEnvironment::available() {
+            let environment = AcousticEnvironment::load(&name).unwrap();
             let listener = Listener::new([-0.37, -0.3, 1.15]);
-            let mut model = model(listener).with_environment(environment);
+            let mut model = model(listener).with_environment(environment.clone());
             let response = drive(&mut model, 48_000);
             assert!(response.iter().all(|s| s.0.is_finite() && s.1.is_finite()));
             assert!(
@@ -1957,11 +1976,8 @@ mod tests {
         let pipe = model(listener).tailpipe_paths[0].aperture;
         let nearest = distance(pipe.position, listener.ears().0);
         let arrival = (nearest / SPEED_OF_SOUND_AIR * 48_000.0) as usize;
-        for environment in [
-            AcousticEnvironment::Garage,
-            AcousticEnvironment::Dyno,
-            AcousticEnvironment::Street,
-        ] {
+        for name in ["garage", "dyno", "street"] {
+            let environment = AcousticEnvironment::load(name).unwrap();
             let response = drive(&mut model(listener).with_environment(environment), 2_000);
             let first = response
                 .iter()
@@ -1969,7 +1985,7 @@ mod tests {
                 .expect("something arrives");
             assert!(
                 first.abs_diff(arrival) <= 2,
-                "{environment}: {first} against {arrival}"
+                "{name}: {first} against {arrival}"
             );
         }
     }

@@ -253,7 +253,7 @@ impl EnginePreset {
             .with_mechanical(mechanical);
         config.structure = config.structure.with_bore_spacing(self.bore_spacing);
         config.aperture_positions = self.aperture_positions.clone();
-        config.listening = self.listening;
+        config.listening = self.listening.clone();
         config.car_around_engine = true;
         config
     }
@@ -2199,9 +2199,11 @@ impl Driveline {
             throttle: 0.0,
             throttle_target: 0.0,
             manual_cut: false,
-            idle_governor: preset
-                .idle_governor
-                .for_engine(preset.inertia, preset.displacement(), preset.idle),
+            idle_governor: preset.idle_governor.for_engine(
+                preset.inertia,
+                preset.displacement(),
+                preset.idle,
+            ),
             idle_hunt: IdleHunt::default(),
             redline: preset.redline,
             idle: preset.idle,

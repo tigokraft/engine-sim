@@ -261,14 +261,15 @@ fn main() -> Result<()> {
 
     let mut preset = match &named {
         None => demo_preset(),
-        Some(name) if name.ends_with(".toml") => EnginePreset::from_file(name)
-            .map_err(|error| anyhow::anyhow!("{name}: {error}"))?,
+        Some(name) if name.ends_with(".toml") => {
+            EnginePreset::from_file(name).map_err(|error| anyhow::anyhow!("{name}: {error}"))?
+        }
         Some(name) => EnginePreset::catalogue()
             .into_iter()
             .find(|p| p.name.eq_ignore_ascii_case(name))
             .with_context(|| format!("no preset '{name}'"))?,
     };
-    preset.listening = listening;
+    preset.listening = listening.clone();
     let listener = listening.listener(&preset.aperture_positions)?;
     let [x, y, z] = listener.position;
     println!(

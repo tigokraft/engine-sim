@@ -209,7 +209,9 @@ fn a_free_line_of_sight_is_unchanged_sample_for_sample() {
 #[test]
 fn rendering_round_the_body_allocates_nothing() {
     let car = Car::s65();
-    for environment in [AcousticEnvironment::Asphalt, AcousticEnvironment::Garage] {
+    let asphalt = AcousticEnvironment::load("asphalt").unwrap();
+    let garage = AcousticEnvironment::load("garage").unwrap();
+    for environment in [asphalt, garage] {
         let mut model = PropagationModel::new(
             Listener::new([1.5, 3.0, 1.2]),
             car.tailpipes.clone(),
@@ -218,7 +220,7 @@ fn rendering_round_the_body_allocates_nothing() {
             RATE,
         )
         .with_body(Some(car.body))
-        .with_environment(environment);
+        .with_environment(environment.clone());
         // A car driving past has its paths worked out anew for every sample.
         model.set_velocity([0.0, 20.0, 0.0]);
         ALLOCATIONS.with(|n| n.set(0));

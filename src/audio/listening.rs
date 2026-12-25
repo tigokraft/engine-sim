@@ -9,12 +9,16 @@
 //! synth is built.
 
 use std::fmt;
+use std::fs;
 use std::str::FromStr;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::audio::propagation::{distance, AperturePositions, Listener, MAX_PROPAGATION_DISTANCE};
-use crate::audio::room::Room;
+use crate::audio::room::{
+    list_data_names, load_surface, mix_surfaces, resolve_data_file, Body, Room, Spectrum,
+};
 
 /// Distance behind the tailpipes of the near listening position [m].
 pub const TAILPIPE_DISTANCE: f32 = 1.0;
@@ -175,62 +179,372 @@ impl From<ListeningPosition> for PositionSpec {
     }
 }
 
-/// The surroundings. Dimensions and surfaces are in [`crate::audio::room`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AcousticEnvironment {
-    /// Open air over asphalt.
-    #[default]
-    Asphalt,
-    /// Open air over grass.
-    Grass,
-    /// Underground car park.
-    Garage,
-    /// Chassis dynamometer cell with absorbent lining.
-    Dyno,
-    /// A street between two parallel rows of buildings.
-    Street,
-    /// Inside the car with the windows closed.
-    Cabin,
+/// Ground reflection model for an open-air environment.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GroundSpec {
+    /// Rigid ground (e.g. asphalt), handled directly by each propagation path.
+    Rigid,
+    /// Porous ground (e.g. grass) with effective flow resistivity [Pa s/m^2].
+    Porous { flow_resistivity: f64 },
+}
+
+/// Geometry and surface model of a loaded environment file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnvironmentKind {
+    /// Open air over a ground plane.
+    Open { ground: GroundSpec },
+    /// Box-shaped room with optional cabin mass-law barrier panels.
+    Box { room: Room, cabin: Option<Body> },
+}
+
+/// Loaded definition of an acoustic environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvironmentSpec {
+    pub kind: EnvironmentKind,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum EnvironmentFile {
+    Open {
+        ground: GroundFile,
+    },
+    Box {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        faces: FacesFile,
+        cabin: Option<CabinFile>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroundFile {
+    #[serde(rename = "type")]
+    kind: String,
+    flow_resistivity: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FacesFile {
+    neg_x: FaceFile,
+    pos_x: FaceFile,
+    neg_y: FaceFile,
+    pos_y: FaceFile,
+    floor: FaceFile,
+    ceiling: FaceFile,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FaceFile {
+    Name(String),
+    Mix(Vec<SurfaceShare>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SurfaceShare {
+    surface: String,
+    share: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CabinFile {
+    leak: f32,
+    faces: CabinFacesFile,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CabinFacesFile {
+    neg_x: [[f32; 2]; 2],
+    pos_x: [[f32; 2]; 2],
+    neg_y: [[f32; 2]; 2],
+    pos_y: [[f32; 2]; 2],
+    floor: [[f32; 2]; 2],
+    ceiling: [[f32; 2]; 2],
+}
+
+fn load_face(
+    env_name: &str,
+    at: &dyn fmt::Display,
+    field: &str,
+    face: FaceFile,
+) -> Result<Option<Spectrum>, ListeningError> {
+    let err = |msg: String| {
+        ListeningError::InvalidEnvironment(format!(
+            "environment '{env_name}' ({at}): {field}: {msg}"
+        ))
+    };
+    match face {
+        FaceFile::Name(s) if s == "open" => Ok(None),
+        FaceFile::Name(s) => load_surface(&s).map(Some).map_err(|why| err(why)),
+        FaceFile::Mix(parts) => {
+            if parts.is_empty() {
+                return Err(err("surface mix cannot be empty".to_string()));
+            }
+            let mut sum = 0.0f32;
+            let mut loaded = Vec::with_capacity(parts.len());
+            for part in parts {
+                if !part.share.is_finite() || part.share < 0.0 {
+                    return Err(err(format!(
+                        "share for '{}' is {}, must be finite and >= 0",
+                        part.surface, part.share
+                    )));
+                }
+                sum += part.share;
+                let spec = load_surface(&part.surface).map_err(err)?;
+                loaded.push((part.share, spec));
+            }
+            if (sum - 1.0).abs() > 1.0e-4 {
+                return Err(err(format!("surface shares sum to {sum}, expected 1.0")));
+            }
+            Ok(Some(mix_surfaces(&loaded)))
+        }
+    }
+}
+
+fn build_cabin_body(
+    env_name: &str,
+    at: &dyn fmt::Display,
+    cabin: CabinFile,
+) -> Result<Body, ListeningError> {
+    let err = |field: &str, msg: String| {
+        ListeningError::InvalidEnvironment(format!(
+            "environment '{env_name}' ({at}): {field}: {msg}"
+        ))
+    };
+    if !cabin.leak.is_finite() || !(0.0..=1.0).contains(&cabin.leak) {
+        return Err(err(
+            "cabin.leak",
+            format!("{} is outside 0 to 1", cabin.leak),
+        ));
+    }
+    let raw = [
+        ("cabin.faces.neg_x", cabin.faces.neg_x),
+        ("cabin.faces.pos_x", cabin.faces.pos_x),
+        ("cabin.faces.neg_y", cabin.faces.neg_y),
+        ("cabin.faces.pos_y", cabin.faces.pos_y),
+        ("cabin.faces.floor", cabin.faces.floor),
+        ("cabin.faces.ceiling", cabin.faces.ceiling),
+    ];
+    let mut faces = [[(0.0f32, 0.0f32); 2]; 6];
+    for (i, (field, panels)) in raw.into_iter().enumerate() {
+        let mut sum = 0.0f32;
+        for (j, [share, mass]) in panels.into_iter().enumerate() {
+            if !share.is_finite() || share < 0.0 {
+                return Err(err(
+                    field,
+                    format!("panel {j} share {share} must be finite and >= 0"),
+                ));
+            }
+            if !mass.is_finite() || mass <= 0.0 {
+                return Err(err(
+                    field,
+                    format!("panel {j} surface mass {mass} must be finite and > 0"),
+                ));
+            }
+            sum += share;
+            faces[i][j] = (share, mass);
+        }
+        if (sum - 1.0).abs() > 1.0e-4 {
+            return Err(err(
+                field,
+                format!("panel shares sum to {sum}, expected 1.0"),
+            ));
+        }
+    }
+    Ok(Body {
+        faces,
+        leak: cabin.leak,
+    })
+}
+
+/// Surroundings loaded from `environments/<name>.toml` or a direct `.toml` path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AcousticEnvironment {
+    name: String,
+    spec: Arc<EnvironmentSpec>,
+}
+
+impl Default for AcousticEnvironment {
+    fn default() -> Self {
+        static ASPHALT: OnceLock<Arc<EnvironmentSpec>> = OnceLock::new();
+        let spec = ASPHALT
+            .get_or_init(|| {
+                Self::load("asphalt")
+                    .unwrap_or_else(|err| panic!("{err}"))
+                    .spec
+            })
+            .clone();
+        Self {
+            name: "asphalt".to_string(),
+            spec,
+        }
+    }
 }
 
 impl AcousticEnvironment {
-    /// Every environment.
-    pub const ALL: [Self; 6] = [
-        Self::Asphalt,
-        Self::Grass,
-        Self::Garage,
-        Self::Dyno,
-        Self::Street,
-        Self::Cabin,
-    ];
+    /// Names of shipped and local environment files under `environments/*.toml`.
+    pub fn available() -> Vec<String> {
+        list_data_names("environments")
+    }
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Asphalt => "asphalt",
-            Self::Grass => "grass",
-            Self::Garage => "garage",
-            Self::Dyno => "dyno",
-            Self::Street => "street",
-            Self::Cabin => "cabin",
+    /// Loads an environment by shipped name or direct `.toml` file path.
+    pub fn load(name: &str) -> Result<Self, ListeningError> {
+        let path = resolve_data_file("environments", name);
+        let at = path.display();
+        let text = fs::read_to_string(&path).map_err(|why| {
+            ListeningError::InvalidEnvironment(format!(
+                "environment '{name}': cannot read {at}: {why}"
+            ))
+        })?;
+        let file: EnvironmentFile = toml::from_str(&text).map_err(|why| {
+            ListeningError::InvalidEnvironment(format!("environment '{name}' ({at}): {why}"))
+        })?;
+        let kind = match file {
+            EnvironmentFile::Open { ground } => match ground.kind.as_str() {
+                "rigid" => {
+                    if ground.flow_resistivity.is_some() {
+                        return Err(ListeningError::InvalidEnvironment(format!(
+                            "environment '{name}' ({at}): ground.flow_resistivity is not valid \
+                             for rigid ground"
+                        )));
+                    }
+                    EnvironmentKind::Open {
+                        ground: GroundSpec::Rigid,
+                    }
+                }
+                "porous" => {
+                    let Some(flow_resistivity) = ground.flow_resistivity else {
+                        return Err(ListeningError::InvalidEnvironment(format!(
+                            "environment '{name}' ({at}): ground.flow_resistivity is required \
+                             for porous ground"
+                        )));
+                    };
+                    if !flow_resistivity.is_finite() || flow_resistivity <= 0.0 {
+                        return Err(ListeningError::InvalidEnvironment(format!(
+                            "environment '{name}' ({at}): ground.flow_resistivity is \
+                             {flow_resistivity}, must be finite and > 0"
+                        )));
+                    }
+                    EnvironmentKind::Open {
+                        ground: GroundSpec::Porous { flow_resistivity },
+                    }
+                }
+                other => {
+                    return Err(ListeningError::InvalidEnvironment(format!(
+                        "environment '{name}' ({at}): ground.type '{other}' is unknown \
+                         (expected 'rigid' or 'porous')"
+                    )));
+                }
+            },
+            EnvironmentFile::Box {
+                lo,
+                hi,
+                faces,
+                cabin,
+            } => {
+                for axis in 0..3 {
+                    if lo[axis].is_nan() || hi[axis].is_nan() || lo[axis] >= hi[axis] {
+                        return Err(ListeningError::InvalidEnvironment(format!(
+                            "environment '{name}' ({at}): lo/hi axis {axis} invalid \
+                             ({} >= {})",
+                            lo[axis], hi[axis]
+                        )));
+                    }
+                }
+                let raw_faces = [
+                    ("faces.neg_x", faces.neg_x),
+                    ("faces.pos_x", faces.pos_x),
+                    ("faces.neg_y", faces.neg_y),
+                    ("faces.pos_y", faces.pos_y),
+                    ("faces.floor", faces.floor),
+                    ("faces.ceiling", faces.ceiling),
+                ];
+                let mut loaded_faces = [None; 6];
+                for (i, (field, face)) in raw_faces.into_iter().enumerate() {
+                    let spec = load_face(name, &at, field, face)?;
+                    let axis = i / 2;
+                    let bound = if i.is_multiple_of(2) {
+                        lo[axis]
+                    } else {
+                        hi[axis]
+                    };
+                    if spec.is_some() && !bound.is_finite() {
+                        return Err(ListeningError::InvalidEnvironment(format!(
+                            "environment '{name}' ({at}): {field}: non-open face has infinite bound"
+                        )));
+                    }
+                    loaded_faces[i] = spec;
+                }
+                let cabin_body = match cabin {
+                    Some(c) => Some(build_cabin_body(name, &at, c)?),
+                    None => None,
+                };
+                EnvironmentKind::Box {
+                    room: Room {
+                        lo,
+                        hi,
+                        faces: loaded_faces,
+                    },
+                    cabin: cabin_body,
+                }
+            }
+        };
+        Ok(Self {
+            name: name.to_string(),
+            spec: Arc::new(EnvironmentSpec { kind }),
+        })
+    }
+
+    /// Name or path string this environment was loaded from.
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+
+    /// The loaded environment definition.
+    pub fn spec(&self) -> &EnvironmentSpec {
+        &self.spec
+    }
+
+    /// The box room, if this environment is a box.
+    pub fn room(&self) -> Option<&Room> {
+        match &self.spec.kind {
+            EnvironmentKind::Box { room, .. } => Some(room),
+            EnvironmentKind::Open { .. } => None,
         }
     }
 
-    /// The walls, or `None` in the open air.
-    pub fn room(self) -> Option<Room> {
-        match self {
-            Self::Asphalt | Self::Grass => None,
-            Self::Garage => Some(Room::garage()),
-            Self::Dyno => Some(Room::dyno_cell()),
-            Self::Street => Some(Room::street()),
-            Self::Cabin => Some(Room::cabin()),
+    /// The cabin barrier body, if this environment defines `[cabin]`.
+    pub fn cabin_body(&self) -> Option<&Body> {
+        match &self.spec.kind {
+            EnvironmentKind::Box { cabin, .. } => cabin.as_ref(),
+            EnvironmentKind::Open { .. } => None,
+        }
+    }
+
+    /// Whether this environment is an enclosed car cabin.
+    pub fn is_cabin(&self) -> bool {
+        self.cabin_body().is_some()
+    }
+
+    /// The ground model, if this environment is open air.
+    pub fn ground(&self) -> Option<&GroundSpec> {
+        match &self.spec.kind {
+            EnvironmentKind::Open { ground } => Some(ground),
+            EnvironmentKind::Box { .. } => None,
         }
     }
 }
 
 impl fmt::Display for AcousticEnvironment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
+        f.write_str(&self.name)
     }
 }
 
@@ -238,15 +552,26 @@ impl FromStr for AcousticEnvironment {
     type Err = ListeningError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::ALL
-            .into_iter()
-            .find(|e| e.name() == s)
-            .ok_or_else(|| ListeningError::UnknownEnvironment(s.to_string()))
+        Self::load(s)
+    }
+}
+
+impl TryFrom<String> for AcousticEnvironment {
+    type Error = ListeningError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::load(&value)
+    }
+}
+
+impl From<AcousticEnvironment> for String {
+    fn from(value: AcousticEnvironment) -> Self {
+        value.name
     }
 }
 
 /// A position in an environment.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Listening {
     pub position: ListeningPosition,
@@ -261,7 +586,7 @@ impl Listening {
         !matches!(
             self.position,
             ListeningPosition::EngineBay | ListeningPosition::Driver
-        ) && self.environment != AcousticEnvironment::Cabin
+        ) && !self.environment.is_cabin()
     }
 
     /// The listener this pair puts in the world, or why it cannot exist.
@@ -269,7 +594,7 @@ impl Listening {
         let listener = Listener::new(self.position.point(apertures));
         let reject = |reason: &'static str| {
             Err(ListeningError::Impossible {
-                listening: *self,
+                listening: self.clone(),
                 point: listener.position,
                 reason,
             })
@@ -280,7 +605,7 @@ impl Listening {
 
         // The cabin's doors are shut: only the seats inside it can be occupied,
         // whatever coordinates an outside position happens to work out to.
-        let in_cabin = self.environment == AcousticEnvironment::Cabin;
+        let in_cabin = self.environment.is_cabin();
         if in_cabin
             && !matches!(
                 self.position,
@@ -308,8 +633,16 @@ impl Listening {
             .iter()
             .chain([&apertures.intake, &apertures.block]);
         for &source in sources {
+            let point = narrow(source);
+            if !in_cabin {
+                if let Some(room) = self.environment.room() {
+                    if !room.contains(point) {
+                        return reject("the car does not fit inside the room");
+                    }
+                }
+            }
             for ear in [left, right] {
-                let r = distance(narrow(source), ear);
+                let r = distance(point, ear);
                 if r < MIN_APERTURE_CLEARANCE {
                     return reject("an ear is inside a radiating aperture");
                 }
@@ -326,7 +659,7 @@ impl Listening {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListeningError {
     UnknownPosition(String),
-    UnknownEnvironment(String),
+    InvalidEnvironment(String),
     Impossible {
         listening: Listening,
         point: [f32; 3],
@@ -342,10 +675,7 @@ impl fmt::Display for ListeningError {
                 "unknown listening position '{s}': use beside, tailpipe, chase, trackside, \
                  engine-bay, driver or x,y,z"
             ),
-            Self::UnknownEnvironment(s) => write!(
-                f,
-                "unknown environment '{s}': use asphalt, grass, garage, dyno, street or cabin"
-            ),
+            Self::InvalidEnvironment(message) => f.write_str(message),
             Self::Impossible {
                 listening,
                 point: [x, y, z],

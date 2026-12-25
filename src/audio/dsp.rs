@@ -91,8 +91,8 @@ use std::f32::consts::TAU;
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
-use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_force::{crossover_hz, read_spline, spline, Crossover, LowBand};
+use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_path::{EnginePath, GasPath, IntakePath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::impacts::{
     drive_points, Casting, CastingRadiator, ValveImpacts, ValveSize, BORE_CENTRE,
@@ -101,15 +101,15 @@ use crate::audio::impacts::{
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
-use crate::audio::wall_noise;
-use crate::physics::gas_exhaust::walls::WallGroup;
 use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
+use crate::audio::wall_noise;
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
 use crate::physics::burn;
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
 use crate::physics::engine_block::bank_angle;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
+use crate::physics::gas_exhaust::walls::WallGroup;
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 
 pub use crate::physics::engine_block::CYCLE_TABLE;
@@ -3684,7 +3684,7 @@ impl EngineSynth {
             PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
                 .with_intake_mouths(other_mouths)
                 .with_body(body)
-                .with_environment(config.listening.environment);
+                .with_environment(config.listening.environment.clone());
 
         let banks: Vec<usize> = config.cylinders.iter().map(|t| t.bank).collect();
         let casting = Casting::of(&config.structure, config.bank_count);
@@ -3729,18 +3729,15 @@ impl EngineSynth {
                     config.mechanical.intake_valve.map(|_| intake),
                     config.mechanical.exhaust_valve.map(|_| exhaust),
                 ];
-                sizes
-                    .iter()
-                    .any(Option::is_some)
-                    .then(|| {
-                        let ramps = [
-                            config.mechanical.intake_valve,
-                            config.mechanical.exhaust_valve,
-                        ]
-                        .map(|v| v.map_or(0.0, |v| v.level));
-                        ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases)
-                            .with_ramp_rates(ramps)
-                    })
+                sizes.iter().any(Option::is_some).then(|| {
+                    let ramps = [
+                        config.mechanical.intake_valve,
+                        config.mechanical.exhaust_valve,
+                    ]
+                    .map(|v| v.map_or(0.0, |v| v.level));
+                    ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases)
+                        .with_ramp_rates(ramps)
+                })
             },
             casting: CastingRadiator::new(fs, &casting, &drive_points(&banks)),
             head_forces: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
@@ -4630,12 +4627,15 @@ impl EngineSynth {
         let struck = (self
             .casting
             .process(&self.head_forces, &self.head_pressures)
-            + self.low_band.process(
-                self.gas_pressure
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &gas)| if i == self.knocking { gas + knock } else { gas }),
-            ))
+            + self
+                .low_band
+                .process(self.gas_pressure.iter().enumerate().map(|(i, &gas)| {
+                    if i == self.knocking {
+                        gas + knock
+                    } else {
+                        gas
+                    }
+                })))
             * casing
             / PASCALS_PER_UNIT;
         let block_rad = struck

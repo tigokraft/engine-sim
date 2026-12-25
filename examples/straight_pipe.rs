@@ -141,9 +141,10 @@ fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) ->
     let step = DISTANCE * std::f64::consts::FRAC_1_SQRT_2;
     let first = outlets[0];
     let point = [first[0] - step, first[1] - step, first[2]];
+    let asphalt = AcousticEnvironment::load("asphalt").map_err(|e| anyhow!("{e}"))?;
     let listener = Listening {
         position: ListeningPosition::Custom(narrow(point)),
-        environment: AcousticEnvironment::Asphalt,
+        environment: asphalt.clone(),
     }
     .listener(&preset.aperture_positions)
     .map_err(|e| anyhow!("{e}"))?;
@@ -154,7 +155,7 @@ fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) ->
     // source does not.
     let mut ground = model()
         .with_body(preset.aperture_positions.car_body())
-        .with_environment(AcousticEnvironment::Asphalt);
+        .with_environment(asphalt);
     let mut free = model().with_direct_monitoring(true);
 
     let cycles = (1.5 * rpm / 120.0).round() as usize;

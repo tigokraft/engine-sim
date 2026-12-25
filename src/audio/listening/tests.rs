@@ -13,20 +13,21 @@ fn layouts() -> [AperturePositions; 6] {
 
 #[test]
 fn every_named_position_is_valid_in_every_environment_or_says_why_not() {
-    use AcousticEnvironment as Env;
     use ListeningPosition as At;
     for apertures in layouts() {
-        for environment in Env::ALL {
+        for env_name in AcousticEnvironment::available() {
+            let environment = AcousticEnvironment::load(&env_name).expect("env loads");
             for position in At::NAMED {
                 let listening = Listening {
                     position,
-                    environment,
+                    environment: environment.clone(),
                 };
-                let allowed = match environment {
-                    Env::Asphalt | Env::Grass | Env::Garage | Env::Street => true,
+                let allowed = match env_name.as_str() {
+                    "asphalt" | "grass" | "garage" | "street" => true,
                     // The cell is 7 m wide.
-                    Env::Dyno => position != At::Trackside,
-                    Env::Cabin => position == At::Driver,
+                    "dyno" => position != At::Trackside,
+                    "cabin" => position == At::Driver,
+                    _ => true,
                 };
                 match listening.listener(&apertures) {
                     Ok(listener) => {
@@ -70,12 +71,15 @@ fn the_default_is_the_listener_the_synth_always_had() {
 #[test]
 fn impossible_points_are_refused() {
     let apertures = AperturePositions::default();
+    let asphalt = AcousticEnvironment::load("asphalt").unwrap();
+    let dyno = AcousticEnvironment::load("dyno").unwrap();
+    let cabin = AcousticEnvironment::load("cabin").unwrap();
     for (position, environment) in [
-        ([0.0, 0.0, -1.0], AcousticEnvironment::Asphalt),
-        ([100.0, 0.0, 1.0], AcousticEnvironment::Asphalt),
-        ([f32::NAN, 0.0, 1.0], AcousticEnvironment::Asphalt),
-        ([0.0, 20.0, 1.0], AcousticEnvironment::Dyno),
-        ([0.0, 5.0, 1.0], AcousticEnvironment::Cabin),
+        ([0.0, 0.0, -1.0], asphalt.clone()),
+        ([100.0, 0.0, 1.0], asphalt.clone()),
+        ([f32::NAN, 0.0, 1.0], asphalt),
+        ([0.0, 20.0, 1.0], dyno),
+        ([0.0, 5.0, 1.0], cabin),
     ] {
         let listening = Listening {
             position: ListeningPosition::Custom(position),
@@ -93,7 +97,8 @@ fn names_and_coordinates_parse_back_to_what_they_print() {
     {
         assert_eq!(position.to_string().parse(), Ok(position));
     }
-    for environment in AcousticEnvironment::ALL {
+    for name in AcousticEnvironment::available() {
+        let environment = AcousticEnvironment::load(&name).unwrap();
         assert_eq!(environment.to_string().parse(), Ok(environment));
     }
     assert!("1,2".parse::<ListeningPosition>().is_err());
@@ -108,11 +113,12 @@ fn an_engine_file_can_say_where_it_is_heard_from() {
     let plain = preset.to_toml().expect("serialises");
     assert!(!plain.contains("[listening]"), "the default is not written");
 
+    let garage = AcousticEnvironment::load("garage").unwrap();
     for position in ["\"chase\"", "[0.0, -4.0, 1.5]"] {
         let file =
             format!("{plain}\n[listening]\nposition = {position}\nenvironment = \"garage\"\n");
         let read = EnginePreset::from_toml(&file).expect("parses");
-        assert_eq!(read.listening.environment, AcousticEnvironment::Garage);
+        assert_eq!(read.listening.environment, garage);
         assert_ne!(read.listening.position, ListeningPosition::Beside);
         let written = read.to_toml().expect("serialises");
         let again = EnginePreset::from_toml(&written).expect("parses again");
@@ -131,19 +137,98 @@ fn an_open_bonnet_and_the_cabin_are_not_behind_the_body() {
         }
         .behind_body()
     };
-    let open = AcousticEnvironment::Asphalt;
-    assert!(!heard(ListeningPosition::EngineBay, open));
-    assert!(!heard(ListeningPosition::Driver, open));
-    assert!(!heard(
-        ListeningPosition::Driver,
-        AcousticEnvironment::Cabin
-    ));
+    let open = AcousticEnvironment::load("asphalt").unwrap();
+    let cabin = AcousticEnvironment::load("cabin").unwrap();
+    let garage = AcousticEnvironment::load("garage").unwrap();
+    assert!(!heard(ListeningPosition::EngineBay, open.clone()));
+    assert!(!heard(ListeningPosition::Driver, open.clone()));
+    assert!(!heard(ListeningPosition::Driver, cabin));
     assert!(heard(ListeningPosition::Tailpipe, open));
-    assert!(heard(ListeningPosition::Beside, AcousticEnvironment::Garage));
+    assert!(heard(ListeningPosition::Beside, garage));
 }
 
 #[test]
 fn open_headers_on_a_bench_have_no_body() {
     assert!(AperturePositions::dyno_headers().car_body().is_none());
     assert!(AperturePositions::front_engine_dual().car_body().is_some());
+}
+
+#[test]
+fn invalid_environment_files_name_file_field_and_reason() {
+    let dir = std::env::temp_dir().join(format!("engine_sim_env_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+
+    let write_and_err = |file: &str, body: &str| {
+        let path = dir.join(file);
+        fs::write(&path, body).unwrap();
+        AcousticEnvironment::load(path.to_str().unwrap())
+            .unwrap_err()
+            .to_string()
+    };
+
+    let err = write_and_err(
+        "unknown_field.toml",
+        "kind = \"open\"\n[ground]\ntype = \"rigid\"\nextra = 1\n",
+    );
+    assert!(
+        err.contains("unknown_field.toml") && err.contains("extra"),
+        "{err}"
+    );
+
+    let err = write_and_err(
+        "unknown_surface.toml",
+        "kind = \"box\"\nlo = [-5.0, -5.0, 0.0]\nhi = [5.0, 5.0, 3.0]\n\
+         [faces]\nneg_x = \"unobtainium\"\npos_x = \"concrete\"\nneg_y = \"concrete\"\n\
+         pos_y = \"concrete\"\nfloor = \"concrete\"\nceiling = \"concrete\"\n",
+    );
+    assert!(
+        err.contains("unknown_surface.toml")
+            && err.contains("faces.neg_x")
+            && err.contains("unobtainium"),
+        "{err}"
+    );
+
+    let err = write_and_err(
+        "bad_shares.toml",
+        "kind = \"box\"\nlo = [-5.0, -5.0, 0.0]\nhi = [5.0, 5.0, 3.0]\n\
+         [faces]\nneg_x = [{ surface = \"brick\", share = 0.6 }, { surface = \"concrete\", share = 0.6 }]\n\
+         pos_x = \"concrete\"\nneg_y = \"concrete\"\npos_y = \"concrete\"\n\
+         floor = \"concrete\"\nceiling = \"concrete\"\n",
+    );
+    assert!(
+        err.contains("bad_shares.toml") && err.contains("faces.neg_x") && err.contains("1.2"),
+        "{err}"
+    );
+
+    let err = write_and_err(
+        "inf_solid.toml",
+        "kind = \"box\"\nlo = [-5.0, -inf, 0.0]\nhi = [5.0, inf, 3.0]\n\
+         [faces]\nneg_x = \"concrete\"\npos_x = \"concrete\"\nneg_y = \"concrete\"\n\
+         pos_y = \"open\"\nfloor = \"concrete\"\nceiling = \"concrete\"\n",
+    );
+    assert!(
+        err.contains("inf_solid.toml") && err.contains("faces.neg_y"),
+        "{err}"
+    );
+
+    let tiny_path = dir.join("tiny_room.toml");
+    fs::write(
+        &tiny_path,
+        "kind = \"box\"\nlo = [-0.5, -0.5, 0.0]\nhi = [0.5, 0.5, 2.0]\n\
+         [faces]\nneg_x = \"concrete\"\npos_x = \"concrete\"\nneg_y = \"concrete\"\n\
+         pos_y = \"concrete\"\nfloor = \"concrete\"\nceiling = \"concrete\"\n",
+    )
+    .unwrap();
+    let tiny = AcousticEnvironment::load(tiny_path.to_str().unwrap()).unwrap();
+    let listening = Listening {
+        position: ListeningPosition::Custom([0.0, 0.0, 1.0]),
+        environment: tiny,
+    };
+    let err = listening
+        .listener(&AperturePositions::front_engine_dual())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("car does not fit"), "{err}");
+
+    let _ = fs::remove_dir_all(&dir);
 }

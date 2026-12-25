@@ -22,9 +22,7 @@ use crate::bench::EnginePreset;
 use crate::materials::Wall;
 use crate::physics::cam::{CamPhasing, CamSwitch};
 use crate::physics::compressor::FrameSize;
-use crate::physics::control::{
-    IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG,
-};
+use crate::physics::control::{IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG};
 use crate::physics::cylinder::{
     default_float_rpm, default_reciprocating_mass, deg, CylinderGeometry,
 };
@@ -1596,7 +1594,7 @@ impl EngineConfig {
             acoustics,
             body: preset.aperture_positions.body,
             driveline,
-            listening: preset.listening,
+            listening: preset.listening.clone(),
         }
     }
 
@@ -2103,7 +2101,7 @@ impl EngineConfig {
             inertia: self.block.inertia,
             load: (self.block.load[0], self.block.load[1], self.block.load[2]),
             aperture_positions,
-            listening: self.listening,
+            listening: self.listening.clone(),
             anti_lag: self.block.anti_lag,
             limiter_mode: self.block.limiter_mode,
             limiter_cut: self.block.limiter_cut,
