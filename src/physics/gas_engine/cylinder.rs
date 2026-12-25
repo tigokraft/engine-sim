@@ -829,7 +829,10 @@ impl GasCylinder {
                 .latch
                 .knock_end_gas_temperature(pressure, burn.mixture());
             next.knock_integral += time
-                * self.model.knock.dknock_dt(pressure, end_gas)
+                * self
+                    .model
+                    .knock
+                    .dknock_dt(pressure, end_gas, from.latch.dilution)
                 * from
                     .latch
                     .end_gas_share(from.cylinder.burned_fraction, next.cylinder.burned_fraction);

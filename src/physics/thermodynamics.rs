@@ -281,9 +281,21 @@ impl KnockModel {
         tau.clamp(1e-6, 1e9)
     }
 
-    /// Rate of the Livengood-Wu integral, `dI/dt = 1 / tau` [1/s].
-    pub fn dknock_dt(&self, pressure: f64, end_gas_temperature: f64) -> f64 {
-        1.0 / self.ignition_delay(pressure, end_gas_temperature)
+    /// How many times longer burnt gas trapped in the charge makes the delay
+    /// [-]: McKenzie's `(1 - w)^-0.618`, `w` the burnt mass fraction trapped
+    /// at intake valve close. An extrapolation at the high residuals of a long
+    /// overlap idle.
+    ///
+    /// <https://pdfs.semanticscholar.org/8686/42c3d4533ecac764c9a7ab205173ff60dcd0.pdf>
+    pub fn dilution_factor(trapped_burnt: f64) -> f64 {
+        (1.0 - trapped_burnt.clamp(0.0, 0.999)).powf(-0.618)
+    }
+
+    /// Rate of the Livengood-Wu integral of a charge that trapped the burnt
+    /// mass fraction `trapped_burnt`, `dI/dt = 1 / tau` [1/s].
+    pub fn dknock_dt(&self, pressure: f64, end_gas_temperature: f64, trapped_burnt: f64) -> f64 {
+        let delay = self.ignition_delay(pressure, end_gas_temperature);
+        1.0 / (delay * Self::dilution_factor(trapped_burnt))
     }
 }
 
@@ -1963,6 +1975,7 @@ impl CylinderModel {
             self.knock.dknock_dt(
                 pressure,
                 st.latch.knock_end_gas_temperature(pressure, mixture),
+                st.latch.dilution,
             )
         } else {
             0.0

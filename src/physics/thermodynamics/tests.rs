@@ -1296,6 +1296,7 @@ fn the_end_gas_is_the_bulk_gas_until_the_spark() {
         model.knock.dknock_dt(
             st.cylinder.pressure(&model.geometry, &model.gas),
             st.cylinder.temperature,
+            st.latch.dilution,
         )
     };
     let mut bulk_integral = 0.0;
@@ -1529,4 +1530,83 @@ fn a_sealed_charge_of_much_residual_burns_its_fresh_part_to_the_opening() {
         st = solver.substep(&model, &st, omega, deg(1.0), &ports);
     }
     approx(st.cylinder.burned_fraction - 0.4, 0.27884, 1e-5);
+}
+
+/// McKenzie's `(1 - w)^-0.618` by hand: `ln 0.32 = -1.13943`, times `-0.618`
+/// is `0.70417`, whose exponential is `2.022`; `ln 0.95 = -0.05129` gives
+/// `0.03170` and `1.032`. The integral runs that much slower.
+#[test]
+fn burnt_gas_lengthens_the_knock_delay_by_mckenzies_factor() {
+    let knock = KnockModel::default();
+    let plain = knock.dknock_dt(3.0e6, 850.0, 0.0);
+    assert!((plain * knock.ignition_delay(3.0e6, 850.0) - 1.0).abs() < 1e-12);
+    for (burnt, factor) in [(0.0, 1.0), (0.05, 1.032), (0.68, 2.022)] {
+        assert!((KnockModel::dilution_factor(burnt) - factor).abs() < 5e-4);
+        let slowed = plain / knock.dknock_dt(3.0e6, 850.0, burnt);
+        assert!((slowed - factor).abs() < 5e-4, "{burnt}: {slowed}");
+    }
+}
+
+/// Peak knock integral and peak pressure [Pa] of one sealed charge, from
+/// `from` [deg, cycle coords] to 480.
+fn sealed_charge(
+    model: &CylinderModel,
+    from: f64,
+    pressure: f64,
+    temperature: f64,
+    burnt: f64,
+    rpm: f64,
+) -> (f64, f64) {
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(rpm);
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = deg(from);
+    st.cylinder.temperature = temperature;
+    st.cylinder.burned_fraction = burnt;
+    st.cylinder.mass = pressure * model.geometry.safe_volume(deg(from))
+        / (model.gas.r_unburned * temperature);
+    st.latch = model.latch(&st.cylinder, omega);
+    let mut peak = 0.0f64;
+    while st.cylinder.theta < deg(480.0) {
+        st = solver.substep(model, &st, omega, deg(0.5), &ports);
+        peak = peak.max(st.cylinder.pressure(&model.geometry, &model.gas));
+    }
+    (st.knock_integral, peak)
+}
+
+/// The measured engine that burns steadily at 37.7 % residual, University of
+/// Wisconsin GM-Triptane, 600 rpm low load: 92.4 x 76.2 mm, rod 144.8 mm,
+/// CR 5.95, intake closing 135 deg before firing TDC at the 49.6 kPa of the
+/// manifold, 144 mg air and 14.5 mg fuel a cycle. With 37.65 % burnt that
+/// traps 254 mg, which at 556 cm^3 is 378 K. Spark 60 deg BTDC; its 0-10 %
+/// burn of 53 deg and 10-90 % of 58.5 deg are a Wiebe of 134 deg and
+/// `n = 3.15`. It does not knock. A full charge of fresh gas at 12:1 does.
+///
+/// <https://minds.wisc.edu/server/api/core/bitstreams/3293f0a2-3aa2-4c8b-a682-e9bb47e75923/content>
+#[test]
+fn the_measured_residual_charge_does_not_knock_and_a_hot_full_load_one_does() {
+    let spark = |angle: f64, duration: f64, a: f64, n: f64| {
+        HeatRelease::Spark(WiebeProfile::new(deg(angle), deg(duration), a, n, 0.97))
+    };
+    let measured = CylinderModel {
+        geometry: CylinderGeometry::new(0.0924, 0.0762, 0.1448, 5.95),
+        combustion: spark(300.0, 134.4, 5.0, 3.147),
+        air_fuel_ratio: 10.69,
+        ..adiabatic_model()
+    };
+    let (integral, peak) = sealed_charge(&measured, 225.0, 49_600.0, 378.0, 0.3765, 600.0);
+    // Measured peak 10.2 bar. This one reaches 7.7 with no wall loss, and its
+    // integral is 0.14: far enough under one that the 2.5 bar do not decide it.
+    assert!((7.0e5..13.0e5).contains(&peak), "peak {:.1} bar", peak / 1e5);
+    assert!(integral < 1.0, "integral {integral:.2}");
+
+    let full = CylinderModel {
+        geometry: CylinderGeometry::new(0.086, 0.086, 0.1345, 12.0),
+        combustion: spark(335.0, 60.0, 5.0, 2.0),
+        ..CylinderModel::default()
+    };
+    let (integral, _) = sealed_charge(&full, 180.0, 101_325.0, 380.0, 0.0, 900.0);
+    assert!(integral >= 1.0, "integral {integral:.2}");
 }
