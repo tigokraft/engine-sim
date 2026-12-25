@@ -26,13 +26,21 @@
 //! as it then is, burnt and unburnt mixed: the one zone has no flame position to
 //! say which reaches the gap first. What flows back comes at the wall
 //! temperature. The flame burns only its share of the unburnt charge that is in
-//! the chamber: what comes back while it still burns is burnt with the rest,
-//! and what comes back later is not oxidised at all.
+//! the chamber: what comes back while it still burns is burnt with the rest.
+//!
+//! What came back and the flame has not taken, much of what returns late in
+//! the burn and all that returns after it, oxidises in the hot gas until the
+//! intake valve opens, at the rate of [`oxidation`], and releases what the
+//! flame would have. It does so as it returns: switched on only at the end of
+//! the burn, what had gathered by then would go in microseconds, far inside a
+//! step. Only that charge oxidises: the little the Wiebe itself leaves unburnt
+//! is part of the burn law, so a piston without crevices is not touched.
 //!
 //! The physics of burn, wall heat and gas properties is [`CylinderModel`]'s own.
 //! Its mixture has to be the one the networks were built with, or the two count
 //! energy from different gas.
 
+pub mod oxidation;
 pub mod rings;
 
 use std::f64::consts::PI;
@@ -81,6 +89,8 @@ pub struct CycleTally {
     pub enthalpy_in: f64,
     /// Net mass lost past the rings to the crankcase [kg].
     pub blow_by: f64,
+    /// Unburnt charge from the crevices oxidised after the flame [kg].
+    pub oxidised: f64,
     /// Unburnt charge from the crevices that left through the exhaust valve
     /// [kg].
     pub unburnt_exhausted: f64,
@@ -162,42 +172,54 @@ struct Part {
     work: f64,
     blow_by: f64,
     blow_by_energy: f64,
+    oxidised: f64,
     unburnt_exhausted: f64,
     unburnt_blown: f64,
     crevice_heat: f64,
 }
 
-/// The returned charge at the end of a part, and what of it left on the way
-/// through the exhaust valve [kg].
+/// The returned charge at the end of a part, and what of it oxidised or left
+/// through the exhaust valve on the way [kg].
 #[derive(Debug, Clone, Copy, Default)]
 struct Pool {
     left: f64,
+    oxidised: f64,
     exhausted: f64,
 }
 
+/// What drains the returned charge over a part, each as a share of it.
+#[derive(Debug, Clone, Copy)]
+struct Drain {
+    /// Oxidation.
+    oxidising: f64,
+    /// The exhaust valve.
+    exhausting: f64,
+    /// The intake valve and the way back into the crevice.
+    elsewhere: f64,
+}
+
 impl Pool {
-    /// From `start`, fed `source` over the part, and drained in proportion to
-    /// itself: `valves` is the mass leaving the chamber through the exhaust
-    /// and `elsewhere` through the intake valve and into the crevice, each as
-    /// a share of the chamber's mass. The exact solution of
-    /// `dm/dt = S - k m`, so it cannot go negative however large `k`.
-    fn after(start: f64, source: f64, valves: f64, elsewhere: f64) -> Self {
-        let drain = valves + elsewhere;
-        let decay = (-drain).exp();
-        let mean = if drain > 1e-6 {
-            -(-drain).exp_m1() / drain
+    /// From `start`, fed `source` over the part and drained in proportion to
+    /// itself. The exact solution of `dm/dt = S - k m`, so it cannot go
+    /// negative however large `k`.
+    fn after(start: f64, source: f64, drain: Drain) -> Self {
+        let all = drain.oxidising + drain.exhausting + drain.elsewhere;
+        let decay = (-all).exp();
+        let mean = if all > 1e-6 {
+            -(-all).exp_m1() / all
         } else {
-            1.0 - 0.5 * drain
+            1.0 - 0.5 * all
         };
         let left = start * decay + source * mean;
-        let gone = start + source - left;
+        let gone = if all > 0.0 {
+            (start + source - left) / all
+        } else {
+            0.0
+        };
         Self {
             left,
-            exhausted: if drain > 0.0 {
-                gone * valves / drain
-            } else {
-                0.0
-            },
+            oxidised: gone * drain.oxidising,
+            exhausted: gone * drain.exhausting,
         }
     }
 }
@@ -542,6 +564,14 @@ impl GasCylinder {
         (chamber, enthalpy)
     }
 
+    /// Whether no fresh charge has been let in by `theta` since this one was
+    /// trapped: from intake valve close to the next opening.
+    fn before_intake(&self, theta: f64) -> bool {
+        let intake = &self.model.valves.intake;
+        let from = intake.close_angle();
+        wrap_cycle(theta - from) < wrap_cycle(intake.open_angle - from)
+    }
+
     /// The state after `angle` radians and `time` seconds from `start`, with
     /// work, burn and wall heat all read at `at`.
     #[allow(clippy::too_many_arguments)]
@@ -602,6 +632,7 @@ impl GasCylinder {
                 work,
                 blow_by: 0.0,
                 blow_by_energy: 0.0,
+                oxidised: 0.0,
                 unburnt_exhausted: 0.0,
                 unburnt_blown: 0.0,
                 crevice_heat: 0.0,
@@ -649,25 +680,46 @@ impl GasCylinder {
         };
         let pooled = (ring_from.returned - ring_at.returned * taken_by_flame).max(0.0);
         let chamber_mass = at.cylinder.mass.max(1e-12);
+        let oxidising = if fuelled && ring_at.flame > 0.0 && self.before_intake(theta + 0.5 * angle)
+        {
+            let oxygen = mixture.oxygen_fraction(at.cylinder.burned_fraction);
+            time * oxidation::decay_rate(at.cylinder.temperature, pressure, oxygen)
+        } else {
+            0.0
+        };
+        // What a kilogram of the charge releases, as in the flame [J/kg].
+        let heating = if fuelled {
+            burn.heat(&from.latch, self.model.fuel_lhv, 1.0)
+                / (from.latch.fuel_mass * (1.0 + burn.air_fuel_ratio()))
+        } else {
+            0.0
+        };
         let pool_of = |given: f64| {
             let back = if fuelled && given < 0.0 {
                 -given * (1.0 - donor(given).1)
             } else {
                 0.0
             };
-            Pool::after(
-                pooled,
-                back,
-                time * inflow.out_exhaust / chamber_mass,
-                (time * inflow.out_intake + given.max(0.0)) / chamber_mass,
-            )
+            let drain = Drain {
+                oxidising,
+                exhausting: time * inflow.out_exhaust / chamber_mass,
+                elsewhere: (time * inflow.out_intake + given.max(0.0)) / chamber_mass,
+            };
+            Pool::after(pooled, back, drain)
         };
         let top_volume = self.rings.top_volume(bore);
         let end_volume = geometry.safe_volume(end);
         let through = passed.top.mass;
         let short = |given: f64| {
-            let (chamber, enthalpy) =
-                self.chamber(mixture, mass, held, energy, given, donor(given));
+            let burning = pool_of(given).oxidised;
+            let (chamber, enthalpy) = self.chamber(
+                mixture,
+                mass,
+                held + burning,
+                energy + burning * heating,
+                given,
+                donor(given),
+            );
             let x = chamber.burned_fraction;
             let p = chamber.mass * mixture.r(x) * chamber.temperature / end_volume;
             let (_, x_donor) = donor(given);
@@ -729,11 +781,12 @@ impl GasCylinder {
                 burned_fraction: chamber.burned_fraction,
             },
             ring: next,
-            heat,
+            heat: heat + pool.oxidised * heating,
             wall_heat: wall_heat + taken - kept,
             work,
             blow_by: passed.second.mass,
             blow_by_energy: passed.second.enthalpy,
+            oxidised: pool.oxidised,
             unburnt_exhausted: pool.exhausted,
             unburnt_blown: if fuelled {
                 passed.second.mass - passed.second.burned
@@ -796,6 +849,7 @@ impl GasCylinder {
         self.tally.heat += full.heat;
         self.tally.wall_heat += full.wall_heat;
         self.tally.blow_by += full.blow_by;
+        self.tally.oxidised += full.oxidised;
         self.tally.unburnt_exhausted += full.unburnt_exhausted;
         self.tally.unburnt_blown += full.unburnt_blown;
         self.tally.crevice_heat += full.crevice_heat;

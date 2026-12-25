@@ -7,6 +7,7 @@ use super::*;
 use crate::physics::cylinder::{deg, CylinderGeometry};
 use crate::physics::gas_duct::{Boundary, End, GasDuct, Primitive};
 use crate::physics::gas_junction::GasNetwork;
+use crate::physics::gas_mixture::{GasMixture, GASOLINE};
 use crate::physics::thermodynamics::{HeatRelease, PortConditions, Rk4Solver};
 
 const OMEGA: f64 = 300.0;
@@ -498,6 +499,8 @@ fn a_piston_of_no_crevice_and_no_gap_is_the_cylinder_without_them() {
     close(with.tally().work, without.tally().work, 1e-11, "work");
     close(with.tally().heat, without.tally().heat, 1e-11, "heat");
     assert_eq!(with.ring_gas().mass(), 0.0);
+    assert_eq!(with.ring_gas().returned, 0.0);
+    assert_eq!(with.tally().oxidised, 0.0);
     assert_eq!(with.tally().blow_by, 0.0);
 }
 
@@ -555,9 +558,79 @@ fn a_fired_cylinder_with_crevices_converges_at_second_order() {
         cylinder.state().cylinder.temperature
     };
     let fine = at(8192);
-    let (coarse, half) = ((at(256) - fine).abs(), (at(512) - fine).abs());
-    let order = (coarse / half).log2();
-    println!("crevices: {coarse:.2e} then {half:.2e} K, order {order:.2}");
+    // Over three halvings: between any one pair the error moves with where the
+    // corners fall among the steps, and the order with it from 1.7 to 2.9.
+    let (coarse, eighth) = ((at(256) - fine).abs(), (at(2048) - fine).abs());
+    let order = (coarse / eighth).log2() / 3.0;
+    println!("crevices: {coarse:.2e} then {eighth:.2e} K, order {order:.2}");
     // Two is the design; a lag between cylinder and crevice would give one.
     assert!(order > 1.8, "order {order:.2}");
+}
+
+#[test]
+fn the_oxidation_rate_is_lavoies_in_these_units() {
+    // By hand at 1500 K, 10 bar and 1 % O2: p/(RT) = 1e6 / (8.314463 * 1500)
+    // = 80.1816 mol/m^3 = 8.01816e-5 mol/cm^3; exp(-12.49) = 3.76411e-6;
+    // 6.7e15 * 3.76411e-6 * 0.01 * 8.01816e-5 = 20221 /s.
+    let rate = oxidation::decay_rate(1500.0, 10e5, 0.01);
+    // Five figures by hand.
+    close(rate, 20_221.0, 1e-4, "rate");
+}
+
+#[test]
+fn returned_charge_goes_within_a_millisecond_hot_and_stays_cold() {
+    let left = |t: f64| (-1e-3 * oxidation::decay_rate(t, 40e5, 0.01)).exp();
+    let (hot, cold) = (left(1800.0), left(900.0));
+    println!("left after 1 ms: {hot:.1e} at 1800 K, {cold:.3} at 900 K");
+    assert!(hot < 1e-3);
+    assert!(cold > 0.9);
+}
+
+#[test]
+fn only_lean_products_and_fresh_charge_hold_oxygen() {
+    let mixture = GasMixture::new(&GASOLINE, 1.0);
+    // Air is 20.946 % O2, and a mole of octane vapour to 59.67 of it makes
+    // that 0.20946 * 59.67 / 60.67 = 0.20601.
+    close(mixture.oxygen_fraction(0.0), 0.206_01, 1e-4, "fresh");
+    assert_eq!(mixture.oxygen_fraction(1.0), 0.0);
+    assert_eq!(GasMixture::new(&GASOLINE, 1.2).oxygen_fraction(1.0), 0.0);
+    assert!(GasMixture::new(&GASOLINE, 0.8).oxygen_fraction(1.0) > 0.03);
+}
+
+#[test]
+fn oxidation_neither_makes_nor_loses_mass_or_energy() {
+    let mut model = model();
+    model.rings = Some(sealed());
+    let ivc = model.valves.intake.close_angle();
+    let mut cylinder = trapped(model, ivc, 1e5, 350.0, 0.08);
+    let mixture = model.gas.mixture;
+    let books = |c: &GasCylinder| {
+        let (gas, ring) = (c.state().cylinder, c.ring_gas());
+        (
+            gas.mass + ring.mass(),
+            gas.mass * gas.burned_fraction + ring.burned(),
+            energy(c) + ring.energy(&mixture),
+        )
+    };
+    let start = books(&cylinder);
+    let none = ValveFlow::default();
+    for _ in 0..900 {
+        cylinder.advance(deg(0.5) / OMEGA, OMEGA, none, none);
+    }
+    let (end, totals, tally) = (books(&cylinder), *cylinder.totals(), *cylinder.tally());
+    println!(
+        "{:.3} mg of {:.3} mg oxidised",
+        1e6 * tally.oxidised,
+        1e6 * start.0
+    );
+    assert!(tally.oxidised > 0.002 * start.0, "nothing was oxidised");
+    // Rounding over 900 steps.
+    close(end.0, start.0, 1e-13, "mass");
+    let residue = end.2 - (start.2 + totals.heat - totals.wall_heat - totals.work);
+    assert!(residue.abs() < 1e-10 * totals.heat, "{residue:e} J");
+    // Every kilogram turned to products, by the flame or after it, released
+    // the same heat; the products hold the elements the charge held.
+    let each =
+        model.fuel_lhv * model.combustion.combustion_efficiency() / (1.0 + model.air_fuel_ratio);
+    close(totals.heat, (end.1 - start.1) * each, 1e-9, "heat");
 }
