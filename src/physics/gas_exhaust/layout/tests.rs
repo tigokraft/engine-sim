@@ -645,11 +645,7 @@ fn catalyst() {
         cells_per_square_inch: 400.0,
         open_area_ratio,
     };
-    let e = system(vec![
-        cat(8.0e-3, 1.2),
-        cat(OUTLET, 0.05),
-        cat(1.0e-3, 0.7),
-    ]);
+    let e = system(vec![cat(8.0e-3, 1.2), cat(OUTLET, 0.05), cat(1.0e-3, 0.7)]);
     let v = view(&e, &[0], &[0], false);
     // 15 degree cones: (0.100925 - 0.061804) / 0.536 = 0.07299 m.
     let cone = (bore(8.0e-3) - bore(OUTLET)) / (2.0 * 0.268);
