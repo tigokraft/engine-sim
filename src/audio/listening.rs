@@ -194,7 +194,7 @@ pub enum EnvironmentKind {
     /// Open air over a ground plane.
     Open { ground: GroundSpec },
     /// Box-shaped room with optional cabin mass-law barrier panels.
-    Box { room: Room, cabin: Option<Body> },
+    Box { room: Box<Room>, cabin: Option<Body> },
 }
 
 /// Loaded definition of an acoustic environment.
@@ -212,7 +212,7 @@ enum EnvironmentFile {
     Box {
         lo: [f32; 3],
         hi: [f32; 3],
-        faces: FacesFile,
+        faces: Box<FacesFile>,
         cabin: Option<CabinFile>,
     },
 }
@@ -281,7 +281,7 @@ fn load_face(
     };
     match face {
         FaceFile::Name(s) if s == "open" => Ok(None),
-        FaceFile::Name(s) => load_surface(&s).map(Some).map_err(|why| err(why)),
+        FaceFile::Name(s) => load_surface(&s).map(Some).map_err(&err),
         FaceFile::Mix(parts) => {
             if parts.is_empty() {
                 return Err(err("surface mix cannot be empty".to_string()));
@@ -458,13 +458,21 @@ impl AcousticEnvironment {
                         )));
                     }
                 }
+                let face_names = [
+                    "faces.neg_x",
+                    "faces.pos_x",
+                    "faces.neg_y",
+                    "faces.pos_y",
+                    "faces.floor",
+                    "faces.ceiling",
+                ];
                 let raw_faces = [
-                    ("faces.neg_x", faces.neg_x),
-                    ("faces.pos_x", faces.pos_x),
-                    ("faces.neg_y", faces.neg_y),
-                    ("faces.pos_y", faces.pos_y),
-                    ("faces.floor", faces.floor),
-                    ("faces.ceiling", faces.ceiling),
+                    (face_names[0], faces.neg_x),
+                    (face_names[1], faces.pos_x),
+                    (face_names[2], faces.neg_y),
+                    (face_names[3], faces.pos_y),
+                    (face_names[4], faces.floor),
+                    (face_names[5], faces.ceiling),
                 ];
                 let mut loaded_faces = [None; 6];
                 for (i, (field, face)) in raw_faces.into_iter().enumerate() {
@@ -482,16 +490,33 @@ impl AcousticEnvironment {
                     }
                     loaded_faces[i] = spec;
                 }
+                if cabin.is_some() {
+                    for axis in 0..3 {
+                        if !lo[axis].is_finite() || !hi[axis].is_finite() {
+                            return Err(ListeningError::InvalidEnvironment(format!(
+                                "environment '{name}' ({at}): cabin box requires finite lo/hi on axis {axis}"
+                            )));
+                        }
+                    }
+                    for (i, spec) in loaded_faces.iter().enumerate() {
+                        if spec.is_none() {
+                            return Err(ListeningError::InvalidEnvironment(format!(
+                                "environment '{name}' ({at}): {}: cabin box cannot have an open face",
+                                face_names[i]
+                            )));
+                        }
+                    }
+                }
                 let cabin_body = match cabin {
                     Some(c) => Some(build_cabin_body(name, &at, c)?),
                     None => None,
                 };
                 EnvironmentKind::Box {
-                    room: Room {
+                    room: Box::new(Room {
                         lo,
                         hi,
                         faces: loaded_faces,
-                    },
+                    }),
                     cabin: cabin_body,
                 }
             }
