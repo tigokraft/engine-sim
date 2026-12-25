@@ -719,6 +719,9 @@ fn ducts_go_by_the_table() {
     assert_eq!(d.runners, [0, 2, 4, 6]);
     // The filter is restriction 4, and no throttle.
     assert_eq!(d.throttles, [0, 1, 2, 3]);
+    // All five wide open, the filter with them: nothing else ever sets it.
+    let network = format!("{:?}", d.network);
+    assert_eq!(network.matches("throat: inf").count(), 5);
     // Made from the far end, listed from the inlet.
     assert_eq!(d.places, [1, 0]);
     assert_eq!(d.chamber, Some(1));
