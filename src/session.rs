@@ -226,7 +226,15 @@ impl Rig {
         // tuned to the rate it will actually be played at.
         let mut config = preset.synth_config(&block, 48_000.0);
         config.group_sources = true;
-        let audio = match EngineAudio::start_with_gas(config, &block) {
+        // The catalogue read the file without checking its source names.
+        let started = match preset.check_sources() {
+            Ok(()) => EngineAudio::start_with_gas(config, &block),
+            Err(why) => Err(anyhow::anyhow!(
+                "{}: {why}",
+                EnginePreset::catalogue_file(index).unwrap_or(preset.name)
+            )),
+        };
+        let audio = match started {
             Ok(mut audio) => {
                 let info = Box::new(audio.info().clone());
                 match audio.take_scope() {

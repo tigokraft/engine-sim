@@ -302,7 +302,7 @@ fn main() -> Result<()> {
                     ..Grid::default()
                 });
             }
-            let render = plan.render();
+            let render = plan.render()?;
             let report = render.continuity();
 
             render.write_wav(Path::new(&path))?;

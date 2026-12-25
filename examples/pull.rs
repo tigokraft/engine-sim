@@ -215,7 +215,9 @@ fn main() -> Result<()> {
     println!("{speed_line}");
 
     let started = Instant::now();
-    let render = plan.render();
+    let render = plan
+        .render()
+        .with_context(|| format!("rendering {engine}"))?;
     let took = started.elapsed().as_secs_f64();
     render.write_wav(Path::new(&out))?;
     if let Some(dir) = &stems_dir {

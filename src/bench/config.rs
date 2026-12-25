@@ -2170,7 +2170,21 @@ impl EnginePreset {
     }
 
     /// Reads and parses an engine preset from a TOML file.
+    ///
+    /// A `[sources.<name>]` the engine does not have is an error.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
+        let path = path.as_ref();
+        let preset = Self::read_file(path)?;
+        preset
+            .check_sources()
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        Ok(preset)
+    }
+
+    /// [`Self::from_file`] without the check of the source names, for the
+    /// catalogue: it would answer the error with the built-in engine and say
+    /// nothing, so live play checks the names itself.
+    pub(crate) fn read_file(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
         let path_ref = path.as_ref();
         let content = match fs::read_to_string(path_ref) {
             Ok(c) => c,

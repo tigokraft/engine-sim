@@ -162,7 +162,12 @@ impl<'a> RenderPlan<'a> {
     /// steps, the script is a function of elapsed time alone, and the synth's
     /// stochastic layers run off a fixed seed. Two calls with the same plan
     /// return the same samples, bit for bit.
-    pub fn render(&self) -> Render {
+    ///
+    /// # Errors
+    ///
+    /// If the preset's `[sources]` names a source the engine does not have, or
+    /// gives one a geometry that cannot be.
+    pub fn render(&self) -> Result<Render> {
         let dt = 1.0 / PHYSICS_HZ;
         let mut block = self.preset.block(self.environment);
 
@@ -208,9 +213,7 @@ impl<'a> RenderPlan<'a> {
                 }
             }
         }
-        if let Err(err) = synth.validate_sources() {
-            panic!("{err}");
-        }
+        synth.validate_sources().map_err(anyhow::Error::msg)?;
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
         // anything is listening to it, and they have to agree.
@@ -282,7 +285,7 @@ impl<'a> RenderPlan<'a> {
 
         let sample_rate = self.sample_rate as f64;
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
-        Render {
+        Ok(Render {
             samples,
             channels: CHANNELS,
             sample_rate,
@@ -294,7 +297,7 @@ impl<'a> RenderPlan<'a> {
             },
             stems: stem_names.into_iter().zip(stem_buffers).collect(),
             pre_nonlinear_mix,
-        }
+        })
     }
 }
 
@@ -692,8 +695,8 @@ mod tests {
         let preset = EnginePreset::inline_four();
         let script = script::sweep_up(&preset).scaled_to(1.5);
 
-        let first = RenderPlan::new(&preset, &script).render();
-        let second = RenderPlan::new(&preset, &script).render();
+        let first = RenderPlan::new(&preset, &script).render().unwrap();
+        let second = RenderPlan::new(&preset, &script).render().unwrap();
 
         assert_eq!(first.samples.len(), second.samples.len());
         assert!(!first.samples.is_empty(), "the render produced nothing");
@@ -716,7 +719,7 @@ mod tests {
     fn every_preset_renders_without_a_dropout() {
         for preset in EnginePreset::catalogue() {
             let script = script::idle_hold(&preset).scaled_to(1.0);
-            let render = RenderPlan::new(&preset, &script).render();
+            let render = RenderPlan::new(&preset, &script).render().unwrap();
             let report = render.continuity();
             assert!(report.is_clean(), "{} rendered {report:?}", preset.name);
             assert!(report.rms > 0.0, "{} rendered silence", preset.name);
@@ -728,7 +731,7 @@ mod tests {
     fn a_render_is_as_long_as_its_script() {
         let preset = EnginePreset::inline_four();
         let script = script::tip_in(&preset).scaled_to(2.0);
-        let render = RenderPlan::new(&preset, &script).render();
+        let render = RenderPlan::new(&preset, &script).render().unwrap();
 
         assert!((render.seconds() - 2.0).abs() < 1e-3);
         assert!((render.rpm.seconds() - 2.0).abs() < 0.01);
@@ -842,6 +845,7 @@ mod tests {
             RenderPlan::new(&preset, &script)
                 .with_induction(Induction::NaturallyAspirated)
                 .render()
+                .unwrap()
                 .continuity()
                 .rms
         };
@@ -876,7 +880,10 @@ mod tests {
                 environment: AcousticEnvironment::load(env_name).unwrap(),
             };
             let script = script::idle_hold(&preset).scaled_to(0.2);
-            let render = RenderPlan::new(&preset, &script).with_stems(true).render();
+            let render = RenderPlan::new(&preset, &script)
+                .with_stems(true)
+                .render()
+                .unwrap();
             assert!(!render.stems.is_empty(), "{env_name}: no stems");
             assert_eq!(
                 render.stems.iter().any(|(n, _)| n == "surroundings"),
@@ -894,5 +901,42 @@ mod tests {
                 "{env_name}: stems diverged from pre_nonlinear_mix by {max_diff}"
             );
         }
+    }
+
+    /// A `[sources]` table naming nothing the engine has is refused, from the
+    /// file and from a plan, naming the source; it used to panic in the render.
+    #[test]
+    fn an_unknown_source_name_is_an_error_not_a_panic() {
+        use crate::audio::SourceOverride;
+        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/engines/inline_4.toml");
+        let text = std::fs::read_to_string(shipped).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "engine_sim_unknown_source_{}.toml",
+            std::process::id()
+        ));
+        let load = |name: &str| {
+            let with = format!("{text}\n[sources.{name}]\narea = 0.01\n");
+            std::fs::write(&path, with).unwrap();
+            EnginePreset::from_file(&path).map_err(|why| why.to_string())
+        };
+        let refused = load("not_a_source").unwrap_err();
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
+        assert!(refused.contains("sources.not_a_source"), "{refused}");
+        // Grouped away in live play, or fitted only with a solved exhaust.
+        for name in ["timing_chain", "wall_0"] {
+            assert!(load(name).is_ok(), "{name} was refused");
+        }
+        let _ = std::fs::remove_file(&path);
+
+        let mut preset = EnginePreset::inline_four();
+        preset
+            .sources
+            .insert("not_a_source".to_string(), SourceOverride::default());
+        let script = script::idle_hold(&preset).scaled_to(0.1);
+        let refused = RenderPlan::new(&preset, &script).render().err().unwrap();
+        assert!(
+            refused.to_string().contains("sources.not_a_source"),
+            "{refused}"
+        );
     }
 }

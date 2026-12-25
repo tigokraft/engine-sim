@@ -265,7 +265,7 @@ fn renders(
                         ..Grid::default()
                     });
                 }
-                let render = plan.render();
+                let render = plan.render()?;
                 let render = Recording {
                     samples: render.samples,
                     channels: render.channels,

@@ -5184,6 +5184,32 @@ impl EngineSynth {
             .resize(self.propagation.sources.len() + 1, (0.0, 0.0));
     }
 
+    /// Refuses a `[sources.<name>]` no source of this engine answers to, before
+    /// the synth that plays it is built. Live play groups the engine-bay
+    /// sources, so the names are those of the ungrouped synth. The `wall_N`
+    /// sources appear only with a solved exhaust: [`Self::validate_sources`]
+    /// checks those once it is fitted.
+    pub fn check_sources(config: &SynthConfig) -> Result<(), String> {
+        if config.sources.is_empty() {
+            return Ok(());
+        }
+        let mut probe = config.clone();
+        probe.group_sources = false;
+        probe.listening = Listening::default();
+        let synth = Self::new(probe);
+        let wall = |name: &str| {
+            name.strip_prefix("wall_")
+                .is_some_and(|n| n.parse::<usize>().is_ok())
+        };
+        for (name, ov) in &config.sources {
+            if !wall(name) && synth.propagation.source_index(name).is_none() {
+                return Err(format!("sources.{name}: unknown source on this engine"));
+            }
+            ov.validate(name)?;
+        }
+        Ok(())
+    }
+
     /// Validates all configured `[sources.<name>]` overrides against active propagation sources.
     pub fn validate_sources(&self) -> Result<(), String> {
         for (name, ov) in &self.config.sources {

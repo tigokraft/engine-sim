@@ -175,7 +175,9 @@ pub struct Measured {
 pub fn measure(preset: &EnginePreset) -> Measured {
     let firing_order = preset.firing.len() as f64 / 2.0;
     let script = script::calibration_sweep(preset);
-    let render = RenderPlan::new(preset, &script).render();
+    let render = RenderPlan::new(preset, &script)
+        .render()
+        .expect("a catalogue engine renders");
     let mono = render.mono();
 
     let table = orders::track(&mono, render.sample_rate, &render.rpm, &half_orders());

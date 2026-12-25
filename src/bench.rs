@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crate::audio::listening::Listening;
+use crate::audio::dsp::EngineSynth;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, EngineControls, ImpulsiveSpec, Induction, MechanicalSpec,
     SnapshotSource, SourceOverride, SynthConfig, WastegateVoicing,
@@ -194,6 +195,31 @@ pub struct EnginePreset {
     pub clutch: Clutch,
 }
 
+/// The catalogue's engine files, in order, each with the built-in engine that
+/// stands in where the file cannot be read.
+const CATALOGUE: [(&str, fn() -> EnginePreset); 17] = [
+    ("engines/inline_4.toml", EnginePreset::inline_four),
+    ("engines/cross_plane_v8.toml", EnginePreset::cross_plane_v8),
+    (
+        "engines/big_cam_chopping_v8.toml",
+        EnginePreset::big_cam_chopping_v8,
+    ),
+    ("engines/flat_plane_v8.toml", EnginePreset::flat_plane_v8),
+    ("engines/v10.toml", EnginePreset::v10),
+    ("engines/v12.toml", EnginePreset::v12),
+    ("engines/2_rotor_wankel.toml", EnginePreset::two_rotor_wankel),
+    ("engines/turbo_inline_4.toml", EnginePreset::turbo_inline_four),
+    ("engines/twin_turbo_v8.toml", EnginePreset::twin_turbo_v8),
+    ("engines/turbo_inline_6.toml", EnginePreset::turbo_inline_six),
+    ("engines/turbodiesel_i4.toml", EnginePreset::turbo_diesel_four),
+    ("engines/big_single.toml", EnginePreset::big_single),
+    ("engines/gt3_cup_992.toml", EnginePreset::gt3_cup_992),
+    ("engines/gt3_cup_997.toml", EnginePreset::gt3_cup_997),
+    ("engines/amg_gt3.toml", EnginePreset::amg_gt3),
+    ("engines/ferrari_458_gt3.toml", EnginePreset::ferrari_458_gt3),
+    ("engines/r8_lms_gt3.toml", EnginePreset::r8_lms_gt3),
+];
+
 impl EnginePreset {
     /// Total swept volume [m^3].
     pub fn displacement(&self) -> f64 {
@@ -233,6 +259,20 @@ impl EnginePreset {
     /// The snapshot source for this engine, with its turbo shaft if it has one.
     pub fn snapshot_source(&self, block: &EngineBlock) -> SnapshotSource {
         SnapshotSource::with_induction(block, self.induction)
+    }
+
+    /// Refuses a `[sources.<name>]` this engine has no source for.
+    pub fn check_sources(&self) -> Result<(), String> {
+        if self.sources.is_empty() {
+            return Ok(());
+        }
+        let block = self.block(Environment::default());
+        EngineSynth::check_sources(&self.synth_config(&block, 48_000.0))
+    }
+
+    /// The engine file the catalogue reads entry `index` from.
+    pub fn catalogue_file(index: usize) -> Option<&'static str> {
+        CATALOGUE.get(index).map(|&(path, _)| path)
     }
 
     /// The synth configuration for this engine, voiced for its induction and mechanical spec.
@@ -289,33 +329,9 @@ impl EnginePreset {
     /// the two inline-fours and the two V8s sit near enough to each other to
     /// hear what a compressor does to a note.
     pub fn catalogue() -> Vec<EnginePreset> {
-        type PresetSource = (&'static str, fn() -> EnginePreset);
-        let engine_files: [PresetSource; 17] = [
-            ("engines/inline_4.toml", Self::inline_four),
-            ("engines/cross_plane_v8.toml", Self::cross_plane_v8),
-            (
-                "engines/big_cam_chopping_v8.toml",
-                Self::big_cam_chopping_v8,
-            ),
-            ("engines/flat_plane_v8.toml", Self::flat_plane_v8),
-            ("engines/v10.toml", Self::v10),
-            ("engines/v12.toml", Self::v12),
-            ("engines/2_rotor_wankel.toml", Self::two_rotor_wankel),
-            ("engines/turbo_inline_4.toml", Self::turbo_inline_four),
-            ("engines/twin_turbo_v8.toml", Self::twin_turbo_v8),
-            ("engines/turbo_inline_6.toml", Self::turbo_inline_six),
-            ("engines/turbodiesel_i4.toml", Self::turbo_diesel_four),
-            ("engines/big_single.toml", Self::big_single),
-            ("engines/gt3_cup_992.toml", Self::gt3_cup_992),
-            ("engines/gt3_cup_997.toml", Self::gt3_cup_997),
-            ("engines/amg_gt3.toml", Self::amg_gt3),
-            ("engines/ferrari_458_gt3.toml", Self::ferrari_458_gt3),
-            ("engines/r8_lms_gt3.toml", Self::r8_lms_gt3),
-        ];
-
-        engine_files
+        CATALOGUE
             .into_iter()
-            .map(|(path, fallback)| Self::from_file(path).unwrap_or_else(|_| fallback()))
+            .map(|(path, fallback)| Self::read_file(path).unwrap_or_else(|_| fallback()))
             .collect()
     }
 
@@ -351,7 +367,7 @@ impl EnginePreset {
 
         race_files
             .into_iter()
-            .map(|(path, fallback)| Self::from_file(path).unwrap_or_else(|_| fallback()))
+            .map(|(path, fallback)| Self::read_file(path).unwrap_or_else(|_| fallback()))
             .collect()
     }
 
