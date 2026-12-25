@@ -13,6 +13,8 @@
 //! - `--seconds S` — length of the ramp (default 8)
 //! - `--from RPM` — speed the pull starts at (default 2000)
 //! - `--to RPM` — speed it ends at (default the engine's redline)
+//! - `--idle` — no pull: the engine idles by itself and, once its speed has
+//!   settled, `--seconds` of it are recorded; not with `--from` or `--to`
 //! - `--cell-mm L` — cell length of the gas solver, 5 to 100 (default 20)
 //! - `--out FILE` — the WAV written (default `pull.wav`)
 //! - `--listen NAME|x,y,z`, `--env NAME` — where it is heard from, and in what
@@ -36,7 +38,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use rust_engine_sim::analysis::render::{set_level, RenderPlan};
+use rust_engine_sim::analysis::render::{set_level, IdleRender, RenderPlan};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
 use rust_engine_sim::audio::listening::Listening;
@@ -45,7 +47,7 @@ use rust_engine_sim::physics::pipework::build::Grid;
 
 const USAGE: &str = "pull <engine file> [--straight] [--seconds S] [--from RPM] [--to RPM] \
                      [--cell-mm L] [--out FILE] [--listen NAME|x,y,z] [--env NAME] \
-                     [--gain-db DB]";
+                     [--gain-db DB] [--idle]";
 /// Seconds held at the start speed before the ramp, and at the end speed after.
 const HOLD: (f64, f64) = (0.5, 0.3);
 /// Share of the normal master gain the pull is rendered at, and multiplied back
@@ -76,11 +78,49 @@ fn number(
         })
 }
 
+/// What the engine did while it idled.
+fn report_idle(idle: &IdleRender) {
+    let means: Vec<f64> = idle.cycles.iter().map(|c| c.mean_rpm).collect();
+    let count = means.len().max(1) as f64;
+    let mean = means.iter().sum::<f64>() / count;
+    let spread = (means.iter().map(|m| (m - mean).powi(2)).sum::<f64>() / count).sqrt();
+    let swing = idle
+        .cycles
+        .iter()
+        .map(|c| c.max_rpm - c.min_rpm)
+        .sum::<f64>()
+        / count;
+    let settled = if idle.settled {
+        "settled"
+    } else {
+        "did not settle"
+    };
+    println!("idle target       {:.0} rpm", idle.target);
+    println!(
+        "settling          {settled} after {:.0} s",
+        idle.settle_seconds
+    );
+    println!(
+        "mean speed        {mean:.1} rpm over {} cycles",
+        means.len()
+    );
+    println!("cycle spread      {spread:.2} rpm rms");
+    println!("swing in a cycle  {swing:.1} rpm");
+    println!("bypass            {:.3}", idle.bypass);
+    println!("spark             {:.1} deg BTDC", idle.spark);
+    println!("residual          {:.1} %", 100.0 * idle.residual);
+    match idle.stalled_at {
+        Some(at) => println!("stall             STALLED after {at:.1} s"),
+        None => println!("stall             none"),
+    }
+}
+
 fn main() -> Result<()> {
     let mut engine: Option<String> = None;
     let mut case = Case::Shipped;
     let mut seconds = 8.0;
-    let mut from = 2000.0;
+    let mut from: Option<f64> = None;
+    let mut idle = false;
     let mut to: Option<f64> = None;
     let mut cell_mm = 20.0;
     let mut out = String::from("pull.wav");
@@ -92,7 +132,8 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--straight" => case = Case::Bare,
             "--seconds" => seconds = number(&mut args, "--seconds", 0.5..=600.0)?,
-            "--from" => from = number(&mut args, "--from", 100.0..=25_000.0)?,
+            "--from" => from = Some(number(&mut args, "--from", 100.0..=25_000.0)?),
+            "--idle" => idle = true,
             "--to" => to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
             "--cell-mm" => cell_mm = number(&mut args, "--cell-mm", 5.0..=100.0)?,
             "--gain-db" => gain_db = Some(number(&mut args, "--gain-db", -80.0..=40.0)?),
@@ -111,6 +152,10 @@ fn main() -> Result<()> {
             other => bail!("unknown argument '{other}'\nusage: {USAGE}"),
         }
     }
+    if idle && (from.is_some() || to.is_some()) {
+        bail!("--idle takes neither --from nor --to\nusage: {USAGE}");
+    }
+    let from = from.unwrap_or(2000.0);
     let engine = engine.ok_or_else(|| anyhow!("usage: {USAGE}"))?;
 
     let mut preset = EnginePreset::from_file(&engine)
@@ -147,10 +192,21 @@ fn main() -> Result<()> {
     };
     println!("engine            {}", preset.name);
     println!("exhaust           {exhaust}");
-    println!("speed             {from:.0} to {to:.0} rpm");
+    if !idle {
+        println!("speed             {from:.0} to {to:.0} rpm");
+    }
 
     let started = Instant::now();
-    let mut render = plan.render();
+    let mut render = if idle {
+        let idled = plan.render_idle(seconds).map_err(|e| anyhow!("{e}"))?;
+        report_idle(&idled);
+        if idled.render.samples.is_empty() {
+            bail!("nothing was recorded");
+        }
+        idled.render
+    } else {
+        plan.render()
+    };
     let took = started.elapsed().as_secs_f64();
     for sample in &mut render.samples {
         *sample *= RENDER_GAIN.recip() as f32;
