@@ -253,3 +253,24 @@ fn a_run_between_silencers_round_trips_or_is_refused() {
         "{error}"
     );
 }
+
+/// The inline four's file with `change` made to it, as text.
+fn altered(change: impl FnOnce(&mut EngineConfig)) -> String {
+    let mut config = EngineConfig::from_preset(&EnginePreset::inline_four());
+    change(&mut config);
+    toml::to_string(&config).expect("failed to serialize config")
+}
+
+/// Why the file was refused.
+fn refusal(toml: &str) -> String {
+    match EnginePreset::from_toml(toml) {
+        Ok(_) => panic!("loaded"),
+        Err(why) => why.to_string(),
+    }
+}
+
+#[test]
+fn an_empty_firing_sequence_is_refused() {
+    let why = refusal(&altered(|c| c.firing.sequence.clear()));
+    assert!(why.contains("firing.sequence is empty"), "{why}");
+}

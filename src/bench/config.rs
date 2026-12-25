@@ -2130,6 +2130,9 @@ impl EnginePreset {
             ));
         }
         let preset = config.to_preset();
+        if preset.firing.is_empty() {
+            return Err(serde::de::Error::custom("firing.sequence is empty"));
+        }
         if let Some(cam) = &preset.cam_phasing {
             let valves = preset.model.valves;
             let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
