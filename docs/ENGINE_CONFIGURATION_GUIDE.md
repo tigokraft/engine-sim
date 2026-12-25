@@ -679,7 +679,7 @@ block  = [0.0, 0.80, 0.48]
 
 ### Sound Source Overrides (`[sources]`)
 
-Every active sound in the simulator is a named `PropagationSource` (see [SOUND_SOURCES.md](SOUND_SOURCES.md) for the full list of names). By default, each source gets a derived outer-surface position, facing direction, and radiating area directly from the engine geometry.
+Every active sound in the simulator is a named `PropagationSource` (see [SOUND_SOURCES.md](SOUND_SOURCES.md) for the full list of names). By default, tailpipes and the intake stand where `[acoustics]` puts them, the two block signals (`core_structure`, `struck`) at the block centre, and the other sources at positions estimated from the engine geometry.
 
 Use `[sources.<name>]` to override any subset of those fields for a specific source:
 
@@ -698,7 +698,7 @@ facing   = [0.0, 1.0, 0.0]
 - `facing`: Optional `[x, y, z]` unit or direction vector along which the source radiates.
 - `area`: Optional radiating aperture area in $\text{m}^2$.
 
-**Validation:** Non-finite values (`NaN`, `inf`, `-inf`), zero-length `facing` vectors, and `area <= 0` are rejected at load time. Unknown source names are rejected when building the ungrouped synth (including offline renders).
+**Validation:** Non-finite values (`NaN`, `inf`, `-inf`), zero-length `facing` vectors, and `area <= 0` are rejected at load time. A name the engine has no source for is an error that names the source: loading the engine file fails, naming the file too, and live play reports it and runs silent. The `wall_N` sources exist only with a solved exhaust, so their numbers are checked by offline renders only. In a room other than the cabin, a source outside the walls is an error. Live play groups many sources into `engine` (see [SOUND_SOURCES.md](SOUND_SOURCES.md)), and an override of one of those does not move anything there.
 
 ---
 
@@ -719,6 +719,7 @@ absorption = [0.01, 0.01, 0.015, 0.02, 0.02, 0.02]
   1. Direct `.toml` path (if the string ends with `.toml`).
   2. Local `surfaces/<name>.toml` (relative to the current working directory).
   3. Shipped `surfaces/<name>.toml` bundled with the repository.
+- **Local replacements:** A local file that takes the place of a shipped one (surface, environment or render config) is named in one line on standard error.
 
 ---
 
@@ -821,6 +822,7 @@ ceiling = [[0.5, 9.0], [0.5, 9.0]]
 #### Validation & Selection
 
 - **Validation:** Unknown fields, unknown surface names, share arrays that do not sum to `1.0` (or contain invalid shares), non-open faces whose axis has an infinite bound, and cabin boxes with open faces or infinite bounds are rejected at load time. Boxes that fail to contain the listener (or, for non-cabin boxes, fail to contain the car's `tailpipes`, `intake`, and `block`) are rejected when resolving a `Listening` position.
+- **Default environment:** Where nothing chooses an environment, asphalt is used. A local `environments/asphalt.toml` that cannot be loaded is reported and the shipped one used as that default; choosing `asphalt` by name is then an error.
 - **CLI selection:** Pass `--env NAME|FILE` to select an environment by short name or explicit `.toml` path.
 - **Engine default:** Engines can declare a default listener and environment in `[listening]`.
 - **Desktop app:** Every discovered file in `environments/` is automatically listed in the desktop app selector.
@@ -832,7 +834,7 @@ ceiling = [[0.5, 9.0], [0.5, 9.0]]
 Offline render presets live in `renders/<name>.toml` and describe an engine, acoustic setup, and scripted timeline of RPM/throttle segments:
 
 ```toml
-engine = "engines/bmw_s65.toml"
+engine = "../engines/bmw_s65.toml"
 exhaust = "stock"
 cell_mm = 20.0
 listen = "beside"
@@ -859,14 +861,14 @@ rpm = 8400.0
 throttle = 1.0
 ```
 
-- `engine`: Path to the engine `.toml` file.
+- `engine`: Path to the engine `.toml` file. A relative path starts at the folder the render file is in.
 - `exhaust`: `"stock"` or `"straight"`.
 - `cell_mm`: Acoustic mesh cell size in millimetres, valid range `5.0..=100.0`.
 - `listen`: Optional listener preset name.
-- `environment`: Optional environment name or `.toml` file path.
+- `environment`: Optional environment name or `.toml` file path, a relative path starting at the render file's folder.
 - `stems`: Boolean (default `false`) controlling stem output.
-- `out`: Optional output WAV file path.
-- `[[segments]]`: Non-empty array of timeline segments:
+- `out`: Optional output WAV file path, relative to the current working directory.
+- `[[segments]]`: Non-empty array of timeline segments, together at most 600 s:
   - `type = "hold"` with `seconds`, `rpm`, and `throttle`.
   - `type = "ramp"` with `seconds`, `rpm = [from, to]`, and `throttle = [from, to]`.
 

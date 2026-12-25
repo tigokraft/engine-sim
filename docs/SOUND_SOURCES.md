@@ -1,6 +1,8 @@
 # Sound Sources
 
-Every acoustic signal in the simulator is modelled as a named `PropagationSource` (`name`, `position`, `facing`, `area`, `directivity`, `exterior`) registered in `PropagationModel`, replacing the earlier fixed tailpipe/intake/block fields.
+Every acoustic signal in the simulator is modelled as a named `PropagationSource` (a `name`, an aperture with its position, facing and area, and whether it ends outside the car body) registered in `PropagationModel`, replacing the earlier fixed tailpipe/intake/block fields.
+
+Live play groups the block, mechanical-voice, starter and induction-hardware sources into one source, `engine`, at the block centre; tailpipes, intake mouths and walls stay separate there. Offline renders keep every source below.
 
 ## Source Inventory
 

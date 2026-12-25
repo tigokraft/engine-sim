@@ -1053,8 +1053,10 @@ pub struct SynthConfig {
     /// off here and everything that renders for a listener switches it on;
     /// without it the level heard is the source's own.
     pub car_around_engine: bool,
-    /// Collapses engine-bay, block, and auxiliary component sources into a
-    /// single `"engine"` propagation source to reduce live-mode CPU cost.
+    /// Collapses the block, mechanical-voice, starter and induction-hardware
+    /// sources into a single `"engine"` source at the block's centre, to reduce
+    /// live-mode CPU cost. Tailpipes, intake mouths and walls stay separate.
+    /// An override of a collapsed source then has nothing to move.
     /// Defaults to `false` so offline renders keep all individual sources.
     pub group_sources: bool,
 }
@@ -5195,10 +5197,10 @@ impl EngineSynth {
     }
 
     /// Refuses a `[sources.<name>]` no source of this engine answers to, or one
-    /// that describes no geometry, wherever it is listened to. Live play groups the engine-bay
-    /// sources, so the names are those of the ungrouped synth. The `wall_N`
-    /// sources appear only with a solved exhaust: [`Self::validate_sources`]
-    /// checks those once it is fitted.
+    /// that describes no geometry, wherever it is listened to. Live play groups
+    /// sources away ([`SynthConfig::group_sources`]), so the names are those of
+    /// the ungrouped synth. The `wall_N` sources appear only with a solved
+    /// exhaust: [`Self::validate_sources`] checks those once it is fitted.
     pub fn check_source_names(config: &SynthConfig) -> Result<(), String> {
         Self::probe_sources(config).map(|_| ())
     }
