@@ -8,6 +8,20 @@
 //! a measured one, [`ATTENUATION`], and each cylinder's share of it,
 //! [`cylinder_share`].
 //!
+//! # Where the pressure comes from
+//!
+//! An offline render with the coupled engine
+//! ([`EnginePath`](crate::audio::gas_path::EnginePath)), boosted or not, gives
+//! each cylinder's solved pressure sample by sample, so that no two pulses need
+//! be alike. Live play and the rotary's one-way fallback read the physics
+//! frame's cycle table through [`spline`] instead: one cycle of
+//! [`CYCLE_TABLE`] points, played for every cylinder, which carries little
+//! above `64 rpm / 120` Hz. Knock is added to either.
+//!
+//! The casting's modes go up to [`CASTING_BAND_HZ`]'s top, beyond the last
+//! point of [`ATTENUATION`] on its end slope; above the last mode only the
+//! modes' own skirts remain.
+//!
 //! # Two bands, one crossover
 //!
 //! The crossover is twice the mode spacing of one head, [`crossover_hz`]: below

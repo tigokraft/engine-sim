@@ -4531,6 +4531,11 @@ impl EngineSynth {
                 &mut self.tailpipe_pressures,
                 &mut self.intake_mouths,
             );
+            // The solved pressures take the cycle table's place, scatter and
+            // cuts included, so nothing is gated.
+            for (out, &solved) in self.gas_pressure.iter_mut().zip(path.cylinder_pressures()) {
+                *out = solved as f32;
+            }
             for tp in &mut self.tailpipe_pressures {
                 *tp *= exhaust_level;
             }
@@ -4722,16 +4727,22 @@ impl EngineSynth {
 
     /// Plays the exhaust and the intake from the coupled engine from here on;
     /// [`Self::update_gas_exhaust`] then feeds it. The synth takes up the speed
-    /// the path was primed at, and its crank the solved one's place.
+    /// the path was primed at, and its crank the solved one's place. The
+    /// block's gas is then driven by the path's cylinder pressures.
     /// Behind a compressor the intake stays the linear one. Offline renders
     /// only.
     ///
     /// # Panics
     ///
-    /// If it was built for an engine with other intake mouths than this
-    /// synth's.
+    /// If it was built for an engine with other cylinders or intake mouths
+    /// than this synth's.
     pub fn set_engine_path(&mut self, path: EnginePath) {
         let (intake, _) = path.mouths();
+        assert_eq!(
+            path.cylinder_pressures().len(),
+            self.gas_pressure.len(),
+            "cylinders"
+        );
         if intake > 0 {
             assert_eq!(intake, self.intake_mouths.len(), "intake mouths");
         }
@@ -4741,6 +4752,12 @@ impl EngineSynth {
         let pascals = self.intake_network.pascals(self.config.sample_rate);
         self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
         self.engine_path = Some(path);
+    }
+
+    /// Each cylinder's gas pressure now driving the block [Pa].
+    #[cfg(test)]
+    pub(crate) fn gas_pressure(&self) -> &[f32] {
+        &self.gas_pressure
     }
 
     /// The synth's crank in its cycle, `0..1`, and the coupled engine.

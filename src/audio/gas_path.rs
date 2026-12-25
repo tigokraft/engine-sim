@@ -420,7 +420,7 @@ const SETTLING_CYCLES: u64 = 20;
 const CRANK_SERVO: f64 = 32.0;
 
 /// The coupled engine and all its mouths: both sets of signals from one solve,
-/// every cylinder its own.
+/// every cylinder its own, and each cylinder's pressure for the block.
 ///
 /// The synth's crank is the master: each sample it says how far it turned, and
 /// the solved crank is held to it, so that the sample heard belongs to the same
@@ -533,6 +533,13 @@ impl EnginePath {
     /// Why the gas solver stopped, if it did. The path is silent from then on.
     pub fn failure(&self) -> Option<DuctError> {
         self.failure
+    }
+
+    /// Each cylinder's gas pressure above ambient over the sample last taken
+    /// [Pa], in cylinder order, band-limited and delayed as the mouths are:
+    /// what drives the block (see [`crate::audio::gas_force`]).
+    pub fn cylinder_pressures(&self) -> &[f64] {
+        self.engine.cylinder_pressures()
     }
 
     /// Retunes each mouth to the gas now in it.
@@ -926,6 +933,36 @@ mod tests {
         let (worst, _) = driven(COARSE, 1500.0, 7000.0, 5.0);
         println!("farthest apart {worst:.4} deg");
         assert!(worst < 0.1, "{worst} deg");
+    }
+
+    /// The block hears the engine's own cylinders and not the cycle table:
+    /// pascal for pascal, sample by sample.
+    #[test]
+    fn the_block_is_driven_by_the_solved_cylinder_pressures() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let mut block = preset.block(Environment::default());
+        block.throttle = 1.0;
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, 6000.0);
+        }
+        let mut synth = EngineSynth::new(preset.synth_config(&block, 48_000.0));
+        let mut path = EnginePath::new(&block, 48_000.0, COARSE).unwrap();
+        path.prime(6000.0);
+        synth.set_engine_path(path);
+        let mut source = SnapshotSource::with_induction(&block, preset.induction);
+        synth.set_snapshot(&source.sample(&block, 6000.0, 1.0 / 240.0, Default::default()));
+        let mut frame = [0.0f32; 2];
+        let mut peak = [0.0f32; 8];
+        for _ in 0..CYCLE {
+            synth.render(&mut frame, 2);
+            let solved = synth.crank_and_path().1.unwrap().cylinder_pressures();
+            for ((&got, &want), peak) in synth.gas_pressure().iter().zip(solved).zip(&mut peak) {
+                assert_eq!(got, want as f32);
+                *peak = peak.max(got);
+            }
+        }
+        // Every cylinder of an S65 at full load reaches some 80 bar.
+        assert!(peak.iter().all(|&p| p > 4.0e6), "{peak:?}");
     }
 
     #[test]
