@@ -224,7 +224,8 @@ impl Rig {
         // The stream replaces this sample rate with whatever the device
         // negotiates and rebuilds the synth for it, so the engine is always
         // tuned to the rate it will actually be played at.
-        let config = preset.synth_config(&block, 48_000.0);
+        let mut config = preset.synth_config(&block, 48_000.0);
+        config.group_sources = true;
         let audio = match EngineAudio::start_with_gas(config, &block) {
             Ok(mut audio) => {
                 let info = Box::new(audio.info().clone());

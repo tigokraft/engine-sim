@@ -130,6 +130,7 @@ fn run_live(preset: EnginePreset, seconds: f64, gain: f64) -> Result<()> {
     config.master_gain *= gain;
     config.listening = preset.listening;
     config.car_around_engine = true;
+    config.group_sources = true;
 
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
     let info = audio.info().clone();
