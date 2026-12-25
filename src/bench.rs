@@ -369,6 +369,7 @@ impl EnginePreset {
             forced_induction: Vec::new(),
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.40, 0.038, 850.0); 4],
                 collector: Collector::from_diameter(4, 0.054, 0.12),
                 secondary: vec![],
@@ -432,6 +433,7 @@ impl EnginePreset {
             forced_induction: Vec::new(),
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![
                     PipeSection::from_diameter(0.52, 0.044, 850.0),
                     PipeSection::from_diameter(0.57, 0.044, 850.0),
@@ -524,6 +526,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+shells: Default::default(),
                 primaries: vec![
                     PipeSection::from_diameter(0.54, 0.048, 880.0),
                     PipeSection::from_diameter(0.58, 0.048, 880.0),
@@ -608,6 +611,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.42, 0.041, 880.0); 8],
                 collector: Collector::from_diameter(4, 0.065, 0.18),
                 secondary: vec![],
@@ -691,6 +695,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![
                     PipeSection::from_diameter(0.34, 0.040, 880.0),
                     PipeSection::from_diameter(0.37, 0.040, 880.0),
@@ -785,6 +790,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.30, 0.035, 900.0); 12],
                 collector: Collector::from_diameter(6, 0.055, 0.15),
                 secondary: vec![],
@@ -895,6 +901,7 @@ impl EnginePreset {
             forced_induction: Vec::new(),
             mechanical: MechanicalSpec::rotary(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.60, 0.048, 950.0); 2],
                 collector: Collector::from_diameter(2, 0.060, 0.10),
                 secondary: vec![],
@@ -1008,6 +1015,7 @@ impl EnginePreset {
             )],
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.35, 0.038, 900.0); 4],
                 collector: Collector::from_diameter(4, 0.050, 0.10),
                 secondary: vec![],
@@ -1116,6 +1124,7 @@ impl EnginePreset {
             },
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![
                     PipeSection::from_diameter(0.43, 0.044, 900.0),
                     PipeSection::from_diameter(0.47, 0.044, 900.0),
@@ -1220,6 +1229,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 // A long single primary straight into a megaphone: with one
                 // cylinder there is nothing to collect, so the only tuning
                 // available is the length of the one pipe.
@@ -1362,6 +1372,7 @@ impl EnginePreset {
             )],
             mechanical: MechanicalSpec::diesel(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 // A short cast log into the turbine, not a set of tuned
                 // primaries: on a diesel the exhaust manifold's job is to keep
                 // the pulse energy hot and get it to the wheel.
@@ -1506,6 +1517,7 @@ impl EnginePreset {
             )],
             mechanical: MechanicalSpec::default(),
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.48, 0.042, 900.0); 6],
                 collector: Collector::from_diameter(6, 0.064, 0.14),
                 secondary: vec![],
@@ -1597,6 +1609,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.38, 0.045, 900.0); 6],
                 collector: Collector::from_diameter(3, 0.062, 0.15),
                 secondary: vec![],
@@ -1673,6 +1686,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+                shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.40, 0.043, 890.0); 6],
                 collector: Collector::from_diameter(3, 0.055, 0.16),
                 secondary: vec![],
@@ -1748,6 +1762,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.50, 0.046, 920.0); 8],
                 collector: Collector::from_diameter(4, 0.066, 0.16),
                 secondary: vec![],
@@ -1828,6 +1843,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.40, 0.042, 910.0); 8],
                 collector: Collector::from_diameter(4, 0.068, 0.18),
                 secondary: vec![],
@@ -1907,6 +1923,7 @@ impl EnginePreset {
                 ..MechanicalSpec::default()
             },
             exhaust: ExhaustSystem {
+shells: Default::default(),
                 primaries: vec![PipeSection::from_diameter(0.35, 0.038, 910.0); 10],
                 collector: Collector::from_diameter(5, 0.062, 0.15),
                 secondary: vec![],

@@ -20,6 +20,7 @@
 //! - Wave round-trip transit time along a pipe of length $L$ is:
 //!   $$\tau = \frac{2 L}{c}$$
 
+use crate::materials::Wall;
 use std::f64::consts::PI;
 
 /// Dimensions of a Helmholtz muffler chamber [SI].
@@ -66,6 +67,8 @@ pub struct PipeSection {
     pub wall_temperature: f64,
     /// What it is made of.
     pub shape: Shape,
+    /// Its wall, where it states one; else [`Wall::standard`].
+    pub wall: Option<Wall>,
 }
 
 impl PipeSection {
@@ -76,6 +79,7 @@ impl PipeSection {
             area,
             wall_temperature,
             shape: Shape::Straight,
+            wall: None,
         }
     }
 
@@ -87,6 +91,7 @@ impl PipeSection {
             area: PI * radius * radius,
             wall_temperature,
             shape: Shape::Straight,
+            wall: None,
         }
     }
 
@@ -340,9 +345,22 @@ impl TurbineGeometry {
     }
 }
 
+/// The walls of what is not a [`PipeSection`], where stated; else
+/// [`Wall::standard`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shells {
+    /// The collector's taper, and the crossover's own pipes [m].
+    pub collector: Option<Wall>,
+    /// The shell of each silencer of the list, in its order; a plain pipe's
+    /// wall is its own.
+    pub silencers: Vec<Option<Wall>>,
+}
+
 /// Complete geometric description of an engine's exhaust system [SI].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExhaustSystem {
+    /// Metal and thickness of the collector and of each silencer.
+    pub shells: Shells,
     /// Primary exhaust runners from cylinder ports to collector.
     pub primaries: Vec<PipeSection>,
     /// Collector junction uniting primary runners.
@@ -422,6 +440,7 @@ impl ExhaustSystem {
     pub fn open_headers(primaries: Vec<PipeSection>, collector: Collector) -> Self {
         let outlet_d = collector.outlet_diameter();
         Self {
+            shells: Shells::default(),
             primaries,
             collector,
             secondary: Vec::new(),
@@ -818,6 +837,7 @@ impl ExhaustSystem {
             _ => 0.070,
         };
         Self {
+            shells: Shells::default(),
             primaries: vec![primary; n],
             collector: Collector::from_diameter(per_bank, collector_outlet_d, 0.15),
             secondary: vec![],
@@ -848,6 +868,7 @@ mod tests {
         let primary = PipeSection::from_diameter(0.40, 0.038, 800.0);
         let collector = Collector::from_diameter(4, 0.054, 0.12);
         let exhaust = ExhaustSystem {
+            shells: Default::default(),
             primaries: vec![primary; 4],
             collector,
             secondary: vec![],
@@ -872,6 +893,7 @@ mod tests {
         let length = 0.42;
         let primary = PipeSection::from_diameter(length, 0.041, 800.0);
         let exhaust = ExhaustSystem {
+            shells: Default::default(),
             primaries: vec![primary; 8],
             collector: Collector::from_diameter(4, 0.065, 0.15),
             secondary: vec![],
@@ -893,6 +915,7 @@ mod tests {
         let length = 0.55;
         let primary = PipeSection::from_diameter(length, 0.044, 800.0);
         let exhaust = ExhaustSystem {
+            shells: Default::default(),
             primaries: vec![primary; 8],
             collector: Collector::from_diameter(4, 0.060, 0.15),
             secondary: vec![],
@@ -914,6 +937,7 @@ mod tests {
         let primary = PipeSection::from_diameter(0.50, 0.044, 800.0);
         let collector = Collector::from_diameter(4, 0.060, 0.15);
         let muffled = ExhaustSystem {
+            shells: Default::default(),
             primaries: vec![primary; 4],
             collector,
             secondary: vec![],
@@ -944,6 +968,7 @@ mod tests {
         let primary = PipeSection::from_diameter(0.50, 0.044, 800.0);
         let collector = Collector::from_diameter(4, 0.060, 0.15);
         let muffled = ExhaustSystem {
+            shells: Default::default(),
             primaries: vec![primary; 4],
             collector,
             secondary: vec![],
@@ -992,6 +1017,7 @@ mod tests {
     fn exhaust_with_turbine(turbine: Option<TurbineGeometry>) -> ExhaustSystem {
         let primary = PipeSection::from_diameter(0.45, 0.044, 900.0);
         ExhaustSystem {
+            shells: Default::default(),
             primaries: vec![primary; 4],
             collector: Collector::from_diameter(4, 0.060, 0.15),
             secondary: vec![],

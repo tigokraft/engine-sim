@@ -1,0 +1,7 @@
+# Austenitic stainless steel 1.4301 (X5CrNi18-10, AISI 304), at room temperature.
+# A hot pipe is softer (E some 20 % lower at 600 C); not modelled.
+# Every value is written from memory of the source named and was not checked
+# against a copy of it.
+density = 7900.0          # kg/m^3, [pub, from memory] EN 10088-1, table of physical properties
+youngs_modulus = 200.0e9  # Pa, [pub, from memory] EN 10088-1
+poisson_ratio = 0.3       # [pub, from memory] the usual value for steels

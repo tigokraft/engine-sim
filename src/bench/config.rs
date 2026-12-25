@@ -19,6 +19,7 @@ use crate::audio::{
     MechanicalSpec, RootsVoicing, SourceRate, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
+use crate::materials::Wall;
 use crate::physics::compressor::FrameSize;
 use crate::physics::control::{
     IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG, IDLE_GOVERNOR_INTEGRAL,
@@ -34,7 +35,7 @@ use crate::physics::intake::{
 };
 use crate::physics::plumbing::{
     Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube,
-    PipeSection, Section, Shape, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
+    PipeSection, Section, Shape, Shells, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
 };
 use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
@@ -358,6 +359,12 @@ pub struct PipeConfig {
     pub temperature: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SectionConfig>,
+    /// The wall [m]; see [`Wall`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_thickness: Option<f64>,
+    /// The wall's metal, by the name of its material file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_material: Option<String>,
 }
 
 /// One stretch of a pipe; see [`Section`].
@@ -452,30 +459,35 @@ impl PipeConfig {
             diameter,
             temperature: p.wall_temperature,
             sections,
+            wall_thickness: p.wall.map(|wall| wall.thickness),
+            wall_material: p.wall.map(|wall| wall.metal.name.to_string()),
         }
     }
 
     /// The pipe, or what is wrong with it.
     pub fn try_section(&self) -> Result<PipeSection, String> {
-        match (self.length, self.diameter, self.sections.is_empty()) {
-            (Some(length), Some(diameter), true) => {
-                for (name, value) in [("length", length), ("diameter", diameter)] {
-                    if !(value > 0.0 && value.is_finite()) {
-                        return Err(format!("{name} must be above zero, not {value}"));
+        let wall = Wall::from_file_fields(self.wall_thickness, self.wall_material.as_deref())?;
+        let pipe: Result<PipeSection, String> =
+            match (self.length, self.diameter, self.sections.is_empty()) {
+                (Some(length), Some(diameter), true) => {
+                    for (name, value) in [("length", length), ("diameter", diameter)] {
+                        if !(value > 0.0 && value.is_finite()) {
+                            return Err(format!("{name} must be above zero, not {value}"));
+                        }
                     }
+                    Ok(PipeSection::from_diameter(
+                        length,
+                        diameter,
+                        self.temperature,
+                    ))
                 }
-                Ok(PipeSection::from_diameter(
-                    length,
-                    diameter,
+                (None, None, false) => PipeSection::from_sections(
+                    self.sections.iter().map(|s| s.to_section()).collect(),
                     self.temperature,
-                ))
-            }
-            (None, None, false) => PipeSection::from_sections(
-                self.sections.iter().map(|s| s.to_section()).collect(),
-                self.temperature,
-            ),
-            _ => Err("give either length and diameter, or sections".to_string()),
-        }
+                ),
+                _ => Err("give either length and diameter, or sections".to_string()),
+            };
+        pipe.map(|pipe| PipeSection { wall, ..pipe })
     }
 
     /// The pipe of a config that [`EngineConfig::from_toml`] has checked.
@@ -494,6 +506,10 @@ pub struct CollectorConfig {
     pub inlets: usize,
     pub outlet_diameter: f64,
     pub taper_length: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_thickness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_material: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -530,6 +546,10 @@ pub enum SilencerConfig {
     /// A plain run of pipe, given by its sections.
     Pipe {
         sections: Vec<SectionConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
     Helmholtz {
         chamber_volume: f64,
@@ -537,27 +557,47 @@ pub enum SilencerConfig {
         neck_length: f64,
         q: f64,
         resonant_mix: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
     ExpansionChamber {
         length: f64,
         area_ratio: f64,
         stages: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
     Absorptive {
         length: f64,
         diameter: f64,
         packing_thickness: f64,
         packing_absorption: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
     QuarterWaveStub {
         length: f64,
         diameter: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
     Catalyst {
         length: f64,
         diameter: f64,
         cells_per_square_inch: f64,
         open_area_ratio: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
     SharedMuffler {
         volume: f64,
@@ -565,6 +605,10 @@ pub enum SilencerConfig {
         outlets: usize,
         inlet: MufflerTubeConfig,
         outlet: MufflerTubeConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_thickness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_material: Option<String>,
     },
 }
 
@@ -619,11 +663,110 @@ pub struct ExhaustConfig {
     pub turbine: Option<TurbineConfig>,
 }
 
-fn silencer_pipe(sections: &[SectionConfig], temperature: f64) -> Result<PipeSection, String> {
-    PipeSection::from_sections(
-        sections.iter().map(|s| s.to_section()).collect(),
-        temperature,
-    )
+impl SilencerConfig {
+    /// The `wall_thickness` and `wall_material` the file gives it.
+    fn wall_fields(&self) -> (Option<f64>, Option<&str>) {
+        match self {
+            Self::Straight => (None, None),
+            Self::Pipe {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::Helmholtz {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::ExpansionChamber {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::Absorptive {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::QuarterWaveStub {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::Catalyst {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::SharedMuffler {
+                wall_thickness,
+                wall_material,
+                ..
+            } => (*wall_thickness, wall_material.as_deref()),
+        }
+    }
+
+    /// Gives it the fields of `wall`, to be written out.
+    fn set_wall(&mut self, wall: Option<Wall>) {
+        match self {
+            Self::Straight => {}
+            Self::Pipe {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::Helmholtz {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::ExpansionChamber {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::Absorptive {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::QuarterWaveStub {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::Catalyst {
+                wall_thickness,
+                wall_material,
+                ..
+            }
+            | Self::SharedMuffler {
+                wall_thickness,
+                wall_material,
+                ..
+            } => {
+                *wall_thickness = wall.map(|wall| wall.thickness);
+                *wall_material = wall.map(|wall| wall.metal.name.to_string());
+            }
+        }
+    }
+
+    /// The pipe of a plain run; `None` of anything else.
+    fn pipe(&self, temperature: f64) -> Option<Result<PipeSection, String>> {
+        let Self::Pipe { sections, .. } = self else {
+            return None;
+        };
+        let (thickness, material) = self.wall_fields();
+        Some(
+            Wall::from_file_fields(thickness, material).and_then(|wall| {
+                let pipe = PipeSection::from_sections(
+                    sections.iter().map(|s| s.to_section()).collect(),
+                    temperature,
+                )?;
+                Ok(PipeSection { wall, ..pipe })
+            }),
+        )
+    }
 }
 
 impl ExhaustConfig {
@@ -644,11 +787,18 @@ impl ExhaustConfig {
             pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
         }
         for (i, silencer) in self.silencers.iter().enumerate() {
-            if let SilencerConfig::Pipe { sections } = silencer {
-                silencer_pipe(sections, self.tailpipe.temperature)
-                    .map_err(|why| format!("exhaust.silencers[{}]: {why}", i + 1))?;
+            let name = |why| format!("exhaust.silencers[{}]: {why}", i + 1);
+            let (thickness, material) = silencer.wall_fields();
+            Wall::from_file_fields(thickness, material).map_err(name)?;
+            if let Some(pipe) = silencer.pipe(self.tailpipe.temperature) {
+                pipe.map_err(name)?;
             }
         }
+        Wall::from_file_fields(
+            self.collector.wall_thickness,
+            self.collector.wall_material.as_deref(),
+        )
+        .map_err(|why| format!("exhaust.collector: {why}"))?;
         let after = match self.crossover {
             CrossoverConfig::XPipe {
                 after_silencers, ..
@@ -1163,6 +1313,12 @@ impl EngineConfig {
             inlets: preset.exhaust.collector.inlets,
             outlet_diameter: preset.exhaust.collector.outlet_diameter(),
             taper_length: preset.exhaust.collector.taper_length,
+            wall_thickness: preset.exhaust.shells.collector.map(|wall| wall.thickness),
+            wall_material: preset
+                .exhaust
+                .shells
+                .collector
+                .map(|wall| wall.metal.name.to_string()),
         };
         let crossover = match &preset.exhaust.crossover {
             Crossover::None => CrossoverConfig::None,
@@ -1190,64 +1346,88 @@ impl EngineConfig {
             .exhaust
             .silencers
             .iter()
-            .map(|s| match s {
-                Silencer::Straight => SilencerConfig::Straight,
-                Silencer::Pipe(pipe) => SilencerConfig::Pipe {
-                    sections: pipe
-                        .sections()
-                        .iter()
-                        .map(SectionConfig::from_section)
-                        .collect(),
-                },
-                Silencer::SharedMuffler(muffler) => SilencerConfig::SharedMuffler {
-                    volume: muffler.volume,
-                    length: muffler.length,
-                    outlets: muffler.outlets,
-                    inlet: MufflerTubeConfig::from_tube(&muffler.inlet),
-                    outlet: MufflerTubeConfig::from_tube(&muffler.outlet),
-                },
-                Silencer::Catalyst {
-                    length,
-                    area,
-                    cells_per_square_inch,
-                    open_area_ratio,
-                } => SilencerConfig::Catalyst {
-                    length: *length,
-                    diameter: (4.0 * area / PI).sqrt(),
-                    cells_per_square_inch: *cells_per_square_inch,
-                    open_area_ratio: *open_area_ratio,
-                },
-                Silencer::Helmholtz(geom) => SilencerConfig::Helmholtz {
-                    chamber_volume: geom.chamber_volume,
-                    neck_diameter: (4.0 * geom.neck_area / PI).sqrt(),
-                    neck_length: geom.neck_length,
-                    q: geom.q,
-                    resonant_mix: geom.resonant_mix,
-                },
-                Silencer::ExpansionChamber {
-                    length,
-                    area_ratio,
-                    stages,
-                } => SilencerConfig::ExpansionChamber {
-                    length: *length,
-                    area_ratio: *area_ratio,
-                    stages: *stages,
-                },
-                Silencer::Absorptive {
-                    length,
-                    area,
-                    packing_thickness,
-                    packing_absorption,
-                } => SilencerConfig::Absorptive {
-                    length: *length,
-                    diameter: (4.0 * area / PI).sqrt(),
-                    packing_thickness: *packing_thickness,
-                    packing_absorption: *packing_absorption,
-                },
-                Silencer::QuarterWaveStub { length, area } => SilencerConfig::QuarterWaveStub {
-                    length: *length,
-                    diameter: (4.0 * area / PI).sqrt(),
-                },
+            .enumerate()
+            .map(|(i, s)| {
+                let shells = &preset.exhaust.shells.silencers;
+                let wall = match s {
+                    Silencer::Pipe(pipe) => pipe.wall,
+                    _ => shells.get(i).copied().flatten(),
+                };
+                let mut config = match s {
+                    Silencer::Straight => SilencerConfig::Straight,
+                    Silencer::Pipe(pipe) => SilencerConfig::Pipe {
+                        sections: pipe
+                            .sections()
+                            .iter()
+                            .map(SectionConfig::from_section)
+                            .collect(),
+                        wall_thickness: None,
+                        wall_material: None,
+                    },
+                    Silencer::SharedMuffler(muffler) => SilencerConfig::SharedMuffler {
+                        wall_thickness: None,
+                        wall_material: None,
+                        volume: muffler.volume,
+                        length: muffler.length,
+                        outlets: muffler.outlets,
+                        inlet: MufflerTubeConfig::from_tube(&muffler.inlet),
+                        outlet: MufflerTubeConfig::from_tube(&muffler.outlet),
+                    },
+                    Silencer::Catalyst {
+                        length,
+                        area,
+                        cells_per_square_inch,
+                        open_area_ratio,
+                    } => SilencerConfig::Catalyst {
+                        wall_thickness: None,
+                        wall_material: None,
+                        length: *length,
+                        diameter: (4.0 * area / PI).sqrt(),
+                        cells_per_square_inch: *cells_per_square_inch,
+                        open_area_ratio: *open_area_ratio,
+                    },
+                    Silencer::Helmholtz(geom) => SilencerConfig::Helmholtz {
+                        wall_thickness: None,
+                        wall_material: None,
+                        chamber_volume: geom.chamber_volume,
+                        neck_diameter: (4.0 * geom.neck_area / PI).sqrt(),
+                        neck_length: geom.neck_length,
+                        q: geom.q,
+                        resonant_mix: geom.resonant_mix,
+                    },
+                    Silencer::ExpansionChamber {
+                        length,
+                        area_ratio,
+                        stages,
+                    } => SilencerConfig::ExpansionChamber {
+                        wall_thickness: None,
+                        wall_material: None,
+                        length: *length,
+                        area_ratio: *area_ratio,
+                        stages: *stages,
+                    },
+                    Silencer::Absorptive {
+                        length,
+                        area,
+                        packing_thickness,
+                        packing_absorption,
+                    } => SilencerConfig::Absorptive {
+                        wall_thickness: None,
+                        wall_material: None,
+                        length: *length,
+                        diameter: (4.0 * area / PI).sqrt(),
+                        packing_thickness: *packing_thickness,
+                        packing_absorption: *packing_absorption,
+                    },
+                    Silencer::QuarterWaveStub { length, area } => SilencerConfig::QuarterWaveStub {
+                        wall_thickness: None,
+                        wall_material: None,
+                        length: *length,
+                        diameter: (4.0 * area / PI).sqrt(),
+                    },
+                };
+                config.set_wall(wall);
+                config
             })
             .collect();
         let tailpipe = PipeConfig::from_section(&preset.exhaust.tailpipe);
@@ -1637,8 +1817,9 @@ impl EngineConfig {
             .map(|s| match s {
                 SilencerConfig::Straight => Silencer::Straight,
                 // Checked by `ExhaustConfig::check`.
-                SilencerConfig::Pipe { sections } => Silencer::Pipe(
-                    silencer_pipe(sections, self.exhaust.tailpipe.temperature)
+                SilencerConfig::Pipe { .. } => Silencer::Pipe(
+                    s.pipe(self.exhaust.tailpipe.temperature)
+                        .expect("a pipe")
                         .unwrap_or_else(|why| panic!("invalid pipe: {why}")),
                 ),
                 SilencerConfig::SharedMuffler {
@@ -1647,6 +1828,7 @@ impl EngineConfig {
                     outlets,
                     inlet,
                     outlet,
+                    ..
                 } => Silencer::SharedMuffler(Muffler {
                     volume: *volume,
                     length: *length,
@@ -1659,6 +1841,7 @@ impl EngineConfig {
                     diameter,
                     cells_per_square_inch,
                     open_area_ratio,
+                    ..
                 } => Silencer::Catalyst {
                     length: *length,
                     area: PI * (diameter * 0.5).powi(2),
@@ -1671,6 +1854,7 @@ impl EngineConfig {
                     neck_length,
                     q,
                     resonant_mix,
+                    ..
                 } => Silencer::Helmholtz(MufflerGeometry {
                     chamber_volume: *chamber_volume,
                     neck_area: PI * (neck_diameter * 0.5).powi(2),
@@ -1682,6 +1866,7 @@ impl EngineConfig {
                     length,
                     area_ratio,
                     stages,
+                    ..
                 } => Silencer::ExpansionChamber {
                     length: *length,
                     area_ratio: *area_ratio,
@@ -1692,13 +1877,16 @@ impl EngineConfig {
                     diameter,
                     packing_thickness,
                     packing_absorption,
+                    ..
                 } => Silencer::Absorptive {
                     length: *length,
                     area: PI * (diameter * 0.5).powi(2),
                     packing_thickness: *packing_thickness,
                     packing_absorption: *packing_absorption,
                 },
-                SilencerConfig::QuarterWaveStub { length, diameter } => Silencer::QuarterWaveStub {
+                SilencerConfig::QuarterWaveStub {
+                    length, diameter, ..
+                } => Silencer::QuarterWaveStub {
                     length: *length,
                     area: PI * (diameter * 0.5).powi(2),
                 },
@@ -1717,7 +1905,28 @@ impl EngineConfig {
             },
         });
 
+        // Checked by `ExhaustConfig::check`.
+        let wall = |thickness, material| {
+            Wall::from_file_fields(thickness, material).unwrap_or_else(|why| panic!("{why}"))
+        };
+        let shells = Shells {
+            collector: wall(
+                self.exhaust.collector.wall_thickness,
+                self.exhaust.collector.wall_material.as_deref(),
+            ),
+            silencers: self
+                .exhaust
+                .silencers
+                .iter()
+                .map(|s| {
+                    let (thickness, material) = s.wall_fields();
+                    wall(thickness, material)
+                })
+                .collect(),
+        };
+
         let mut exhaust = ExhaustSystem {
+            shells,
             primaries,
             collector,
             secondary: self
@@ -1775,6 +1984,7 @@ impl EngineConfig {
                 blow_off,
                 wastegate,
                 hardware,
+                ..
             } => {
                 let induction = Induction::Turbocharged {
                     voice: TurboVoicing { level: *level },

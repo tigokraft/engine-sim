@@ -235,6 +235,7 @@ impl PipeSection {
             area: volume / length,
             wall_temperature,
             shape: Shape::Sections(intern(sections)),
+            wall: None,
         })
     }
 

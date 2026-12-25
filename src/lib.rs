@@ -41,6 +41,7 @@ pub mod analysis;
 pub mod audio;
 pub mod bench;
 pub mod environment;
+pub mod materials;
 pub mod physics;
 pub mod session;
 pub mod ui;

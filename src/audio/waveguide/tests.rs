@@ -550,6 +550,7 @@ fn expansion_chamber_radiates_less_energy_than_no_silencer() {
     const FS: f32 = 48_000.0;
 
     let exhaust = |silencers: Vec<Silencer>| ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.45, 0.040, 850.0); 4],
         collector: Collector::from_diameter(4, 0.060, 0.15),
         secondary: vec![],
@@ -724,6 +725,7 @@ fn crossover_transfers_energy_between_banks() {
     const FS: f32 = 48_000.0;
 
     let system = |crossover: Crossover| ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.45, 0.040, 850.0); 8],
         collector: Collector::from_diameter(4, 0.060, 0.15),
         secondary: vec![],
@@ -1115,6 +1117,7 @@ fn opening_the_cutout_raises_high_order_content_and_lowers_back_pressure() {
     const FS: f32 = 48_000.0;
 
     let exhaust = ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.45, 0.040, 850.0); 4],
         collector: Collector::from_diameter(4, 0.060, 0.15),
         secondary: vec![],
@@ -1203,6 +1206,7 @@ fn cutout_fitment_alone_does_not_open_the_cutout() {
     const FS: f32 = 48_000.0;
 
     let exhaust = |cutout_fitted: bool| ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.45, 0.040, 850.0); 4],
         collector: Collector::from_diameter(4, 0.060, 0.15),
         secondary: vec![],
@@ -1306,6 +1310,7 @@ fn single_pipe_flanged(
     use crate::physics::plumbing::{Collector, Crossover, ExhaustSystem, PipeSection, Silencer};
     let area = std::f64::consts::PI * (diameter * 0.5).powi(2);
     ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(l_primary, diameter, 300.0)],
         collector: Collector::new(1, area, taper),
         secondary: vec![],
@@ -1492,6 +1497,7 @@ fn exhaust_modes_raise_high_order_content_monotonically() {
     const FS: f32 = 48_000.0;
 
     let exhaust = ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.45, 0.040, 850.0); 4],
         collector: Collector::from_diameter(4, 0.060, 0.15),
         secondary: vec![],
@@ -1657,6 +1663,7 @@ fn turbine_radiates_less_energy_than_no_turbine() {
     const FS: f32 = 48_000.0;
 
     let exhaust = |turbine: Option<TurbineGeometry>| ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.45, 0.040, 850.0); 4],
         collector: Collector::from_diameter(4, 0.060, 0.15),
         secondary: vec![],
@@ -1879,6 +1886,7 @@ fn tailpipe_injection_reaches_the_mouth_before_port_injection() {
 
     const FS: f32 = 48_000.0;
     let exhaust = ExhaustSystem {
+        shells: Default::default(),
         primaries: vec![PipeSection::from_diameter(0.60, 0.040, 850.0)],
         collector: Collector::from_diameter(1, 0.045, 0.12),
         secondary: vec![],
