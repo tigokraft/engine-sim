@@ -32,7 +32,7 @@ use std::f64::consts::PI;
 use crate::audio::structure::BORE_SPACING_RATIO;
 use crate::environment::Environment;
 use crate::physics::burn;
-use crate::physics::cam::{self, CamPhasing};
+use crate::physics::cam::{self, CamPhasing, Switching};
 use crate::physics::control::{
     CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve, IDLE_ACTUATOR_LAG,
 };
@@ -1512,6 +1512,9 @@ pub struct EngineBlock {
     /// Variable cam timing: the map and the phasers that turn the cams of
     /// [`Self::model`]. `None` leaves them as they are.
     pub cam: Option<CamPhasing>,
+    /// Two-profile cam switching, and the lobes the valves of [`Self::model`]
+    /// stand on.
+    pub switching: Option<Switching>,
     /// Where the exhaust valve opened before any cam was turned [rad].
     parked_evo: f64,
     /// A Wankel mapped onto cylinders, from the preset's data.
@@ -1684,6 +1687,7 @@ impl EngineBlock {
             thermal,
             throttle: 1.0,
             cam: None,
+            switching: None,
             parked_evo: model.valves.exhaust.open_angle,
             idle_bypass: 0.0,
             ignition_cut: false,

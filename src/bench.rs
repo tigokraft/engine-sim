@@ -31,7 +31,7 @@ use crate::audio::{
     SnapshotSource, SynthConfig, WastegateVoicing,
 };
 use crate::environment::Environment;
-use crate::physics::cam::CamPhasing;
+use crate::physics::cam::{CamPhasing, CamSwitch, Switching};
 use crate::physics::compressor::FrameSize;
 use crate::physics::control::{IdleGovernor, IdleHunt, LimiterCut, LimiterMode, Starter};
 use crate::physics::cylinder::{default_float_rpm, deg, CylinderGeometry};
@@ -155,6 +155,9 @@ pub struct EnginePreset {
     /// Variable cam timing, where the engine has it; `None` is the cams as
     /// `model` has them.
     pub cam_phasing: Option<CamPhasing>,
+    /// Two-profile cam switching, where the engine has it: the high lobes
+    /// beside those of `model`, which are the low ones.
+    pub cam_switch: Option<CamSwitch>,
     /// Rotating inertia of crank, rods and flywheel [kg m^2].
     pub inertia: f64,
     /// Constant, linear and quadratic load coefficients for the dyno brake.
@@ -210,6 +213,10 @@ impl EnginePreset {
         block.ecu.limiter_cut_type = self.limiter_cut;
         block.rotary = self.rotary;
         block.cam = self.cam_phasing.clone();
+        block.switching = self
+            .cam_switch
+            .as_ref()
+            .map(|switch| Switching::new(switch, self.model.valves));
         for (spec, banks, twin_scroll) in &self.forced_induction {
             block.fit_forced_induction(
                 spec.build(&environment, &self.model.gas),
@@ -414,6 +421,7 @@ impl EnginePreset {
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -488,6 +496,7 @@ impl EnginePreset {
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -580,6 +589,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -668,6 +678,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -764,6 +775,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -845,6 +857,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -957,6 +970,7 @@ shells: Default::default(),
             rotary: true,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1076,6 +1090,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1194,6 +1209,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1300,6 +1316,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1463,6 +1480,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1583,6 +1601,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1661,6 +1680,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1739,6 +1759,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1821,6 +1842,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1902,6 +1924,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 
@@ -1983,6 +2006,7 @@ shells: Default::default(),
             rotary: false,
             idle_governor: IdleGovernor::default(),
             cam_phasing: None,
+            cam_switch: None,
         }
     }
 }

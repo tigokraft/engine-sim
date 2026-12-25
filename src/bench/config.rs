@@ -20,7 +20,7 @@ use crate::audio::{
 };
 use crate::bench::EnginePreset;
 use crate::materials::Wall;
-use crate::physics::cam::CamPhasing;
+use crate::physics::cam::{CamPhasing, CamSwitch};
 use crate::physics::compressor::FrameSize;
 use crate::physics::control::{
     IdleGovernor, LimiterCut, LimiterMode, IDLE_ACTUATOR_LAG,
@@ -241,6 +241,10 @@ pub struct CylinderConfig {
     /// out, the cams stay where the opening angles above put them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cam_phasing: Option<CamPhasing>,
+    /// Two-profile cam switching, `[cylinder.cam_switch]`: see [`CamSwitch`].
+    /// The lobes described above are its low ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cam_switch: Option<CamSwitch>,
 }
 
 fn one_valve() -> u32 {
@@ -1202,6 +1206,7 @@ impl EngineConfig {
             // port profile, so the mean recovers it exactly; nothing in the
             // catalogue's poppet-valved engines ever reaches this branch.
             cam_phasing: preset.cam_phasing.clone(),
+            cam_switch: preset.cam_switch.clone(),
             port_ramp_fraction: {
                 let mean_ramp = 0.5 * (valves.intake.ramp_fraction + valves.exhaust.ramp_fraction);
                 (mean_ramp < FASTEST_RAMP).then_some(mean_ramp)
@@ -2094,6 +2099,7 @@ impl EngineConfig {
             idle: self.block.idle,
             idle_governor: self.block.governor.to_governor(),
             cam_phasing: self.cylinder.cam_phasing.clone(),
+            cam_switch: self.cylinder.cam_switch.clone(),
             inertia: self.block.inertia,
             load: (self.block.load[0], self.block.load[1], self.block.load[2]),
             aperture_positions,
@@ -2138,6 +2144,11 @@ impl EnginePreset {
                     "cam_phasing: the opening angles put a cam outside its range",
                 ));
             }
+        }
+        if let Some(switch) = &preset.cam_switch {
+            switch
+                .check(preset.model.valves)
+                .map_err(<toml::de::Error as serde::de::Error>::custom)?;
         }
         Ok(preset)
     }

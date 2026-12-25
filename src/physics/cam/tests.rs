@@ -246,3 +246,41 @@ fn lobes_that_are_never_both_shut_are_refused() {
     assert!(with(690.0, 710.0).is_ok());
     assert!(with(700.0, 240.0).is_ok());
 }
+
+#[test]
+fn an_engine_file_keeps_its_cam_switch_and_refuses_one_it_cannot_make() {
+    let mut preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    let plain = preset.to_toml().unwrap();
+    assert!(!plain.contains("cam_switch"));
+    for extra in [
+        "",
+        "exhaust_high = { open_deg = 470.0, duration_deg = 280.0, lift = 0.012 }\n",
+    ] {
+        preset.cam_switch = Some(
+            switch(&format!(
+                "intake_high = {{ open_deg = 690.0, duration_deg = 290.0, lift = 0.012 }}\n{extra}"
+            ))
+            .unwrap(),
+        );
+        let text = preset.to_toml().unwrap();
+        let back = EnginePreset::from_toml(&text).unwrap();
+        assert_eq!(back.cam_switch, preset.cam_switch);
+        assert!(back.block(Default::default()).switching.is_some());
+    }
+    let text = preset.to_toml().unwrap();
+    for (from, to) in [
+        ("release_rpm = 5600.0", "release_rpm = 6000.0"),
+        ("release_rpm = 5600.0", "release_rpm = -1.0"),
+        ("duration_deg = 290.0", "duration_deg = 720.0"),
+        // Open from where the low lobe closes to where it opens again.
+        (
+            "open_deg = 690.0\nduration_deg = 290.0",
+            "open_deg = 243.0\nduration_deg = 464.0",
+        ),
+        ("release_rpm = 5600.0", "release_rpm = 5600.0\nload = 0.5"),
+    ] {
+        let spoilt = text.replace(from, to);
+        assert_ne!(spoilt, text, "{from}");
+        assert!(EnginePreset::from_toml(&spoilt).is_err(), "{to}");
+    }
+}
