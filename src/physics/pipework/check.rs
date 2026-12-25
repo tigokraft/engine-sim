@@ -171,8 +171,15 @@ impl Layout {
 
     fn check_shares(&self) -> Result<(), String> {
         let mut sums: BTreeMap<_, (f64, &str)> = BTreeMap::new();
+        let mut ports = BTreeSet::new();
         for p in &self.parts {
             if let Kind::Valve(v) = p.kind {
+                if !ports.insert((v.cylinder, v.side, v.port)) {
+                    return Err(format!(
+                        "{}: a second {:?} valve {} on cylinder {}",
+                        p.name, v.side, v.port, v.cylinder
+                    ));
+                }
                 let sum = sums.entry((v.cylinder, v.side)).or_insert((0.0, &p.name));
                 sum.0 += v.share;
             }

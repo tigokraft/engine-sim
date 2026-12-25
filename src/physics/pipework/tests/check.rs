@@ -165,6 +165,18 @@ fn valve_shares_that_do_not_add_to_1_are_refused() {
 }
 
 #[test]
+fn two_valve_ends_on_one_port_are_refused() {
+    let mut l = plain();
+    l.parts[0].kind = valve(0, Side::Exhaust, 0.5);
+    l.add("twin", valve(0, Side::Exhaust, 0.5));
+    l.pipe("other", short());
+    l.add("out", mouth());
+    l.join("twin.a", "other.a");
+    l.join("other.b", "out.a");
+    refused(&l, "twin: a second Exhaust valve 0 on cylinder 0");
+}
+
+#[test]
 fn a_valve_with_no_way_out_is_refused() {
     refused(&with("mouth", Kind::Closed), "valve: no way");
 
