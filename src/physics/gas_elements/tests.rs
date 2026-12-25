@@ -314,6 +314,93 @@ mod flow_noise {
         let ratio = (pressures / forces).sqrt() * 2.0 * AREA;
         assert!((0.8..1.2).contains(&ratio), "{ratio}");
     }
+
+    /// Mean square of the pressure in the octave about each of `octaves` [Pa^2],
+    /// downstream of an entry's source in a pipe too long for anything to come
+    /// back, and what the formula gives there, over several seeds.
+    fn entry_octaves(velocity: f64, octaves: &[f64]) -> Vec<(f64, f64)> {
+        let (area, rate, dx) = (3.0e-3, 48_000.0, 0.005);
+        let length: f64 = 30.0;
+        let cells = (length / dx).round() as usize;
+        let w = Primitive {
+            velocity,
+            ..still()
+        };
+        let mass = w.density * velocity * area;
+        let flux = Flux {
+            mass,
+            momentum: (w.density * velocity * velocity + w.pressure) * area,
+            energy: mass * (gas().enthalpy(TEMPERATURE, 0.0) + 0.5 * velocity * velocity),
+            burned: 0.0,
+        };
+        let (source, probe) = (cells / 2, cells / 2 + (0.5 / dx) as usize);
+        let mut measured = vec![0.0; octaves.len()];
+        let seeds = 8;
+        for seed in 0..seeds {
+            let mut pipe = GasDuct::new(length, &vec![area; cells + 1], gas());
+            pipe.fill(w);
+            pipe.set_boundary(End::Left, Boundary::Flux(flux));
+            pipe.set_boundary(End::Right, Boundary::Flux(flux));
+            let mut network = GasNetwork::new(gas());
+            let id = network.add_duct(pipe);
+            let mut entry = Separation::at_cell(id, source, 1.0, rate, 11 + seed);
+            let mut time = 0.0;
+            let mut record = Vec::new();
+            // The source's start has left the probe by the first sample kept,
+            // and nothing is back off the ends by the last.
+            for sample in 0..3_840 {
+                while time < (f64::from(sample) + 1.0) / rate {
+                    let h = network
+                        .advance((f64::from(sample) + 1.0) / rate - time)
+                        .unwrap();
+                    time += h;
+                    entry.apply(network.duct_mut(id), time, h);
+                }
+                if sample >= 480 {
+                    record.push(network.duct(id).cell(probe).pressure);
+                }
+            }
+            let n = record.len();
+            let mean = record.iter().sum::<f64>() / n as f64;
+            for (sum, &centre) in measured.iter_mut().zip(octaves) {
+                let width = rate / n as f64;
+                let (from, to) = (
+                    (centre / std::f64::consts::SQRT_2 / width).ceil() as usize,
+                    (centre * std::f64::consts::SQRT_2 / width).ceil() as usize,
+                );
+                for k in from..to {
+                    let (mut re, mut im) = (0.0, 0.0);
+                    for (i, p) in record.iter().enumerate() {
+                        let phase = std::f64::consts::TAU * (k * i % n) as f64 / n as f64;
+                        re += (p - mean) * phase.cos();
+                        im += (p - mean) * phase.sin();
+                    }
+                    *sum += 2.0 * (re * re + im * im) / (n * n) as f64 / f64::from(seeds);
+                }
+            }
+        }
+        octaves
+            .iter()
+            .zip(measured)
+            .map(|(&f, measured)| {
+                let force = force_mean_square(f, w.density, velocity, area);
+                (measured, force / (4.0 * area * area))
+            })
+            .collect()
+    }
+
+    /// Downstream of an entry the pipe holds the formula's octaves, level up to
+    /// a Strouhal number of one (1.1 kHz here) and falling 8.4 dB an octave
+    /// above it.
+    #[test]
+    fn an_entry_sounds_as_the_formula_says() {
+        let octaves = [250.0, 500.0, 1_000.0, 2_000.0, 4_000.0];
+        for (f, (measured, expected)) in octaves.iter().zip(entry_octaves(30.0, &octaves)) {
+            let db = 10.0 * (measured / expected).log10();
+            println!("{f} Hz: {db:+.2} dB");
+            assert!(db.abs() < 1.5, "{f} Hz: {db} dB");
+        }
+    }
 }
 
 mod bend_loss {
