@@ -2641,11 +2641,9 @@ fn the_s65_idles_on_its_part_load_cams_without_stalling() {
     }
 }
 
-/// The limits of [`a_warm_engine_idles_on_its_target`], which the S65 misses
-/// with fixed cams as much as with these: about 1050 rpm on average, between
-/// 550 and 1600.
+/// The limits of [`a_warm_engine_idles_on_its_target`], on the S65: a light
+/// flywheel on individual bodies, the quickest loop in the catalogue.
 #[test]
-#[ignore = "the S65 hunts at idle, with or without cam phasing"]
 fn the_s65_idles_on_its_target() {
     let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
     let mut block = preset.block(Environment::default());

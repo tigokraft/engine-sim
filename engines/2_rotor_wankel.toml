@@ -19,8 +19,6 @@ limiter_cut = "Spark"
 rotary = true
 
 [block.governor]
-proportional = 0.000012
-integral = 0.000004
 actuator_lag = 0.10
 authority = 1.0
 

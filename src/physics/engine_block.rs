@@ -97,6 +97,9 @@ pub const PLATE_CLEARANCE: f64 = 8.0e-6;
 /// Cylinder filling an engine idles at, as a fraction of its swept volume [-].
 pub const IDLE_FILLING: f64 = 0.35;
 
+/// Intake manifold volume over swept volume [-].
+pub const INTAKE_VOLUME_RATIO: f64 = 0.8;
+
 /// Full travel of the idle valve over the air a warm idle needs [-].
 ///
 /// Room for thick cold oil, the fast idle and a cam with a lot of overlap.
@@ -1637,7 +1640,7 @@ impl EngineBlock {
             4.0 * PLATE_CLEARANCE / (4.0 * intake_valve_area / PI).sqrt(),
         );
         let intake = IntakePlenum::at_ambient(
-            model.geometry.displacement() * firing.len() as f64 * 0.8,
+            model.geometry.displacement() * firing.len() as f64 * INTAKE_VOLUME_RATIO,
             throttle,
             &environment,
             &model.gas,

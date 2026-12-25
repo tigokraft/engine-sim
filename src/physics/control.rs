@@ -17,6 +17,7 @@
 //!   pattern.
 
 use crate::physics::cylinder::{deg, wrap_cycle};
+use crate::physics::engine_block::{IDLE_AIR_MARGIN, IDLE_FILLING, INTAKE_VOLUME_RATIO};
 use crate::physics::thermodynamics::STOICH_AFR;
 
 /// Maximum number of cylinders supported by the control unit.
@@ -255,23 +256,21 @@ impl Default for Starter {
 // Idle governor
 // ---------------------------------------------------------------------------
 
-/// Proportional gain on speed error [valve travel per rev/min].
+/// Indicated mean pressure a whole swept volume of charge makes [Pa].
 ///
-/// Quoted for [`IDLE_GOVERNOR_REFERENCE_INERTIA`]; an engine is fitted with it
-/// scaled by [`IdleGovernor::for_engine`]. It is deliberately soft: the fast
-/// half of holding an idle is spark, and the air path only has to find the
-/// opening.
-pub const IDLE_GOVERNOR_PROPORTIONAL: f64 = 1.2e-5;
+/// What the idle valve's travel is worth in torque, the one thing the governor
+/// has to know about combustion. Typical of a spark-ignition engine at full
+/// filling.
+pub const IDLE_MEAN_PRESSURE_PER_FILLING: f64 = 1.2e6;
 
-/// Flywheel per swept volume the gains above are quoted at [kg m^2 / m^3].
+/// Four-stroke cycles between air passing the valve and its torque being felt,
+/// past the manifold filling [-].
 ///
-/// A valve sized to the engine makes torque in proportion to its swept volume,
-/// so the speed a given travel is worth goes as `displacement / inertia` and
-/// the gain that closes the loop equally fast goes the other way round.
-pub const IDLE_GOVERNOR_REFERENCE_INERTIA: f64 = 6.0;
+/// Charge is trapped once a cycle and its work arrives over the next one.
+pub const IDLE_TORQUE_DELAY_CYCLES: f64 = 1.5;
 
 /// Where a warm idle sits on the valve, before the integrator has learnt it [-].
-pub const IDLE_FEED_FORWARD: f64 = 0.5 / crate::physics::engine_block::IDLE_AIR_MARGIN;
+pub const IDLE_FEED_FORWARD: f64 = 0.5 / IDLE_AIR_MARGIN;
 
 /// Speed over the target past which the integrator is frozen [-].
 ///
@@ -285,6 +284,14 @@ pub const IDLE_CLOSED_LOOP_LIMIT: f64 = 2.0;
 /// valve should still be open when the engine arrives.
 pub const IDLE_OVERSPEED_LIMIT: f64 = 0.3;
 
+/// Largest overspeed the proportional term is shown, as a fraction of the
+/// target [-].
+///
+/// Just past the band a warm idle moves in. An engine falling from the pedal
+/// would otherwise arrive with the valve wound nearly shut, and dive through
+/// its idle while the manifold filled again.
+pub const IDLE_PROPORTIONAL_OVERSPEED_LIMIT: f64 = 0.1;
+
 /// Idle spark correction for a speed error as large as the target [deg].
 ///
 /// Spark is the fast half of an idle controller: it moves torque on the very
@@ -293,14 +300,6 @@ pub const IDLE_SPARK_GAIN: f64 = 40.0;
 
 /// Most the idle controller takes out of or adds to idle advance [deg].
 pub const IDLE_SPARK_AUTHORITY: (f64, f64) = (12.0, 12.0);
-
-/// Integral gain on speed error [valve travel per rev/min per second].
-///
-/// A third of the proportional gain, a reset time of three seconds: slow
-/// enough to stay behind the manifold filling and the two strokes between air
-/// going in and torque coming out, which a faster integrator overshoots into a
-/// hunt.
-pub const IDLE_GOVERNOR_INTEGRAL: f64 = 4.0e-6;
 
 /// Time constant of the idle valve [s].
 ///
@@ -353,8 +352,8 @@ pub struct IdleGovernor {
 impl Default for IdleGovernor {
     fn default() -> Self {
         Self {
-            proportional: IDLE_GOVERNOR_PROPORTIONAL,
-            integral: IDLE_GOVERNOR_INTEGRAL,
+            proportional: 0.0,
+            integral: 0.0,
             actuator_lag: IDLE_ACTUATOR_LAG,
             authority: 1.0,
             feed_forward: 0.0,
@@ -367,36 +366,43 @@ impl Default for IdleGovernor {
 }
 
 impl IdleGovernor {
-    /// This calibration fitted to an engine of a given flywheel [kg m^2] and
-    /// swept volume [m^3], with its valve already at a warm idle's opening.
-    pub fn for_engine(self, inertia: f64, displacement: f64) -> Self {
-        let scale = inertia / displacement.max(1e-6) / IDLE_GOVERNOR_REFERENCE_INERTIA;
+    /// A governor for a valve with this lag [s] and travel [-]. It has no
+    /// gains until [`IdleGovernor::for_engine`] fits it to an engine.
+    pub fn with_valve(actuator_lag: f64, authority: f64) -> Self {
         Self {
-            proportional: self.proportional * scale,
-            integral: self.integral * scale,
+            actuator_lag,
+            authority,
+            ..Self::default()
+        }
+    }
+
+    /// This valve on an engine of a given flywheel [kg m^2], swept volume
+    /// [m^3] and idle speed [rev/min], with its gains worked out from them and
+    /// the valve already at a warm idle's opening.
+    ///
+    /// The loop is a flywheel integrating torque behind three lags: the valve,
+    /// the manifold filling and the wait for the next charge to burn. Their sum
+    /// sets the gains by the symmetric optimum, `kp = 1 / (2 K sum)` and a
+    /// reset time of `4 sum`, where `K` is the acceleration a full travel of
+    /// the valve is worth. That holds about 37 degrees of phase margin with no
+    /// help from the engine's own damping, which only adds to it.
+    pub fn for_engine(self, inertia: f64, displacement: f64, idle_rpm: f64) -> Self {
+        let cycle = 120.0 / idle_rpm.max(1.0);
+        let lag = self.actuator_lag
+            + (INTAKE_VOLUME_RATIO + IDLE_TORQUE_DELAY_CYCLES) * cycle;
+        let torque_per_travel = IDLE_MEAN_PRESSURE_PER_FILLING * displacement.max(1e-6)
+            / (4.0 * std::f64::consts::PI)
+            * IDLE_AIR_MARGIN
+            * IDLE_FILLING;
+        let rpm_per_second = torque_per_travel / inertia.max(1e-3) * 30.0 / std::f64::consts::PI;
+        let proportional = 1.0 / (2.0 * rpm_per_second * lag);
+        Self {
+            proportional,
+            integral: proportional / (4.0 * lag),
             feed_forward: IDLE_FEED_FORWARD,
             command: IDLE_FEED_FORWARD,
             position: IDLE_FEED_FORWARD,
             ..self
-        }
-    }
-
-    /// Builds a governor from its own gains rather than the stock ones.
-    ///
-    /// A real idle loop is calibrated on the engine it ships with, not
-    /// borrowed from another one: more cam overlap or less flywheel changes
-    /// how much a given bypass command is worth in rpm and how fast that
-    /// shows up, so the gains that hold a mild engine's idle steady can
-    /// overshoot into a lope, or fail to catch a WOT lift at all, on a
-    /// different plant. This is that calibration, with a freshly reset
-    /// actuator and no accumulated error.
-    pub fn tuned(proportional: f64, integral: f64, actuator_lag: f64, authority: f64) -> Self {
-        Self {
-            proportional,
-            integral,
-            actuator_lag,
-            authority,
-            ..Self::default()
         }
     }
 }
@@ -517,7 +523,7 @@ impl IdleGovernor {
             {
                 self.error_integral = proposed;
             }
-            self.proportional * error
+            self.proportional * error.max(-IDLE_PROPORTIONAL_OVERSPEED_LIMIT * target_rpm)
         } else {
             // Held at the learnt opening: the dashpot.
             0.0

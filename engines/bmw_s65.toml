@@ -28,8 +28,6 @@ limiter_mode = "RotatingStutter"
 limiter_cut = "Spark"
 
 [block.governor]
-proportional = 0.00004
-integral = 0.00012
 actuator_lag = 0.18
 authority = 1.0
 
@@ -67,9 +65,9 @@ cam_aggressiveness = 0.4 # [est]
 #
 # Part load and idle (load 0.5 and down) are [est], not searched: both centres
 # at 115, spread wider than at full load below 8300 rpm, leaving 26 degrees of
-# overlap. A real engine parks them wider still for a stable idle, but this
-# model's S65 already hunts at 790 rpm and at 125 and 125 fell to the stall
-# speed. The row starts as high as 0.5 so that the hunting idle stays on it.
+# overlap. A real engine parks them wider still for a stable idle; that has not
+# been tried since the idle governor's gains were last changed. The row starts as
+# high as 0.5 so that the idle and its transients stay on it.
 # The exhaust gas recirculation a real calibration gets from overlap at part
 # load is left out.
 [cylinder.cam_phasing]

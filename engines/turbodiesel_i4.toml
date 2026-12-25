@@ -18,8 +18,6 @@ limiter_mode = "HardCut"
 limiter_cut = "Fuel"
 
 [block.governor]
-proportional = 0.000012
-integral = 0.000004
 actuator_lag = 0.10
 authority = 1.0
 

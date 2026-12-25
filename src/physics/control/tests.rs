@@ -690,8 +690,8 @@ fn idle_spark_advances_under_the_target_and_retards_over_it() {
 #[test]
 fn governor_gains_follow_flywheel_over_swept_volume() {
     let stock = IdleGovernor::default();
-    let light = stock.for_engine(0.1, 4.0e-3);
-    let heavy = stock.for_engine(0.4, 4.0e-3);
+    let light = stock.for_engine(0.1, 4.0e-3, 900.0);
+    let heavy = stock.for_engine(0.4, 4.0e-3, 900.0);
     assert!((heavy.proportional / light.proportional - 4.0).abs() < 1e-9);
     assert!((heavy.integral / light.integral - 4.0).abs() < 1e-9);
     assert_eq!(light.position, light.feed_forward);
@@ -700,7 +700,7 @@ fn governor_gains_follow_flywheel_over_swept_volume() {
 #[test]
 fn governor_learns_nothing_from_the_pedal_or_a_long_fall() {
     let dt = 1.0 / 480.0;
-    let mut governor = IdleGovernor::default().for_engine(0.3, 4.0e-3);
+    let mut governor = IdleGovernor::default().for_engine(0.3, 4.0e-3, 900.0);
     governor.held = true;
     for _ in 0..480 {
         governor.update(900.0, 700.0, dt);
@@ -712,4 +712,18 @@ fn governor_learns_nothing_from_the_pedal_or_a_long_fall() {
     }
     assert_eq!(governor.error_integral, 0.0);
     assert_eq!(governor.command, governor.feed_forward);
+}
+
+#[test]
+fn a_falling_engine_does_not_find_the_idle_valve_shut() {
+    let dt = 1.0 / 480.0;
+    let fitted = IdleGovernor::default().for_engine(0.3, 4.0e-3, 900.0);
+    let command = |rpm| {
+        let mut governor = fitted;
+        governor.integral = 0.0;
+        governor.update(900.0, rpm, dt);
+        governor.command
+    };
+    assert!(command(950.0) < command(900.0));
+    assert_eq!(command(1_700.0), command(990.0));
 }
