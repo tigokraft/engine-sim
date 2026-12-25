@@ -424,8 +424,16 @@ fn a_solved_engine_is_resisted_by_friction_and_load_alone() {
     // On its thermostat the oil is 2 K short of where the coefficients hold.
     block.thermal =
         crate::physics::thermal::EngineThermal::cold(block.block_mass, &block.exhaust, warm_oil());
-    approx(block.resisting_torque(15e5, 900.0, (0.0, 0.0, 0.0)), 39.47, 0.02);
-    approx(block.resisting_torque(15e5, 900.0, preset.load), 46.50, 0.02);
+    approx(
+        block.resisting_torque(15e5, 900.0, (0.0, 0.0, 0.0)),
+        39.47,
+        0.02,
+    );
+    approx(
+        block.resisting_torque(15e5, 900.0, preset.load),
+        46.50,
+        0.02,
+    );
 }
 
 // -- manifolds ----------------------------------------------------------

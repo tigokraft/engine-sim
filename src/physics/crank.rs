@@ -6,13 +6,7 @@
 /// far.
 ///
 /// `I w^2 / 2` changes by `work - resisting_torque * angle`, exactly.
-pub fn speed_after(
-    speed: f64,
-    work: f64,
-    resisting_torque: f64,
-    angle: f64,
-    inertia: f64,
-) -> f64 {
+pub fn speed_after(speed: f64, work: f64, resisting_torque: f64, angle: f64, inertia: f64) -> f64 {
     (speed * speed + 2.0 * (work - resisting_torque * angle) / inertia)
         .max(0.0)
         .sqrt()
