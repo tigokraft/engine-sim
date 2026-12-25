@@ -1,0 +1,874 @@
+# GM LS7 (7.0 L / 427 cu in V8, C6 Corvette Z06) with a named aftermarket
+# "big" camshaft, long-tube headers, high-flow catalysts, X-pipe, and full 3 in
+# exhaust to the rear bumper.
+#
+# Source tags used throughout:
+#   [GM]       published General Motors / GM Powertrain factory specification
+#   [cam card] COMP Cams LSR 54-473-11 (grind 297LRR HR14) published spec sheet
+#   [pub]      other published spec, with URL noted
+#   [est]      estimate where no published value was found, with reason
+#
+# Key references:
+#   - LS7 specs (Summit Racing / OnAllCylinders / Hot Rod / Wikipedia):
+#     https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
+#     https://www.hotrod.com/how-to/ccrp-0807-custom-gm-ls7-engine
+#     https://en.wikipedia.org/wiki/General_Motors_LS-based_small-block_engine
+#     https://rerev.com/firing-orders/chevrolet/7-0l/
+#   - Camshaft (COMP Cams 54-473-11, grind 297LRR HR14):
+#     https://www.summitracing.com/part/comp-cams/54-473-11/1281379
+#     https://frsport.com/products/comp-cams-54-473-11-camshaft-ls1-297lrr-hr-114
+#   - Long-tube headers & catted X-pipe (American Racing Headers Z06-06178300LSWC):
+#     https://www.summitracing.com/part/american-racing-headers/z06-06178300lswc/4474258
+#     https://www.corvettepartsandaccessories.com/products/c6-corvette-1-7-8-american-racing-headers
+#   - C6 Z06 idle tuning for big cams:
+#     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
+#   - Stock LS7 intake manifold runner & plenum discussions:
+#     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
+#     https://forum.hptuners.com/showthread.php?52299-Intake-Manifold-Volume&p=388302
+#     https://www.speed-talk.com/forum/viewtopic.php?t=38667
+#     https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
+#   - C6 Z06 vehicle, drivetrain & aero specs:
+#     https://en.wikipedia.org/wiki/Chevrolet_Corvette_(C6)
+#     https://www.ultimatespecs.com/car-specs/Chevrolet/25330/Chevrolet-Corvette-C6-Z06.html
+#     https://www.encycarpedia.com/chevrolet/06-corvette-z06-coupe
+#     https://en.wikipedia.org/wiki/Tremec_TR-6060_transmission
+#     https://en.wikipedia.org/wiki/Borg-Warner_T-56_transmission
+#     https://modifiedcorvettesonline.com/c6-06-11-z06-t56-transmission.html
+#     https://tech-racingcars.wikidot.com/aerodynamics
+#
+# Stock LS7 factory SAE certified rating (for reference; not used to tune):
+#   505 hp (377 kW) @ 6300 rpm, 470 lb-ft (637 Nm) @ 4800 rpm [GM]
+#   (Wikipedia notes 470 lb-ft; some later model-year/crate refs quote 475 lb-ft.)
+#   Approximate stock torque curve: ~385 lb-ft @ 2000, ~430 @ 3000, ~460 @ 4000,
+#   470 @ 4800 (peak), ~442 @ 6000, ~505 hp @ 6300 (peak), ~375 @ 7000 [pub].
+#
+# Stock LS7 camshaft (for reference only; replaced below by COMP 54-473-11):
+#   Duration @ 0.050 in: 210 deg intake / 230 deg exhaust, 120 deg LSA [GM]
+#   (GM Part 12638426: https://www.gmperformancemotor.com/parts/12638426.html;
+#    211 deg intake also appears in secondary write-ups).
+#   Valve lift with 1.8:1 rockers: sources differ slightly — 0.591 in
+#   (0.01501 m) both sides vs 0.593 in (0.01506 m) intake / 0.589 in
+#   (0.01496 m) exhaust. All use 1.8:1 LS7 rockers [GM].
+
+[identity]
+name = "GM LS7 (COMP 54-473-11 Big Cam)"
+note = "C6 Corvette Z06 7.0 L V8 with COMP Cams LSR 54-473-11 (247/263 @ 0.050), ARH 1-7/8 in catted long-tube headers, 3 in X-pipe, and rear mufflers."
+
+[block]
+# 454 lb (454 * 0.45359237 = 205.93 kg) dressed dry engine weight [GM]/[pub]
+# https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
+mass = 205.93
+# 4.400 in * 0.0254 = 0.11176 m [GM]
+bore_spacing = 0.11176
+# [est] forged crank + flywheel/clutch + damper; typical cross-plane V8 value
+# matching the other road V8s in engines/ (bmw_s65 0.30, big_cam_chopping_v8 0.42).
+inertia = 0.35
+# Factory redline 7000 rpm (fuel cut-off ~7100 rpm) [GM]
+redline = 7000.0
+# [pub] Typical tuned idle speed for ~246-248 deg intake cams in a C6 Z06 LS7
+# (850-1000 rpm range; stock idle is ~650-700 rpm):
+# https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
+idle = 900.0
+# [est] dyno resistance polynomial as the other V8s in engines/
+load = [5.0, 0.015, 0.00007]
+anti_lag = false
+limiter_mode = "RotatingStutter"
+limiter_cut = "Spark"
+
+[block.governor]
+# [est] electronic drive-by-wire throttle lag, matching bmw_s65.toml
+actuator_lag = 0.18
+authority = 1.0
+
+[cylinder]
+# 4.125 in * 0.0254 = 0.104775 m [GM]
+# Displacement check: 8 * (pi/4) * 0.104775^2 * 0.1016 = 0.0070079 m^3 (7.008 L / 427.6 ci).
+bore = 0.104775
+# 4.000 in * 0.0254 = 0.1016 m [GM]
+stroke = 0.1016
+# 6.067 in * 0.0254 = 0.154102 m (forged titanium I-beam rod) [GM]
+rod_length = 0.154102
+# Stock LS7 static compression ratio 11.0:1 [GM]
+compression_ratio = 11.0
+# Titanium connecting rod total: 464 g [pub]
+#   https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
+#   (That article lists the 464 g rod only, not piston, pin, or ring masses.)
+# Piston 483 g + pin 132 g + rings 28 g = 643 g [est] (builder forum scale weights,
+# not an official GM spec):
+#   https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4032957-ls7-rebuild-4.html
+#   https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/2208716-weight-of-stock-ls7-piston.html
+# Rod small-end share ~1/3 (155 g) reciprocating [est] (big/small-end split not published).
+# Total: 0.483 + 0.132 + 0.028 + 0.155 = 0.798 kg.
+reciprocating_mass = 0.798
+
+# --- Aftermarket camshaft: COMP Cams LSR Rectangular Port, Part #54-473-11 ---
+# Grind number: 297LRR HR14 (hydraulic roller, 3-bolt GM LS, 400+ ci high-RPM)
+# Sources:
+#   https://www.summitracing.com/part/comp-cams/54-473-11/1281379
+#   https://frsport.com/products/comp-cams-54-473-11-camshaft-ls1-297lrr-hr-114
+#
+# Published cam card specs:
+#   Advertised duration (at 0.006 in tappet lift): 297 deg intake / 313 deg exhaust [cam card]
+#   Duration @ 0.050 in tappet lift:               247 deg intake / 263 deg exhaust [cam card]
+#   Lobe lift:                                     0.367 in intake / 0.367 in exhaust [cam card]
+#   Catalog valve lift (1.7:1 LS1/LS3 rockers):    0.624 in / 0.624 in (0.367 * 1.7 = 0.6239) [cam card]
+#   LS7 valve lift (1.8:1 LS7 rockers [GM]):       0.367 * 1.8 = 0.6606 in * 0.0254 = 0.016779 m
+#   Lobe Separation Angle (LSA):                   114 deg [cam card]
+#   Intake Centerline (ICL):                       111 deg [cam card] (+3 deg ground-in advance)
+#   (Exhaust Centerline ECL = 2*LSA - ICL = 2*114 - 111 = 117 deg ATDC... i.e. 117 deg BTDC overlap TDC)
+#
+# Note on simulator duration meaning (confirmed in src/physics/thermodynamics.rs):
+#   ValveEvent::duration is the TOTAL seat-to-seat (off-the-seat, lift > 0) angle
+#   from open_angle to open_angle + duration, NOT duration at 0.050 in.
+#   We enter the cam card's advertised durations (297 / 313 deg); note that on a
+#   real card those are checked at 0.006 in tappet lift (0.0108 in valve lift),
+#   so true zero-lift seat duration is slightly wider.
+#
+# Note on simulator cycle convention (confirmed in src/physics/cylinder.rs &
+# thermodynamics.rs, matching engines/*.toml):
+#   0 deg (= 720 deg) = overlap / gas-exchange TDC
+#   180 deg           = BDC after intake
+#   360 deg           = compression / firing TDC
+#   540 deg           = BDC after power / expansion
+#
+# Valve timing arithmetic (using advertised durations 297 / 313, LSA 114, ICL 111, ECL 117):
+#   Intake half-duration  = 297 / 2 = 148.5 deg
+#   IVO = 148.5 - 111     = 37.5 deg BTDC overlap  => 720.0 - 37.5 = 682.5 deg
+#   IVC = 148.5 + 111 - 180 = 79.5 deg ABDC intake => 180.0 + 79.5 = 259.5 deg
+#   Check: wrap(682.5 + 297.0) = 259.5 deg; ICL = wrap(682.5 + 148.5) = 111.0 deg.
+#
+#   Exhaust half-duration = 313 / 2 = 156.5 deg
+#   EVO = 156.5 + 117 - 180 = 93.5 deg BBDC power  => 540.0 - 93.5 = 446.5 deg
+#   EVC = 156.5 - 117     = 39.5 deg ATDC overlap  =>   0.0 + 39.5 =  39.5 deg
+#   Check: wrap(446.5 + 313.0) = 39.5 deg; ECL = wrap(-(446.5 + 156.5)) = 117.0 deg.
+#
+# Overlap comparison:
+#   Advertised (used by simulator): IVO + EVC = 37.5 + 39.5 = 77.0 deg
+#     Formula check: (297 + 313)/2 - 2*114 = 305 - 228 = 77.0 deg.
+#   At 0.050 in tappet lift:
+#     IVO = 247/2 - 111 = 12.5 deg BTDC; EVC = 263/2 - 117 = 14.5 deg ATDC
+#     Overlap @ 0.050 in = 12.5 + 14.5 = 27.0 deg
+#     Formula check: (247 + 263)/2 - 2*114 = 255 - 228 = 27.0 deg.
+intake_open_deg = 682.5
+intake_duration_deg = 297.0
+# 0.367 in * 1.8 * 0.0254 = 0.016779 m [cam card + GM]
+intake_lift = 0.016779
+# 2.205 in * 0.0254 = 0.056007 m (56 mm hollow-stem titanium valve) [GM]
+intake_diameter = 0.056007
+# 2-valve pushrod head: 1 intake, 1 exhaust per cylinder [GM]
+intake_discharge_coeff = 0.65 # [est] default in src/bench/config.rs
+
+exhaust_open_deg = 446.5
+exhaust_duration_deg = 313.0
+# 0.367 in * 1.8 * 0.0254 = 0.016779 m [cam card + GM]
+exhaust_lift = 0.016779
+# 1.610 in * 0.0254 = 0.040894 m (41 mm sodium-filled stainless valve) [GM]
+exhaust_diameter = 0.040894
+exhaust_discharge_coeff = 0.60 # [est] default in src/bench/config.rs
+
+# Flank ramp derived from cam card's @0.050 in tappet lift (0.090 in valve lift
+# with 1.8:1 rockers) vs advertised duration (297/313 deg), using ValveEvent::lift
+# L(u) = L_max/2 * (1 - cos(pi*u/r)) with L_max = 0.6606 in:
+#   acos(1 - 2*0.090/0.6606) / pi = 0.2407
+#   Intake:  r = (1 - 247/297) / (2 * 0.2407) = 0.3497 => aggr = (0.5 - 0.3497)/0.35 = 0.429
+#   Exhaust: r = (1 - 263/313) / (2 * 0.2407) = 0.3319 => aggr = (0.5 - 0.3319)/0.35 = 0.480
+#   Mean: 0.455 (rounded to 0.45). Caveat: treating advertised duration as 0.006 in
+#   tappet lift (0.0108 in valve lift) instead of true zero lift would give a gentler
+#   ramp (~0.07) and wider seat duration (~323/339 deg).
+cam_aggressiveness = 0.45
+
+[piston_rings]
+# [est] typical LS ring pack lands/clearances; no published hot-clearance drawing found.
+# Ring widths are published (1.2 / 1.2 / 2.0 mm) [pub], lands and gaps are [est].
+top_land_height = 0.0055     # [est]
+land_clearance = 0.00025     # [est] radial
+top_gap = 0.0004             # [est]
+second_gap = 0.0005          # [est]
+second_land_height = 0.004   # [est]
+groove_volume = 0.00000025   # [est]
+gap_discharge_coefficient = 0.65 # [est]
+
+[combustion]
+type = "Spark"
+# [pub] Tuners commonly run ~22-26 deg BTDC idle spark timing (338-334 deg) for
+# 246-248 deg big cams in a C6 Z06 LS7 (stock is ~18-22 deg); 24 deg BTDC = 336 deg:
+# https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
+# Note: this 24 deg BTDC idle spark angle is used at every speed because the
+# config file allows only one spark_angle_deg value.
+spark_angle_deg = 336.0
+duration_deg = 52.0          # [est] 10-90% burn duration, matching other V8s
+efficiency_parameter = 5.0   # [est] standard Wiebe a (99.3% complete)
+form_factor = 2.0            # [est] standard Wiebe m
+combustion_efficiency = 0.96 # [est] typical SI gasoline
+fuel_lhv = 44000000.0        # [pub] gasoline LHV J/kg
+air_fuel_ratio = 14.7        # [pub] stoichiometric gasoline AFR
+
+# [GM] LS7 firing order 1-8-7-2-6-5-4-3
+#   https://rerev.com/firing-orders/chevrolet/7-0l/
+#   Bank 1 (driver / left, index 0):    cylinders 1, 3, 5, 7
+#   Bank 2 (passenger / right, index 1): cylinders 2, 4, 6, 8
+# `banks` is indexed BY FIRING SLOT, not cylinder number:
+#   slot 0 -> cyl 1 (bank 0)
+#   slot 1 -> cyl 8 (bank 1)
+#   slot 2 -> cyl 7 (bank 0)
+#   slot 3 -> cyl 2 (bank 1)
+#   slot 4 -> cyl 6 (bank 1)
+#   slot 5 -> cyl 5 (bank 0)
+#   slot 6 -> cyl 4 (bank 1)
+#   slot 7 -> cyl 3 (bank 0)
+[firing]
+sequence = [1, 8, 7, 2, 6, 5, 4, 3]
+banks = [0, 1, 0, 1, 1, 0, 1, 0]
+
+# --- Exhaust: American Racing Headers C6 Z06 Z06-06178300LSWC + 3 in axle-back ---
+# Sources:
+#   https://www.summitracing.com/part/american-racing-headers/z06-06178300lswc/4474258
+#   https://www.corvettepartsandaccessories.com/products/c6-corvette-1-7-8-american-racing-headers
+#   (C6 Z06 3 in exhaust & quad 4 in tips: CorvetteForum / Zip Corvette / GM)
+#
+# Published ARH Z06-06178300LSWC specs:
+#   - 100% US 304 stainless steel (materials/stainless_1.4301.toml, EN 1.4301 = AISI 304)
+#   - 1-7/8 in (1.875 in = 0.047625 m) OD primaries, 18-ga wall
+#     (sources quote 18-ga tubing: standard 0.049 in = 0.001245 m, sheet 18-ga is 0.050 in = 0.00127 m;
+#      using 0.049 in tubing wall => ID = 0.047625 - 2*0.001245 = 0.04514 m)
+#   - 3.0 in (0.0762 m) OD merge collectors with scavenger spikes & 3.0 in X-pipe
+#     (ID with 18-ga 0.049 in = 0.07371 m; 16-ga 0.065 in = 0.07290 m; using 0.0737 m for 3 in pipes)
+#   - High-flow metallic catalytic converters immediately behind the collectors
+#   - Rear 3 in axle-back mufflers (representing C6 Z06 factory 3 in bi-mode open / straight-through)
+#
+# Distance sum from exhaust valve to rear bumper (C6 Z06 length 4.460 m, y = -2.23 to +2.23):
+#   Simulator has no separate head exhaust port, so the port is prepended to each primary.
+#   LS7 sits behind front axle (front-midship), mean port y ≈ +0.92 m, z ≈ 0.50 m.
+#   Straight-line longitudinal run to bumper (y = -2.23 m) = 3.15 m.
+#   Path sum:
+#     0.0845 m head exhaust port (3.328 in, casting 12578449/12578452) [est]
+#       (forum PipeMax figure: https://www.speed-talk.com/forum/viewtopic.php?t=38667)
+#     0.7600 m header primary (drop ~0.26 m + ~0.50 m rearward)       [est — ARH does not publish length]
+#     0.1600 m collector taper                                         [est]
+#     0.1600 m high-flow catalytic converter                           [est]
+#     0.2000 m pipe from cat to X-pipe window                          [est]
+#     1.3500 m over-axle mid-pipe (incl. rise over transaxle)          [est]
+#     0.5000 m rear absorptive muffler (per bank)                      [est]
+#     0.3400 m tailpipe + tip flare to bumper                          [est]
+#   Total = 3.5545 m (3.555 m: 3.15 m longitudinal + ~0.40 m port/vertical/bend allowance).
+[exhaust]
+tailpipe_flanged = false
+cutout = false
+
+# Primaries: 8 x 0.8445 m total (33.25 in) [est]:
+#   - 0.0845 m (3.328 in) stock LS7 head exhaust port [est] (forum figure),
+#     tapered as a Cone from 0.0360 m (~88% of 0.0409 m exhaust valve head) to
+#     0.04514 m header primary ID (continuous transition required by PipeSection).
+#     Note: cone volume is 109.7 cc vs GM's published 86 cc port volume (85-87 cc
+#     for casting 12578452); matching 86 cc strictly with a single frustum to
+#     0.04514 m would force an unphysical 0.0260 m throat.
+#     Approximated inside the primary pipe's wall definition (no separate head-wall field).
+#   - 0.7600 m (29.9 in) ARH header tube [est], 1-7/8 in OD / 0.04514 m ID [pub],
+#     18-ga 0.001245 m 304 stainless [pub]. Two mandrel bends per primary (1.5 D = 0.068 m):
+#     45 deg out/down past head + 90 deg rearward into collector (arc = 0.0534 + 0.1068 = 0.1602 m).
+#     Straight lengths: 0.06 + 0.18 + 0.3598 = 0.5998 m; tube total = 0.7600 m.
+#     Combined port + tube = 0.0845 + 0.7600 = 0.8445 m each.
+# (Real headers differ slightly per cylinder; equal length used for want of CAD.)
+
+[[exhaust.primaries]]
+temperature = 900.0 # [est] hot NA V8 primary gas temperature
+wall_thickness = 0.001245 # [pub] 18-ga 0.049 in tubing
+wall_material = "stainless_1.4301" # [pub] AISI 304
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[[exhaust.primaries]]
+temperature = 900.0
+wall_thickness = 0.001245
+wall_material = "stainless_1.4301"
+
+[[exhaust.primaries.sections]]
+type = "Cone"
+length = 0.0845
+diameter_in = 0.0360
+diameter_out = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.06
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 45.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.18
+diameter = 0.04514
+
+[[exhaust.primaries.sections]]
+type = "Bend"
+diameter = 0.04514
+radius = 0.068
+angle_deg = 90.0
+
+[[exhaust.primaries.sections]]
+type = "Straight"
+length = 0.3598
+diameter = 0.04514
+
+[exhaust.collector]
+# [pub] ARH 3.0 in merge collector (3.0 in OD - 2*0.049 in wall = 0.07371 m ID)
+wall_thickness = 0.00165       # [est] 16-ga 0.065 in shell for collector durability
+wall_material = "stainless_1.4301" # [pub] AISI 304
+inlets = 4
+outlet_diameter = 0.0737       # [pub] 3.0 in pipe ID
+taper_length = 0.16            # [est] ARH does not publish merge collector length
+
+# ARH 3.0 in X-pipe immediately downstream of the high-flow cats [pub].
+[exhaust.crossover]
+type = "XPipe"
+position = 0.20                # [est] 0.20 m from cat outlet to X junction
+window_area = 0.004266         # [est] one 3 in ID bore area: pi*(0.0737/2)^2
+after_silencers = 1
+
+# High-flow metallic catalytic converter (one per bank, ARH Z06-06178300LSWC) [pub].
+# 200 cpsi metallic substrate is published on Summit Racing / Texas Speed listings;
+# body length, diameter, and open area ratio are [est].
+[[exhaust.silencers]]
+type = "Catalyst"
+wall_thickness = 0.00165       # [est] 16-ga can
+wall_material = "stainless_1.4301" # [pub] AISI 304
+length = 0.16                  # [est] ~6.3 in body
+diameter = 0.102               # [est] 4.0 in metallic substrate
+# [pub] 200-cell metallic cat (Summit AMH-S00663 / Texas Speed):
+#   https://www.summitracing.com/part/american-racing-headers/z06-06178300lswc/4474258
+#   https://www.texas-speed.com/brand/american-racing-headers/p-arh-z06-06178300lswc-american-racing-headers-long-system-1-7-8-x-3-2006-13-corvette-c6-z06-catted/
+cells_per_square_inch = 200.0
+open_area_ratio = 0.85         # [est] thin metallic foil substrate
+
+# Mid-pipe & over-axle pipe from X-pipe to rear muffler, 3.0 in ID (0.0737 m) [pub].
+# 1.35 m total [est]: four 45 deg bends (r = 2 D = 0.1474 m, arc = 0.1158 m each = 0.4631 m)
+# routing up and back down over the C6 rear transaxle + 0.8869 m of straights.
+[[exhaust.silencers]]
+type = "Pipe"
+wall_thickness = 0.00165       # [est] 16-ga 3 in tubing
+wall_material = "stainless_1.4301" # [pub] AISI 304
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.35
+diameter = 0.0737
+
+[[exhaust.silencers.sections]]
+type = "Bend"
+diameter = 0.0737
+radius = 0.1474
+angle_deg = 45.0
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.15
+diameter = 0.0737
+
+[[exhaust.silencers.sections]]
+type = "Bend"
+diameter = 0.0737
+radius = 0.1474
+angle_deg = 45.0
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.15
+diameter = 0.0737
+
+[[exhaust.silencers.sections]]
+type = "Bend"
+diameter = 0.0737
+radius = 0.1474
+angle_deg = 45.0
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.15
+diameter = 0.0737
+
+[[exhaust.silencers.sections]]
+type = "Bend"
+diameter = 0.0737
+radius = 0.1474
+angle_deg = 45.0
+
+[[exhaust.silencers.sections]]
+type = "Straight"
+length = 0.0869
+diameter = 0.0737
+
+# Rear muffler (one per bank), 3.0 in straight-through absorptive model representing
+# the C6 Z06 axle-back muffler with bi-mode valve open [est]. Casing volume & packing
+# are [est] (no internal dimensions published).
+[[exhaust.silencers]]
+type = "Absorptive"
+wall_thickness = 0.0016        # [est] typical muffler shell
+wall_material = "stainless_1.4301" # [pub] AISI 304
+length = 0.50                  # [est] ~20 in muffler body
+diameter = 0.0737              # [pub] 3.0 in perforated core
+packing_thickness = 0.055      # [est]
+packing_absorption = 0.55      # [est]
+
+# Tailpipe from rear muffler to quad 4.0 in OD tips at rear fascia [pub].
+# Builder gives one mouth per bank; twin 2.5 in ID (0.0635 m) outlets per bank
+# have equivalent area diameter 0.0635 * sqrt(2) = 0.0898 m [est].
+# Total length = 0.14 + 0.10 + 0.10 = 0.34 m [est].
+[exhaust.tailpipe]
+wall_thickness = 0.00165       # [est] 16-ga tubing
+wall_material = "stainless_1.4301" # [pub] AISI 304
+temperature = 620.0            # [est] rear exhaust gas temperature
+
+[[exhaust.tailpipe.sections]]
+type = "Straight"
+length = 0.14
+diameter = 0.0737
+
+[[exhaust.tailpipe.sections]]
+type = "Cone"
+length = 0.10
+diameter_in = 0.0737
+diameter_out = 0.0898
+
+[[exhaust.tailpipe.sections]]
+type = "Straight"
+length = 0.10
+diameter = 0.0898
+
+# --- Intake: stock C6 Z06 LS7 composite cross-ram manifold, 90 mm TB, airbox ---
+# Sources:
+#   Plenum volume ~692 in^3 (692 * 0.0254^3 = 0.01134 m^3) [pub] (weak source:
+#   forum post quoting stock LS7 manifold volume, not a GM drawing):
+#     https://forum.hptuners.com/showthread.php?52299-Intake-Manifold-Volume&p=388302
+#
+#   Combined runner length (valve to plenum opening; simulator has no separate
+#   head port, so both parts must be summed):
+#     Manifold runner: ~7.0 in (0.1778 m) [corvetteforum]; 7.5 in and 8.5 in also cited
+#       https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
+#     Head intake port centerline (castings 12578449/12578452): 5.628 in (0.1430 m)
+#       https://www.speed-talk.com/forum/viewtopic.php?t=38667
+#     Sum: 7.0 + 5.628 = 12.628 in = 0.3208 m [est] (both parts are forum figures,
+#     not GM drawings, so total length is marked [est]).
+#
+#   Diameter check across the full 0.3208 m length:
+#     Head port mean CSA: 259 cc [GM] / 0.1430 m = 18.12 cm^2 (2.81 in^2) => D_eq = 0.04803 m
+#     Port flange / manifold CSA: 3.15 in^2 (20.32 cm^2) => D_eq = 0.05087 m [ls1tech]
+#       https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
+#     Length-weighted mean over 0.1430 m port + 0.1778 m manifold:
+#       3.00 in^2 (19.34 cm^2) => D_eq = 0.04962 m (rounded 0.0496 m) [est].
+[intake]
+plenum_volume = 0.01134        # [pub] 692 in^3 stock plenum (weak forum source)
+trumpet_flanged = true         # [est] radiused bellmouths inside composite plenum
+
+[[intake.runners]]
+length = 0.3208                # [est] 0.1430 m head port + 0.1778 m manifold runner
+diameter = 0.0496              # [est] weighted mean D_eq over port + runner (3.00 in^2)
+temperature = 310.0            # [est] warm composite intake runner
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[[intake.runners]]
+length = 0.3208
+diameter = 0.0496
+temperature = 310.0
+
+[intake.throttle]
+type = "Single"                # [GM]
+bore = 0.090                   # [GM] 90 mm drive-by-wire throttle body
+
+# Airbox/filter, MAF inlet tube, and radiator-shroud snorkel. Exact volumes/lengths
+# are not published for C6 Z06, so dimensions below are [est] from packaging.
+[intake.airbox]
+length = 0.18                  # [est] short coupler/volume ahead of TB
+diameter = 0.11                # [est]
+temperature = 302.0            # [est]
+
+[intake.filter_box]
+length = 0.25                  # [est] panel-filter housing length
+diameter = 0.20                # [est] equivalent diam for C6 Z06 flat filter box
+temperature = 298.0            # [est]
+
+[intake.tube]
+length = 0.30                  # [est] MAF housing + intake bridge duct
+diameter = 0.090               # [GM]/[est] matches 90 mm MAF/TB bore
+temperature = 300.0            # [est]
+
+[intake.snorkel]
+length = 0.28                  # [est] front radiator shroud cold-air inlet
+diameter = 0.115               # [est] equivalent diam of rectangular mouth
+temperature = 295.0            # [est] ambient air
+
+[induction]
+type = "NaturallyAspirated"    # [GM]
+
+[mechanical.intake_valve]
+timing = "per_cylinder"
+order = 0.0
+
+[mechanical.exhaust_valve]
+timing = "per_cylinder"
+order = 0.0
+
+[mechanical.piston_slap]
+timing = "per_cylinder"
+order = 0.0
+level = 0.4                    # [est] matching other V8s in engines/
+
+[mechanical.injector]
+timing = "per_cylinder"
+order = 0.0
+level = 0.35                   # [est]
+
+[mechanical.timing_chain]
+timing = "crank_order"
+order = 19.0                   # [est] single-row/roller timing chain
+level = 0.22                   # [est]
+
+[mechanical.gear_whine]
+timing = "crank_order"
+order = 31.0                   # [est]
+level = 0.20                   # [est]
+
+[mechanical.accessory]
+timing = "crank_order"
+order = 1.37                   # [est]
+level = 0.20                   # [est]
+
+# Vehicle coordinates (metres): x right, y forward, z up, origin on ground under
+# middle of the car (length 4.460 m => y = -2.230 rear bumper to +2.230 nose).
+[acoustics]
+# C6 Z06 center-clustered quad 4 in tips at rear fascia [est] (±0.22 m lateral,
+# y = -2.23 m at bumper, z = 0.34 m tip centerline).
+tailpipes = [[-0.22, -2.23, 0.34], [0.22, -2.23, 0.34]]
+# Front radiator-shroud air filter inlet ahead of front axle [est].
+intake = [0.0, 1.55, 0.62]
+# LS7 sits behind front axle (axle ≈ +1.34 m, front-midship layout) [est].
+block = [0.0, 0.92, 0.45]
+
+# Chevrolet Corvette C6 Z06 (2006-2013):
+#   https://en.wikipedia.org/wiki/Chevrolet_Corvette_(C6)
+#   https://www.ultimatespecs.com/car-specs/Chevrolet/25330/Chevrolet-Corvette-C6-Z06.html
+[body]
+length = 4.460                 # [pub] 175.6 in * 0.0254 = 4.4602 m
+width = 1.928                  # [pub] 75.9 in * 0.0254 = 1.9279 m
+height = 1.245                 # [pub] 49.0 in * 0.0254 = 1.2446 m
+ground_clearance = 0.114       # [pub] ~4.5 in * 0.0254 = 0.1143 m (excl. rubber air dam)
+bonnet_height = 0.78           # [est] low composite hood line
+boot_height = 0.88             # [est] rear deck / hatch lip
+cabin_front = 0.40             # [est] base of windscreen to roof
+cabin_rear = -1.05             # [est] rear of roof hatch
+cabin_width = 1.42             # [est]
+
+# MM6 TREMEC TR-6060 / T-56 6-speed & 3.42 differential [GM]/[pub]:
+#   https://en.wikipedia.org/wiki/Tremec_TR-6060_transmission
+#   https://en.wikipedia.org/wiki/Borg-Warner_T-56_transmission
+#   https://modifiedcorvettesonline.com/c6-06-11-z06-t56-transmission.html
+[driveline.gearbox]
+ratios = [2.66, 1.78, 1.30, 1.00, 0.74, 0.50]
+final_drive = 3.42
+gear = "Neutral"
+
+[driveline.road_load]
+# 3132 lb * 0.45359237 = 1420.65 kg [GM]/[pub]
+vehicle_mass = 1421.0
+rolling_resistance = 0.012     # [est] typical summer performance tire
+# Cd 0.34 * A 2.07 m^2 = 0.704 m^2 [pub] https://tech-racingcars.wikidot.com/aerodynamics
+drag_area = 0.704
+# Rear tire 325/30R19: 26.7 in OD => radius 13.35 in * 0.0254 = 0.3391 m [pub]
+wheel_radius = 0.3391
+grade = 0.0
+
+[driveline.clutch]
+torque_capacity = 750.0        # [est] aftermarket clutch headroom over stock ~640 Nm
+engagement = 1.0
