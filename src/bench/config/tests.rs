@@ -2,63 +2,45 @@ use super::*;
 use crate::physics::gas_duct::Gas;
 use crate::physics::pipework::build::build;
 
-/// Held by the tests that write `engines/` or read all of it, so that none
-/// reads a half-written file.
-static ENGINE_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn export_and_validate_all_catalogue_toml_files() {
-    let _files = ENGINE_FILES.lock().unwrap_or_else(|held| held.into_inner());
     let presets = [
-        ("engines/inline_4.toml", EnginePreset::inline_four()),
+        ("inline_4.toml", EnginePreset::inline_four()),
+        ("cross_plane_v8.toml", EnginePreset::cross_plane_v8()),
         (
-            "engines/cross_plane_v8.toml",
-            EnginePreset::cross_plane_v8(),
-        ),
-        (
-            "engines/big_cam_chopping_v8.toml",
+            "big_cam_chopping_v8.toml",
             EnginePreset::big_cam_chopping_v8(),
         ),
-        ("engines/flat_plane_v8.toml", EnginePreset::flat_plane_v8()),
-        ("engines/v10.toml", EnginePreset::v10()),
-        ("engines/v12.toml", EnginePreset::v12()),
-        (
-            "engines/2_rotor_wankel.toml",
-            EnginePreset::two_rotor_wankel(),
-        ),
-        (
-            "engines/turbo_inline_4.toml",
-            EnginePreset::turbo_inline_four(),
-        ),
-        ("engines/twin_turbo_v8.toml", EnginePreset::twin_turbo_v8()),
-        (
-            "engines/turbo_inline_6.toml",
-            EnginePreset::turbo_inline_six(),
-        ),
-        (
-            "engines/turbodiesel_i4.toml",
-            EnginePreset::turbo_diesel_four(),
-        ),
-        ("engines/big_single.toml", EnginePreset::big_single()),
-        ("engines/gt3_cup_992.toml", EnginePreset::gt3_cup_992()),
-        ("engines/gt3_cup_997.toml", EnginePreset::gt3_cup_997()),
-        ("engines/amg_gt3.toml", EnginePreset::amg_gt3()),
-        (
-            "engines/ferrari_458_gt3.toml",
-            EnginePreset::ferrari_458_gt3(),
-        ),
-        ("engines/r8_lms_gt3.toml", EnginePreset::r8_lms_gt3()),
+        ("flat_plane_v8.toml", EnginePreset::flat_plane_v8()),
+        ("v10.toml", EnginePreset::v10()),
+        ("v12.toml", EnginePreset::v12()),
+        ("2_rotor_wankel.toml", EnginePreset::two_rotor_wankel()),
+        ("turbo_inline_4.toml", EnginePreset::turbo_inline_four()),
+        ("twin_turbo_v8.toml", EnginePreset::twin_turbo_v8()),
+        ("turbo_inline_6.toml", EnginePreset::turbo_inline_six()),
+        ("turbodiesel_i4.toml", EnginePreset::turbo_diesel_four()),
+        ("big_single.toml", EnginePreset::big_single()),
+        ("gt3_cup_992.toml", EnginePreset::gt3_cup_992()),
+        ("gt3_cup_997.toml", EnginePreset::gt3_cup_997()),
+        ("amg_gt3.toml", EnginePreset::amg_gt3()),
+        ("ferrari_458_gt3.toml", EnginePreset::ferrari_458_gt3()),
+        ("r8_lms_gt3.toml", EnginePreset::r8_lms_gt3()),
     ];
 
-    for (path, preset) in &presets {
+    // Not `engines/` itself: a test leaves the shipped files as they are.
+    let folder = std::env::temp_dir().join(format!("engine-sim-export-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("failed to make a folder to export into");
+    for (name, preset) in &presets {
+        let path = folder.join(name);
         preset
-            .to_file(path)
+            .to_file(&path)
             .expect("failed to write preset to file");
-        let loaded = EnginePreset::from_file(path).expect("failed to read preset from file");
+        let loaded = EnginePreset::from_file(&path).expect("failed to read preset from file");
         assert_eq!(loaded.name, preset.name);
         assert_eq!(loaded.firing.len(), preset.firing.len());
         assert_eq!(loaded.redline, preset.redline);
     }
+    std::fs::remove_dir_all(&folder).expect("failed to remove the export folder");
 }
 
 #[test]
@@ -324,7 +306,6 @@ fn a_value_no_pipe_can_have_is_refused_by_part() {
 
 #[test]
 fn every_shipped_preset_builds_its_pipes() {
-    let _files = ENGINE_FILES.lock().unwrap_or_else(|held| held.into_inner());
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/engines");
     let mut files = 0;
     for entry in std::fs::read_dir(folder).expect("the engines folder") {
