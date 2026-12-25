@@ -68,12 +68,99 @@ pub use crate::physics::gas_duct::mouth_load::LipGas as MouthGas;
 
 /// One valve's jet noise, made at the output rate and read between samples.
 #[derive(Debug, Clone)]
-struct ValveNoise {
+pub(crate) struct ValveNoise {
     noise: JetNoise,
     /// The last two samples of the valve area's relative fluctuation [-].
     area: [f64; 2],
     /// When the later one falls [s].
     at: f64,
+}
+
+/// Gives the flow in `ducts` its noise at `sample_rate`: separating where it
+/// enters each port, and each of `valves` valves' jets, which are returned for
+/// their valves' owner to drive.
+pub(crate) fn add_noise(
+    ducts: &mut ExhaustDucts,
+    sample_rate: f64,
+    valves: usize,
+) -> Vec<ValveNoise> {
+    for (i, &port) in ducts.entries.iter().enumerate() {
+        let seed = 0x3C6E_F372 ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
+        ducts.network.add_entry_noise(port, sample_rate, seed);
+    }
+    (0..valves)
+        .map(|i| ValveNoise {
+            noise: JetNoise::new(
+                sample_rate,
+                0x6A09_E667 ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9),
+            ),
+            area: [0.0; 2],
+            at: 0.0,
+        })
+        .collect()
+}
+
+impl ValveNoise {
+    /// The valve has opened at `time` [s].
+    pub(crate) fn opened(&mut self, time: f64) {
+        self.at = time;
+    }
+
+    /// The valve has shut.
+    pub(crate) fn shut(&mut self) {
+        self.area = [0.0; 2];
+    }
+
+    /// The fluctuation of cylinder `i`'s valve area at `time`, as a fraction of
+    /// the area [-], with the cylinder's gas at `state`, the valve at `lift` and
+    /// a sample every `period` seconds.
+    ///
+    /// The jet's power going down the pipe is that of a plane wave there,
+    /// `p^2 A / (rho c)`, and a mass source at the head of a pipe launches
+    /// `p = c q / A`. A choked valve passes mass in proportion to its area, so
+    /// the source is `q / mdot` of the area. It goes into the network like any
+    /// other flow, and the cylinder loses what crosses.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fluctuation(
+        &mut self,
+        ducts: &ExhaustDucts,
+        i: usize,
+        gas: Gas,
+        state: ValveCylinder,
+        lift: f64,
+        time: f64,
+        period: f64,
+    ) -> f64 {
+        while time >= self.at {
+            let flow = ducts.network.valve_flow(ducts.valves[i]).mass;
+            let duct = ducts.network.duct(ducts.primaries[i]);
+            let port = duct.cell(0);
+            let pipe = duct.cell_area(0);
+            let y = state.burned_fraction;
+            let jet = valve_jet(
+                state.pressure,
+                state.temperature,
+                port.pressure,
+                gas.gamma(state.temperature, y),
+                gas.r(y),
+                flow,
+                lift,
+            );
+            let c = gas.sound_speed(&port);
+            let mean_square = DOWNSTREAM_SHARE * jet.power * port.density * c / pipe;
+            let pressure = self.noise.next(mean_square, jet.peak_hz);
+            let fraction = if flow > 0.0 {
+                // An area cannot go below nothing.
+                (pressure * pipe / (c * flow)).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            self.area = [self.area[1], fraction];
+            self.at += period;
+        }
+        let ahead = ((self.at - time) / period).clamp(0.0, 1.0);
+        self.area[1] + (self.area[0] - self.area[1]) * ahead
+    }
 }
 
 /// Friction, film coefficient and temperature of every duct's wall, at the
@@ -153,10 +240,7 @@ impl GasExhaust {
             .map(|c| c.bank as usize % banks_fitted)
             .collect();
         let mut ducts = build::build(&block.exhaust, &banks, gas, ambient, grid, open_cutout);
-        for (i, &port) in ducts.entries.iter().enumerate() {
-            let seed = 0x3C6E_F372 ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
-            ducts.network.add_entry_noise(port, sample_rate, seed);
-        }
+        let jets = add_noise(&mut ducts, sample_rate, block.firing.len());
         let cylinders = block
             .firing
             .cylinders
@@ -168,16 +252,6 @@ impl GasExhaust {
             .collect();
         let outlets = vec![OutletResampler::new(sample_rate); ducts.tailpipes.len()];
         let queues = vec![VecDeque::with_capacity(64); ducts.tailpipes.len()];
-        let jets = (0..block.firing.len())
-            .map(|i| ValveNoise {
-                noise: JetNoise::new(
-                    sample_rate,
-                    0x6A09_E667 ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9),
-                ),
-                area: [0.0; 2],
-                at: 0.0,
-            })
-            .collect();
         let mut exhaust = Self {
             ducts,
             gas,
@@ -309,7 +383,7 @@ impl GasExhaust {
         let y = evo.burned_fraction.clamp(0.0, 1.0);
         let at_evo = self.geometry.safe_volume(self.valve.open_angle);
         let mass = pressure * at_evo / (self.gas.r(y) * evo.temperature);
-        self.jets[i].at = self.time;
+        self.jets[i].opened(self.time);
         let c = &mut self.cylinders[i];
         c.open = true;
         c.mass = mass;
@@ -346,48 +420,6 @@ impl GasExhaust {
         }
     }
 
-    /// The fluctuation of cylinder `i`'s valve area at the present time, as a
-    /// fraction of the area [-].
-    ///
-    /// The jet's power going down the pipe is that of a plane wave there,
-    /// `p^2 A / (rho c)`, and a mass source at the head of a pipe launches
-    /// `p = c q / A`. A choked valve passes mass in proportion to its area, so
-    /// the source is `q / mdot` of the area. It goes into the network like any
-    /// other flow, and the cylinder loses what crosses.
-    fn jet_fluctuation(&mut self, i: usize, state: ValveCylinder, lift: f64) -> f64 {
-        while self.time >= self.jets[i].at {
-            let flow = self.ducts.network.valve_flow(self.ducts.valves[i]).mass;
-            let duct = self.ducts.network.duct(self.ducts.primaries[i]);
-            let port = duct.cell(0);
-            let pipe = duct.cell_area(0);
-            let y = state.burned_fraction;
-            let jet = valve_jet(
-                state.pressure,
-                state.temperature,
-                port.pressure,
-                self.gas.gamma(state.temperature, y),
-                self.gas.r(y),
-                flow,
-                lift,
-            );
-            let c = self.gas.sound_speed(&port);
-            let mean_square = DOWNSTREAM_SHARE * jet.power * port.density * c / pipe;
-            let jets = &mut self.jets[i];
-            let pressure = jets.noise.next(mean_square, jet.peak_hz);
-            let fraction = if flow > 0.0 {
-                // An area cannot go below nothing.
-                (pressure * pipe / (c * flow)).clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-            jets.area = [jets.area[1], fraction];
-            jets.at += self.period;
-        }
-        let jets = &self.jets[i];
-        let ahead = ((jets.at - self.time) / self.period).clamp(0.0, 1.0);
-        jets.area[1] + (jets.area[0] - jets.area[1]) * ahead
-    }
-
     /// One lockstep substep of the whole exhaust.
     fn substep(&mut self) -> Result<(), DuctError> {
         // The valves are set for the middle of the substep about to be taken,
@@ -406,7 +438,7 @@ impl GasExhaust {
                     at_closing: c.mass,
                     expelled: c.out,
                 });
-                self.jets[i].area = [0.0; 2];
+                self.jets[i].shut();
             }
             let valve = self.ducts.valves[i];
             let mut fluctuation = 0.0;
@@ -419,7 +451,15 @@ impl GasExhaust {
                 self.ducts.network.set_cylinder(valve, state);
                 if self.jet_noise {
                     let lift = self.valve.lift(angle + ahead);
-                    fluctuation = self.jet_fluctuation(i, state, lift);
+                    fluctuation = self.jets[i].fluctuation(
+                        &self.ducts,
+                        i,
+                        self.gas,
+                        state,
+                        lift,
+                        self.time,
+                        self.period,
+                    );
                 }
             }
             self.ducts
