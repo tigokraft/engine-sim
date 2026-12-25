@@ -2251,7 +2251,15 @@ impl EnginePreset {
                 if path_ref.is_relative() {
                     if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
                         let full = Path::new(&manifest).join(path_ref);
-                        fs::read_to_string(full)?
+                        // A file that is there but unreadable is not reported
+                        // as missing because the other place lacks it.
+                        fs::read_to_string(full).map_err(|other| {
+                            if other.kind() == std::io::ErrorKind::NotFound {
+                                e
+                            } else {
+                                other
+                            }
+                        })?
                     } else {
                         return Err(Box::new(e));
                     }

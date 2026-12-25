@@ -2662,3 +2662,20 @@ fn the_s65_idles_on_its_target() {
         "hunts {low:.0} to {high:.0}"
     );
 }
+
+#[test]
+fn a_missing_engine_file_is_silent_and_a_broken_one_says_so() {
+    let fallback = EnginePreset::inline_four;
+    let missing = "engines/no_such_engine.toml";
+    let (engine, said) = EnginePreset::from_file_or_complaint(missing, fallback);
+    assert_eq!((engine.name, said), (fallback().name, None));
+
+    let path = std::env::temp_dir().join(format!("broken_engine_{}.toml", std::process::id()));
+    std::fs::write(&path, "not an engine").expect("a temporary file");
+    let path_text = path.to_str().expect("a path in text");
+    let (engine, said) = EnginePreset::from_file_or_complaint(path_text, fallback);
+    std::fs::remove_file(&path).expect("the temporary file");
+    assert_eq!(engine.name, fallback().name);
+    let said = said.expect("something to say");
+    assert!(said.starts_with(path_text), "{said}");
+}
