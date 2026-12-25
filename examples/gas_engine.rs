@@ -102,7 +102,8 @@ fn solve(preset: &EnginePreset, rpm: f64, rate: f64) -> Result<()> {
     let mut peak: f64 = 0.0;
     let count = engine.cylinders().len() as f64;
     let (mut air, mut imep, mut pumping) = (0.0, 0.0, 0.0);
-    let (mut work, mut pumped, mut fuel, mut unburnt) = (0.0, 0.0, 0.0, 0.0);
+    let (mut work, mut pumped, mut fuel) = (0.0, 0.0, 0.0);
+    let (mut unburnt, mut oxidised) = (0.0, 0.0);
     for (i, cylinder) in engine.cylinders().iter().enumerate() {
         let last = cylinder.last_cycle().context("no cycle closed")?;
         let evo = last.exhaust_opening.context("no exhaust opening")?;
@@ -113,6 +114,7 @@ fn solve(preset: &EnginePreset, rpm: f64, rate: f64) -> Result<()> {
         pumped += last.pumping_work;
         fuel += last.trapped_fuel * model.fuel_lhv;
         unburnt += last.crevice_unburnt_share(model.air_fuel_ratio) / count;
+        oxidised += last.oxidised / (1.0 + model.air_fuel_ratio) / last.trapped_fuel / count;
         imep += last.imep / count;
         pumping += last.pumping_work / swept / count;
         println!(
@@ -150,11 +152,13 @@ fn solve(preset: &EnginePreset, rpm: f64, rate: f64) -> Result<()> {
     let ambient = Environment::default();
     let density = ambient.pressure / (block.model.gas.mixture.r(0.0) * ambient.temperature);
     println!(
-        "filling {:.3}, efficiency net {:.2} %, gross {:.2} %, unburnt by the crevices {:.3} % of fuel",
+        "filling {:.3}, efficiency net {:.2} %, gross {:.2} %, unburnt by the crevices {:.3} % of fuel, \
+         oxidised after the flame {:.3} %",
         air / (density * swept),
         100.0 * work / fuel,
         100.0 * (work - pumped) / fuel,
-        100.0 * unburnt
+        100.0 * unburnt,
+        100.0 * oxidised
     );
     println!(
         "cost: {cost:.1} CPU seconds per engine second, clamped {}",
