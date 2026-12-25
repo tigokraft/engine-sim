@@ -257,8 +257,11 @@ cutout = false
 
 # Primaries: 8 x 0.8445 m total (33.25 in) [est]:
 #   - 0.0845 m (3.328 in) stock LS7 head exhaust port [est] (forum figure),
-#     86 cc port volume (85-87 cc quoted for casting 12578452) / 0.08453 m = 10.17 cm^2
-#     (1.58 in^2) => equiv. round diameter 0.03599 m (rounded 0.0360 m).
+#     tapered as a Cone from 0.0360 m (~88% of 0.0409 m exhaust valve head) to
+#     0.04514 m header primary ID (continuous transition required by PipeSection).
+#     Note: cone volume is 109.7 cc vs GM's published 86 cc port volume (85-87 cc
+#     for casting 12578452); matching 86 cc strictly with a single frustum to
+#     0.04514 m would force an unphysical 0.0260 m throat.
 #     Approximated inside the primary pipe's wall definition (no separate head-wall field).
 #   - 0.7600 m (29.9 in) ARH header tube [est], 1-7/8 in OD / 0.04514 m ID [pub],
 #     18-ga 0.001245 m 304 stainless [pub]. Two mandrel bends per primary (1.5 D = 0.068 m):
@@ -273,9 +276,10 @@ wall_thickness = 0.001245 # [pub] 18-ga 0.049 in tubing
 wall_material = "stainless_1.4301" # [pub] AISI 304
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -310,9 +314,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -347,9 +352,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -384,9 +390,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -421,9 +428,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -458,9 +466,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -495,9 +504,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
@@ -532,9 +542,10 @@ wall_thickness = 0.001245
 wall_material = "stainless_1.4301"
 
 [[exhaust.primaries.sections]]
-type = "Straight"
+type = "Cone"
 length = 0.0845
-diameter = 0.0360
+diameter_in = 0.0360
+diameter_out = 0.04514
 
 [[exhaust.primaries.sections]]
 type = "Straight"
