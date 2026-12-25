@@ -2176,7 +2176,7 @@ impl EnginePreset {
         let path = path.as_ref();
         let preset = Self::read_file(path)?;
         preset
-            .check_sources()
+            .check_source_names()
             .map_err(|why| format!("{}: {why}", path.display()))?;
         Ok(preset)
     }

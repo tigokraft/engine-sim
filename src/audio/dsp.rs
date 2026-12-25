@@ -5184,14 +5184,30 @@ impl EngineSynth {
             .resize(self.propagation.sources.len() + 1, (0.0, 0.0));
     }
 
-    /// Refuses a `[sources.<name>]` no source of this engine answers to, before
-    /// the synth that plays it is built. Live play groups the engine-bay
+    /// What [`Self::validate_sources`] refuses, found before the synth that
+    /// plays the sources is built.
+    pub fn check_sources(config: &SynthConfig) -> Result<(), String> {
+        let Some(mut probe) = Self::probe_sources(config)? else {
+            return Ok(());
+        };
+        probe.config.listening = config.listening.clone();
+        probe.check_inside()
+    }
+
+    /// Refuses a `[sources.<name>]` no source of this engine answers to, or one
+    /// that describes no geometry, wherever it is listened to. Live play groups the engine-bay
     /// sources, so the names are those of the ungrouped synth. The `wall_N`
     /// sources appear only with a solved exhaust: [`Self::validate_sources`]
     /// checks those once it is fitted.
-    pub fn check_sources(config: &SynthConfig) -> Result<(), String> {
+    pub fn check_source_names(config: &SynthConfig) -> Result<(), String> {
+        Self::probe_sources(config).map(|_| ())
+    }
+
+    /// The ungrouped synth `config`'s source names are checked against, built
+    /// only where it has a `[sources]` table.
+    fn probe_sources(config: &SynthConfig) -> Result<Option<Self>, String> {
         if config.sources.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut probe = config.clone();
         probe.group_sources = false;
@@ -5207,6 +5223,25 @@ impl EngineSynth {
             }
             ov.validate(name)?;
         }
+        Ok(Some(synth))
+    }
+
+    /// Refuses a source outside the walls of a room. A cabin has its sources
+    /// outside it, and open air has no walls.
+    fn check_inside(&self) -> Result<(), String> {
+        let environment = &self.config.listening.environment;
+        let Some(room) = environment.room().filter(|_| !environment.is_cabin()) else {
+            return Ok(());
+        };
+        for source in &self.propagation.sources {
+            let [x, y, z] = source.path.aperture.position;
+            if !room.contains([x, y, z]) {
+                return Err(format!(
+                    "sources.{}: ({x:.2}, {y:.2}, {z:.2}) m is outside the walls of {environment}",
+                    source.name
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -5218,7 +5253,7 @@ impl EngineSynth {
             }
             ov.validate(name)?;
         }
-        Ok(())
+        self.check_inside()
     }
 
     /// Each cylinder's gas pressure now driving the block [Pa].

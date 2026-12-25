@@ -939,4 +939,34 @@ mod tests {
             "{refused}"
         );
     }
+
+    /// A source moved through a wall is refused in the room it left, and only
+    /// there.
+    #[test]
+    fn a_source_outside_the_room_is_refused() {
+        use crate::audio::listening::{AcousticEnvironment, Listening};
+        use crate::audio::SourceOverride;
+        let mut preset = EnginePreset::inline_four();
+        preset.sources.insert(
+            "starter".to_string(),
+            SourceOverride {
+                position: Some([0.0, 0.8, 3.0]),
+                ..SourceOverride::default()
+            },
+        );
+        let script = script::idle_hold(&preset).scaled_to(0.1);
+        assert!(RenderPlan::new(&preset, &script).render().is_ok());
+        preset.listening = Listening {
+            environment: AcousticEnvironment::load("garage").unwrap(),
+            ..Listening::default()
+        };
+        let refused = RenderPlan::new(&preset, &script)
+            .render()
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.contains("sources.starter"), "{refused}");
+        assert!(refused.contains("outside"), "{refused}");
+        assert_eq!(preset.check_sources().unwrap_err(), refused);
+    }
 }

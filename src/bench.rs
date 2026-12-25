@@ -26,8 +26,8 @@ pub use config::EngineConfig;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use crate::audio::listening::Listening;
 use crate::audio::dsp::EngineSynth;
+use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, EngineControls, ImpulsiveSpec, Induction, MechanicalSpec,
     SnapshotSource, SourceOverride, SynthConfig, WastegateVoicing,
@@ -207,16 +207,31 @@ const CATALOGUE: [(&str, fn() -> EnginePreset); 17] = [
     ("engines/flat_plane_v8.toml", EnginePreset::flat_plane_v8),
     ("engines/v10.toml", EnginePreset::v10),
     ("engines/v12.toml", EnginePreset::v12),
-    ("engines/2_rotor_wankel.toml", EnginePreset::two_rotor_wankel),
-    ("engines/turbo_inline_4.toml", EnginePreset::turbo_inline_four),
+    (
+        "engines/2_rotor_wankel.toml",
+        EnginePreset::two_rotor_wankel,
+    ),
+    (
+        "engines/turbo_inline_4.toml",
+        EnginePreset::turbo_inline_four,
+    ),
     ("engines/twin_turbo_v8.toml", EnginePreset::twin_turbo_v8),
-    ("engines/turbo_inline_6.toml", EnginePreset::turbo_inline_six),
-    ("engines/turbodiesel_i4.toml", EnginePreset::turbo_diesel_four),
+    (
+        "engines/turbo_inline_6.toml",
+        EnginePreset::turbo_inline_six,
+    ),
+    (
+        "engines/turbodiesel_i4.toml",
+        EnginePreset::turbo_diesel_four,
+    ),
     ("engines/big_single.toml", EnginePreset::big_single),
     ("engines/gt3_cup_992.toml", EnginePreset::gt3_cup_992),
     ("engines/gt3_cup_997.toml", EnginePreset::gt3_cup_997),
     ("engines/amg_gt3.toml", EnginePreset::amg_gt3),
-    ("engines/ferrari_458_gt3.toml", EnginePreset::ferrari_458_gt3),
+    (
+        "engines/ferrari_458_gt3.toml",
+        EnginePreset::ferrari_458_gt3,
+    ),
     ("engines/r8_lms_gt3.toml", EnginePreset::r8_lms_gt3),
 ];
 
@@ -261,13 +276,23 @@ impl EnginePreset {
         SnapshotSource::with_induction(block, self.induction)
     }
 
-    /// Refuses a `[sources.<name>]` this engine has no source for.
+    /// Refuses a `[sources]` table this engine cannot be played with where it
+    /// is listened to. See [`EngineSynth::check_sources`].
     pub fn check_sources(&self) -> Result<(), String> {
+        self.check_with(EngineSynth::check_sources)
+    }
+
+    /// The part of [`Self::check_sources`] that holds wherever it is heard.
+    pub(crate) fn check_source_names(&self) -> Result<(), String> {
+        self.check_with(EngineSynth::check_source_names)
+    }
+
+    fn check_with(&self, check: fn(&SynthConfig) -> Result<(), String>) -> Result<(), String> {
         if self.sources.is_empty() {
             return Ok(());
         }
         let block = self.block(Environment::default());
-        EngineSynth::check_sources(&self.synth_config(&block, 48_000.0))
+        check(&self.synth_config(&block, 48_000.0))
     }
 
     /// The engine file the catalogue reads entry `index` from.
