@@ -8,6 +8,7 @@ use crate::physics::cylinder::{deg, CylinderGeometry};
 use crate::physics::gas_duct::{Boundary, End, GasDuct, Primitive};
 use crate::physics::gas_junction::GasNetwork;
 use crate::physics::gas_mixture::{GasMixture, GASOLINE};
+use crate::physics::scatter::CombustionScatter;
 use crate::physics::thermodynamics::{HeatRelease, PortConditions, Rk4Solver};
 
 const OMEGA: f64 = 300.0;
@@ -633,4 +634,55 @@ fn oxidation_neither_makes_nor_loses_mass_or_energy() {
     let each =
         model.fuel_lhv * model.combustion.combustion_efficiency() / (1.0 + model.air_fuel_ratio);
     close(totals.heat, (end.1 - start.1) * each, 1e-9, "heat");
+}
+
+#[test]
+fn a_scattered_burn_neither_makes_nor_loses_fuel_energy() {
+    // Lean, so that what burns releases the whole of its heating value bar the
+    // combustion efficiency.
+    let mut model = model();
+    model.air_fuel_ratio = 16.0;
+    let efficiency = model.combustion.combustion_efficiency();
+    let ivc = model.valves.intake.close_angle();
+    let h = deg(0.5) / OMEGA;
+    // Idle: little charge, much residual and a ragged burn. Full load: the
+    // opposite.
+    for (load, p, t, x, cov) in [
+        ("idle", 0.45e5, 380.0, 0.25, 0.20),
+        ("full load", 1.2e5, 350.0, 0.05, 0.012),
+    ] {
+        let mut draws = CombustionScatter::default();
+        for cycle in 0..100 {
+            let mut cylinder = trapped(model, ivc, p, t, x);
+            let mass = cylinder.state().cylinder.mass;
+            let fuel = mass * (1.0 - x) / 17.0;
+            draws.draw(0, cov);
+            cylinder.scatter_burn(
+                draws.burn_shift(0),
+                draws.burn_scale(0),
+                draws.deviation(0),
+                OMEGA,
+            );
+            // Shut valves, to just short of the next intake valve close.
+            for _ in 0..1438 {
+                cylinder.advance(h, OMEGA, ValveFlow::default(), ValveFlow::default());
+            }
+            assert_eq!(cylinder.clamped(), 0);
+            let heat = cylinder.totals().heat;
+            let burned = heat / (model.fuel_lhv * efficiency);
+            let unburnt = mass * (1.0 - cylinder.state().cylinder.burned_fraction) / 17.0;
+            assert!(heat > 0.0, "{load}, cycle {cycle}: no fire");
+            assert!(
+                heat <= fuel * model.fuel_lhv,
+                "{load}, cycle {cycle}: {heat} J from {fuel} kg"
+            );
+            // Sums of the same terms: rounding, over 1438 steps.
+            close(
+                burned + unburnt,
+                fuel,
+                1e-12,
+                &format!("{load}, cycle {cycle}"),
+            );
+        }
+    }
 }

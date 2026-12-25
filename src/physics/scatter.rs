@@ -12,6 +12,10 @@
 //! One cylinder is solved and the rest replay it, so the variation is drawn per
 //! cylinder and per cycle and applied to what that cylinder delivers: its share
 //! of the torque and the pressure it blows down with.
+//!
+//! The engine that solves every cylinder itself takes only the burn's phasing
+//! and duration from here and lets the work follow: a work of its own would
+//! need heat the fuel does not hold.
 
 use crate::physics::control::MAX_CYLINDERS;
 use std::f64::consts::PI;
