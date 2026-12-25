@@ -260,3 +260,54 @@ fn one_surface_room_file_matches_surface_absorption_exactly() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cabin_rejects_open_faces_and_infinite_bounds() {
+    let dir = std::env::temp_dir().join(format!("engine_sim_cabin_bad_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+
+    let cabin_tail = "\n[cabin]\nleak = 1.0e-4\n[cabin.faces]\n\
+        neg_x = [[0.6, 11.0], [0.4, 10.0]]\n\
+        pos_x = [[0.6, 11.0], [0.4, 10.0]]\n\
+        neg_y = [[0.5, 9.0], [0.5, 8.75]]\n\
+        pos_y = [[0.5, 12.0], [0.5, 12.5]]\n\
+        floor = [[0.5, 10.0], [0.5, 10.0]]\n\
+        ceiling = [[0.5, 9.0], [0.5, 9.0]]\n";
+
+    let open_face = dir.join("open_face.toml");
+    fs::write(
+        &open_face,
+        format!(
+            "kind = \"box\"\nlo = [-0.725, -1.4, 0.25]\nhi = [0.725, 0.6, 1.45]\n\
+             [faces]\nneg_x = \"window_glass\"\npos_x = \"window_glass\"\n\
+             neg_y = \"open\"\npos_y = \"window_glass\"\n\
+             floor = \"carpet_on_concrete\"\nceiling = \"carpet_on_foam\"{cabin_tail}"
+        ),
+    )
+    .unwrap();
+    let err = AcousticEnvironment::load(open_face.to_str().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("cabin box cannot have an open face"), "{err}");
+
+    let inf_bound = dir.join("inf_bound.toml");
+    fs::write(
+        &inf_bound,
+        format!(
+            "kind = \"box\"\nlo = [-0.725, -inf, 0.25]\nhi = [0.725, 0.6, 1.45]\n\
+             [faces]\nneg_x = \"window_glass\"\npos_x = \"window_glass\"\n\
+             neg_y = \"open\"\npos_y = \"window_glass\"\n\
+             floor = \"carpet_on_concrete\"\nceiling = \"carpet_on_foam\"{cabin_tail}"
+        ),
+    )
+    .unwrap();
+    let err = AcousticEnvironment::load(inf_bound.to_str().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("cabin box requires finite lo/hi on axis 1"),
+        "{err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
