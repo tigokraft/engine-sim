@@ -157,6 +157,43 @@ fn an_opening_outside_0_to_1_is_refused() {
 }
 
 #[test]
+fn a_loss_below_zero_is_refused() {
+    let resistance = Kind::Restriction(Restriction {
+        area: 1e-3,
+        resistance: -1.0,
+        control: Control::Fixed(1.0),
+    });
+    refused(&with("pipe", resistance), "resistance");
+    let loss = Kind::Mouth(Mouth {
+        flanged: false,
+        entry_loss: -1.0,
+        radiates: true,
+    });
+    refused(&with("mouth", loss), "entry loss");
+}
+
+#[test]
+fn a_chamber_with_two_ports_passes() {
+    let mut l = Layout::default();
+    l.add("valve", valve(0, Side::Exhaust, 1.0));
+    l.pipe("pipe", short());
+    l.add(
+        "chamber",
+        Kind::Chamber {
+            volume: 1e-3,
+            ports: 2,
+        },
+    );
+    l.pipe("tail", short());
+    l.add("mouth", mouth());
+    l.join("valve.a", "pipe.a");
+    l.join("pipe.b", "chamber.1");
+    l.join("chamber.2", "tail.a");
+    l.join("tail.b", "mouth.a");
+    assert_eq!(l.check(1), Ok(()));
+}
+
+#[test]
 fn valve_shares_that_do_not_add_to_1_are_refused() {
     refused(
         &with("valve", valve(0, Side::Exhaust, 0.5)),
