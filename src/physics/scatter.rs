@@ -86,6 +86,10 @@ pub struct CombustionScatter {
     stretch: [f64; MAX_CYLINDERS],
     /// What that does to the pressure at exhaust valve opening [Pa].
     evo_rise: [f64; MAX_CYLINDERS],
+    /// Every cycle the mean one, for a test that must tell a controller's own
+    /// swing from the engine's.
+    #[cfg(test)]
+    pub(crate) off: bool,
 }
 
 impl Default for CombustionScatter {
@@ -102,6 +106,8 @@ impl Default for CombustionScatter {
             shift: [0.0; MAX_CYLINDERS],
             stretch: [0.0; MAX_CYLINDERS],
             evo_rise: [0.0; MAX_CYLINDERS],
+            #[cfg(test)]
+            off: false,
         }
     }
 }
@@ -143,6 +149,8 @@ impl CombustionScatter {
         if cylinder >= MAX_CYLINDERS {
             return;
         }
+        #[cfg(test)]
+        let cov = if self.off { 0.0 } else { cov };
         let work = normal(&mut self.state[cylinder]);
         self.deviation[cylinder] = (cov * work).clamp(-1.0, 1.0);
 
