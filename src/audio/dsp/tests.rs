@@ -2031,10 +2031,8 @@ fn block_rumble_is_strongest_at_idle_and_gone_at_speed() {
     // Recorded rather than smoothed over: the number is evidence about the
     // exhaust and not about the block, and a margin quietly moved is a
     // margin nobody can read the history of.
-    // Splitting the block onto its outer surfaces with outward facings moved
-    // the ratio from 1.50 to 1.28 at `Beside`, so the recorded margin is 1.2.
     assert!(
-        idle > 1.2 * quick,
+        idle > 1.4 * quick,
         "the block is no quieter at speed: {idle:.5} of the mix at idle \
          against {quick:.5} at 6000 rpm"
     );
@@ -2230,11 +2228,8 @@ fn the_rig_and_knock_radiate_only_through_the_block() {
     let rig_only = level(default_level, 0.0);
     let knocking = level(default_level, 6.0);
     assert!(rig_only > 1e-5, "the rig never reached the block");
-    // Outer-surface splitting decorrelates high-frequency knock across surfaces
-    // while low-frequency rumble stays coherent, shifting the ratio from >1.2
-    // to ~1.175 at the beside listener.
     assert!(
-        knocking > 1.1 * rig_only,
+        knocking > 1.2 * rig_only,
         "knock never reached the block: {knocking:.6} against {rig_only:.6}"
     );
 }
@@ -2934,10 +2929,8 @@ fn mechanical_floor_fills_the_gaps_between_firings() {
     // been calibrated against an exhaust several stages quieter than the
     // one it now shares a mix with. The floor still fills the gaps — it
     // does so by less.
-    // Outward-facing outer surfaces and arrival-time spread at `Beside` moved
-    // the ratio from 1.1 to 1.05, so the recorded margin is 1.03.
     assert!(
-        filled > 1.03 * bare,
+        filled > 1.1 * bare,
         "the floor did not fill the gaps: {filled:.6} vs {bare:.6}"
     );
 }
