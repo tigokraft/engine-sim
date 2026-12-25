@@ -274,3 +274,43 @@ fn an_empty_firing_sequence_is_refused() {
     let why = refusal(&altered(|c| c.firing.sequence.clear()));
     assert!(why.contains("firing.sequence is empty"), "{why}");
 }
+
+#[test]
+fn a_value_no_pipe_can_have_is_refused_by_part() {
+    let catalyst = |cells_per_square_inch, open_area_ratio| SilencerConfig::Catalyst {
+        length: 0.1,
+        diameter: 0.1,
+        cells_per_square_inch,
+        open_area_ratio,
+        wall_thickness: None,
+        wall_material: None,
+    };
+    let cases: [(&str, String, [&str; 2]); 4] = [
+        (
+            "no cells",
+            altered(|c| c.exhaust.silencers = vec![catalyst(0.0, 0.8)]),
+            ["exhaust catalyst", "channel diameter"],
+        ),
+        (
+            "no open area",
+            altered(|c| c.exhaust.silencers = vec![catalyst(400.0, 0.0)]),
+            ["exhaust catalyst", "channel diameter"],
+        ),
+        (
+            "a header at 0 K",
+            altered(|c| c.exhaust.primaries[0].temperature = 0.0),
+            ["exhaust.primaries", "wall temperature"],
+        ),
+        (
+            "no throttle bore",
+            altered(|c| c.intake.throttle = ThrottleConfig::IndividualBodies { bore: 0.0 }),
+            ["intake restriction", "area"],
+        ),
+    ];
+    for (name, toml, wanted) in cases {
+        let why = refusal(&toml);
+        for word in wanted {
+            assert!(why.contains(word), "{name}: {why}");
+        }
+    }
+}

@@ -19,6 +19,7 @@ use crate::audio::{
     MechanicalSpec, RootsVoicing, SourceRate, TurboVoicing, WastegateVoicing,
 };
 use crate::bench::EnginePreset;
+use crate::environment::Environment;
 use crate::materials::Wall;
 use crate::physics::cam::{CamPhasing, CamSwitch};
 use crate::physics::compressor::FrameSize;
@@ -30,9 +31,13 @@ use crate::physics::cylinder::{
 };
 use crate::physics::engine_block::{CylinderIndex, FiringOrder};
 use crate::physics::gas_engine::cylinder::rings::PistonRings;
+use crate::physics::gas_exhaust;
+use crate::physics::gas_exhaust::walls::Part;
+use crate::physics::gas_intake;
 use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::plumbing::{
     Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube,
     PipeSection, Section, Shape, Shells, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
@@ -2115,6 +2120,62 @@ impl EngineConfig {
     }
 }
 
+/// Refuses a file whose pipes cannot be built: makes the layouts of its intake
+/// and of its exhaust, cutout shut and open, and checks them, at the default
+/// air and grid.
+fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
+    let firing = &preset.firing;
+    let banks_fitted = firing.bank_count().max(1);
+    let banks: Vec<usize> = firing
+        .cylinders
+        .iter()
+        .map(|c| c.bank as usize % banks_fitted)
+        .collect();
+    let positions = firing.positions();
+    let grid = Grid::default();
+    for open_cutout in [false, true] {
+        let (layout, table) =
+            gas_exhaust::layout::layout(&preset.exhaust, &banks, &positions, grid, open_cutout);
+        layout
+            .check(firing.len())
+            .map_err(|why| exhaust_refusal(&why, &table))?;
+    }
+    let air = Environment::default();
+    let ambient = Ambient {
+        pressure: air.pressure,
+        temperature: air.temperature,
+    };
+    let (layout, _) = gas_intake::layout::layout(
+        &preset.intake,
+        firing,
+        preset.bore_spacing,
+        ambient,
+        grid,
+        !preset.forced_induction.is_empty(),
+    );
+    layout
+        .check(firing.len())
+        .map_err(|why| format!("intake {why}"))
+}
+
+/// The exhaust's layout numbers its parts; this says which piece of the file
+/// the refused one is in.
+fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> String {
+    let shell = why
+        .split_once(':')
+        .and_then(|(part, _)| table.rows.get(part.parse::<usize>().ok()?)?.shell);
+    let piece = match shell.map(|shell| shell.part) {
+        Some(Part::Header) => "exhaust.primaries".to_string(),
+        Some(Part::Collector) => "exhaust.collector".to_string(),
+        Some(Part::Pipe) => "exhaust pipe".to_string(),
+        Some(Part::Catalyst) => "exhaust catalyst".to_string(),
+        Some(Part::Silencer(i)) => format!("exhaust.silencers[{}]", i + 1),
+        Some(Part::Tail) => "exhaust.tailpipe".to_string(),
+        None => "exhaust".to_string(),
+    };
+    format!("{piece}: part {why}")
+}
+
 impl EnginePreset {
     /// Deserializes an [`EnginePreset`] from a TOML string.
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
@@ -2133,6 +2194,7 @@ impl EnginePreset {
         if preset.firing.is_empty() {
             return Err(serde::de::Error::custom("firing.sequence is empty"));
         }
+        check_pipes(&preset).map_err(<toml::de::Error as serde::de::Error>::custom)?;
         if let Some(cam) = &preset.cam_phasing {
             let valves = preset.model.valves;
             let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
