@@ -194,7 +194,10 @@ pub enum EnvironmentKind {
     /// Open air over a ground plane.
     Open { ground: GroundSpec },
     /// Box-shaped room with optional cabin mass-law barrier panels.
-    Box { room: Box<Room>, cabin: Option<Body> },
+    Box {
+        room: Box<Room>,
+        cabin: Option<Body>,
+    },
 }
 
 /// Loaded definition of an acoustic environment.
