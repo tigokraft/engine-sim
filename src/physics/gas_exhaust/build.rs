@@ -31,6 +31,9 @@
 //!   round it through a resistance; see
 //!   [`gas_elements`](crate::physics::gas_elements). The Sabine absorption
 //!   coefficient is the linear path's and is not used here.
+//! - **Bend**: the pipe is as long as its centreline, and the bend's published
+//!   loss is taken from the flow along its arc; see
+//!   [`gas_elements`](crate::physics::gas_elements).
 //! - **Catalyst**: two cones and a duct of the substrate's open area with the
 //!   channels' resistance; see [`gas_elements`](crate::physics::gas_elements).
 //! - **Shared muffler**: packed tubes into and out of one chamber; see
@@ -188,7 +191,11 @@ impl Builder {
     /// A duct of the shape of a pipe's sections, all of them in one.
     fn shaped(&mut self, pipe: &PipeSection, station: Station, temperature: f64) -> usize {
         let areas = pipe.face_areas(self.cells(pipe.length));
-        self.filled(pipe.length, &areas, pipe.diameter(), station, temperature)
+        let id = self.filled(pipe.length, &areas, pipe.diameter(), station, temperature);
+        for bend in pipe.bends() {
+            self.network.add_bend(id, bend);
+        }
+        id
     }
 
     fn filled(

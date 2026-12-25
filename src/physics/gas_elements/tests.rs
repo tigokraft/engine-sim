@@ -315,3 +315,143 @@ mod flow_noise {
         assert!((0.8..1.2).contains(&ratio), "{ratio}");
     }
 }
+
+mod bend_loss {
+    use super::*;
+    use crate::physics::gas_duct::Boundary;
+    use crate::physics::gas_elements::bend::Bends;
+    use crate::physics::plumbing::{bend_loss, BendSpan};
+
+    /// Idelchik's diagram 6-1, at its own points.
+    #[test]
+    fn the_coefficient_is_the_published_one() {
+        let at = bend_loss;
+        assert!((at(90.0, 1.0) - 0.21).abs() < 1e-12);
+        assert!((at(90.0, 4.0) - 0.105).abs() < 1e-12);
+        assert!((at(30.0, 1.0) - 0.45 * 0.21).abs() < 1e-12);
+        assert!((at(180.0, 1.0) - 1.4 * 0.21).abs() < 1e-12);
+        assert!((at(90.0, 0.5) - 0.21 * 2.0_f64.powf(2.5)).abs() < 1e-12);
+        assert_eq!(at(0.0, 1.0), 0.0);
+        for (below, above) in [(69.999, 70.001), (89.999, 90.001), (99.999, 100.001)] {
+            assert!((at(below, 2.0) - at(above, 2.0)).abs() < 1e-5);
+        }
+    }
+
+    /// The loss of total pressure in a steady flow through a bend of `loss`,
+    /// driven `toward` one end or the other, over the dynamic head in it.
+    fn steady(loss: f64, toward: f64) -> (f64, f64) {
+        let mut pipe = duct(1.0, 3.0e-3);
+        let speed = 60.0;
+        let open = |pressure| Boundary::Open {
+            pressure,
+            temperature: TEMPERATURE,
+            burned_fraction: 0.0,
+        };
+        let head = 0.5 * still().density * speed * speed;
+        let high = open(PRESSURE + (1.0 + loss) * head);
+        let (left, right) = if toward > 0.0 {
+            (high, open(PRESSURE))
+        } else {
+            (open(PRESSURE), high)
+        };
+        pipe.set_boundary(End::Left, left);
+        pipe.set_boundary(End::Right, right);
+        let mut network = GasNetwork::new(gas());
+        let id = network.add_duct(pipe);
+        let span = BendSpan {
+            from: 0.4,
+            to: 0.6,
+            loss,
+        };
+        network.add_bend(id, span);
+        let total = |w: Primitive| {
+            let t = gas().temperature(w.pressure, w.density, w.burned_fraction);
+            let g = gas().gamma(t, w.burned_fraction);
+            let mach = w.velocity / gas().sound_speed(&w);
+            w.pressure * (1.0 + 0.5 * (g - 1.0) * mach * mach).powf(g / (g - 1.0))
+        };
+        let (mut drop, mut q, mut velocity) = (0.0, 0.0, 0.0);
+        for step in 0..20_000 {
+            network.step(1.0e-4).unwrap();
+            if step >= 15_000 {
+                let duct = network.duct(id);
+                let (a, b) = (duct.cell(25), duct.cell(75));
+                let middle = duct.cell(50);
+                drop += toward * (total(a) - total(b));
+                q += 0.5 * middle.density * middle.velocity * middle.velocity;
+                velocity += middle.velocity;
+            }
+        }
+        (drop / q, velocity / 5_000.0)
+    }
+
+    /// Both ways, the flow loses the coefficient's share of its dynamic head.
+    #[test]
+    fn a_steady_flow_loses_the_coefficient_times_its_head() {
+        let loss = bend_loss(90.0, 1.0);
+        for toward in [1.0, -1.0] {
+            let (measured, velocity) = steady(loss, toward);
+            println!("toward {toward}: K {measured:.4} of {loss:.4} at {velocity:.1} m/s");
+            assert!(velocity * toward > 30.0, "{velocity}");
+            assert!((measured / loss - 1.0).abs() < 0.05, "{measured} of {loss}");
+        }
+    }
+
+    /// A closed pipe with its gas moving: a bend keeps mass and energy.
+    #[test]
+    fn a_bend_keeps_mass_and_energy() {
+        for speed in [150.0, -150.0] {
+            let mut network = GasNetwork::new(gas());
+            let mut pipe = duct(0.3, 3.0e-3);
+            pipe.fill(Primitive {
+                velocity: speed,
+                ..still()
+            });
+            let id = network.add_duct(pipe);
+            let span = BendSpan {
+                from: 0.0,
+                to: 0.3,
+                loss: 0.3,
+            };
+            network.add_bend(id, span);
+            let (mass, energy) = (network.total_mass(), network.total_energy());
+            for _ in 0..2_000 {
+                network.step(1.0e-5).unwrap();
+                // The reference of the energy may put the total below zero.
+                assert!(network.total_energy() - energy <= 1e-10 * energy.abs());
+            }
+            assert!((network.total_mass() / mass - 1.0).abs() < 1e-10);
+            assert!((network.total_energy() / energy - 1.0).abs() < 1e-10);
+        }
+    }
+
+    /// A drag far stronger than a substep can follow stops the gas and never
+    /// turns it round.
+    #[test]
+    fn a_bend_only_slows_the_gas() {
+        for speed in [100.0, -100.0] {
+            let w = Primitive {
+                velocity: speed,
+                ..still()
+            };
+            let mut pipe = duct(0.3, 3.0e-3);
+            pipe.fill(w);
+            let mut bends = Bends::new(0, &pipe);
+            bends.add(
+                &pipe,
+                BendSpan {
+                    from: 0.0,
+                    to: 0.3,
+                    loss: 1.0e6,
+                },
+            );
+            let before = pipe.total_energy();
+            bends.apply(&mut pipe, 1.0);
+            let after = pipe.cell(10);
+            let along = after.velocity * speed.signum();
+            assert!(along > 0.0 && along < 1.0, "{after:?}");
+            assert!(after.pressure > w.pressure, "the motion is now heat");
+            assert!((pipe.total_energy() / before - 1.0).abs() < 1e-12);
+        }
+    }
+}
