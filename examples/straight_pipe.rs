@@ -23,7 +23,7 @@ use rust_engine_sim::analysis::render::write_wav;
 use rust_engine_sim::analysis::strip::{strip, Case};
 use rust_engine_sim::audio::gas_path::{GasPath, PASCALS_PER_UNIT};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
-use rust_engine_sim::audio::propagation::{Aperture, PropagationModel};
+use rust_engine_sim::audio::propagation::{Aperture, PropagationModel, PropagationSource};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::gas_exhaust::build::Grid;
@@ -149,8 +149,16 @@ fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) ->
     .listener(&preset.aperture_positions)
     .map_err(|e| anyhow!("{e}"))?;
     let elsewhere = || Aperture::new([0.0, 1.0, 0.55], 1e-3, [0.0, 0.0, 1.0]);
-    let model =
-        || PropagationModel::new(listener, apertures.clone(), elsewhere(), elsewhere(), rate);
+    let model = || {
+        let mut sources: Vec<PropagationSource> = apertures
+            .iter()
+            .enumerate()
+            .map(|(i, &ap)| PropagationSource::new(format!("tailpipe_{i}"), ap, rate, true))
+            .collect();
+        sources.push(PropagationSource::new("intake_0", elsewhere(), rate, false));
+        sources.push(PropagationSource::new("block", elsewhere(), rate, false));
+        PropagationModel::from_sources(listener, sources, rate)
+    };
     // What is heard has the car round the pipes; the free-field copy of the
     // source does not.
     let mut ground = model()
@@ -166,6 +174,7 @@ fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) ->
     let mut in_free = [Vec::new(), Vec::new()];
     let mut units = vec![0.0f32; mouths];
     let mut pascals = vec![0.0f32; mouths];
+    let mut source_inputs = vec![0.0f32; apertures.len() + 2];
     let mut flow = vec![0.0; mouths];
     let mut before = vec![0.0f32; mouths];
     let mut rise = 0.0f32;
@@ -188,8 +197,13 @@ fn run(mut preset: EnginePreset, case: Case, rpm: f64, out: &std::path::Path) ->
         for (p, u) in pascals.iter_mut().zip(&units) {
             *p = u * PASCALS_PER_UNIT;
         }
-        let heard = ground.step_mouths(&pascals, &[0.0], 0.0);
-        let direct = free.step_mouths(&pascals, &[0.0], 0.0);
+        let num_outlets = apertures.len().max(1);
+        source_inputs.fill(0.0);
+        for (bank_idx, &p) in pascals.iter().enumerate() {
+            source_inputs[bank_idx % num_outlets] += p;
+        }
+        let heard = ground.step_sources(&source_inputs, None);
+        let direct = free.step_sources(&source_inputs, None);
         if i >= settle {
             at_ears[0].push(f64::from(heard.0));
             at_ears[1].push(f64::from(heard.1));

@@ -968,22 +968,38 @@ impl Surroundings {
     }
 }
 
+/// One named acoustic source on the vehicle chassis.
+#[derive(Debug, Clone)]
+pub struct PropagationSource {
+    pub name: String,
+    pub path: AperturePath,
+    /// Whether the opening ends outside the car's body outline (e.g. a tailpipe mouth).
+    pub exterior: bool,
+}
+
+impl PropagationSource {
+    pub fn new(
+        name: impl Into<String>,
+        aperture: Aperture,
+        sample_rate: f32,
+        exterior: bool,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            path: AperturePath::new(aperture, sample_rate),
+            exterior,
+        }
+    }
+}
+
 /// Acoustic propagation model placing vehicle radiator apertures in 3D space relative to a listener.
 #[derive(Debug, Clone)]
 pub struct PropagationModel {
     /// Listener position and ear geometry.
     pub listener: Listener,
-    /// Acoustic paths from each exhaust tailpipe.
-    pub tailpipe_paths: Vec<AperturePath>,
-    /// Acoustic path from intake mouth, the first of them where each runner
-    /// has its own.
-    pub intake_path: AperturePath,
-    /// Acoustic paths from the other intake mouths.
-    pub other_intake_paths: Vec<AperturePath>,
-    /// Acoustic path from engine block structure.
-    pub block_path: AperturePath,
-    /// Acoustic paths from the stretches of the exhaust's walls.
-    pub wall_paths: Vec<AperturePath>,
+    /// Named acoustic sources on the vehicle chassis.
+    pub sources: Vec<PropagationSource>,
+    sample_rate: f32,
     /// What [`Self::with_environment`] was last given.
     environment: Option<AcousticEnvironment>,
     surroundings: Option<Surroundings>,
@@ -998,27 +1014,16 @@ pub struct PropagationModel {
 }
 
 impl PropagationModel {
-    /// Creates a new propagation model from apertures and a listener at `sample_rate`.
-    pub fn new(
+    /// Creates a new propagation model from named sources and a listener at `sample_rate`.
+    pub fn from_sources(
         listener: Listener,
-        tailpipes: Vec<Aperture>,
-        intake: Aperture,
-        block: Aperture,
+        sources: Vec<PropagationSource>,
         sample_rate: f32,
     ) -> Self {
-        let tailpipe_paths = tailpipes
-            .into_iter()
-            .map(|ap| AperturePath::new(ap, sample_rate))
-            .collect();
-        let intake_path = AperturePath::new(intake, sample_rate);
-        let block_path = AperturePath::new(block, sample_rate);
         Self {
             listener,
-            tailpipe_paths,
-            intake_path,
-            other_intake_paths: Vec::new(),
-            block_path,
-            wall_paths: Vec::new(),
+            sources,
+            sample_rate,
             environment: None,
             surroundings: None,
             path_ground: true,
@@ -1027,53 +1032,43 @@ impl PropagationModel {
         }
     }
 
-    /// Adds intake mouths beyond the first, each heard from where it is. Call
-    /// before [`Self::with_environment`], which solves the walls for the
-    /// sources it finds.
-    pub fn with_intake_mouths(mut self, mouths: Vec<Aperture>) -> Self {
-        let sample_rate = self.intake_path.sample_rate;
-        self.other_intake_paths = mouths
-            .into_iter()
-            .map(|ap| AperturePath::new(ap, sample_rate))
-            .collect();
-        self
-    }
-
-    /// Puts `body` around the sources, or nothing. Call after
-    /// [`Self::with_intake_mouths`] and before [`Self::with_environment`],
-    /// which solves the walls for what it finds.
+    /// Puts `body` around the sources, or nothing. Call before
+    /// [`Self::with_environment`], which solves the walls for what it finds.
     pub fn with_body(mut self, body: Option<CarBody>) -> Self {
-        self.tailpipe_paths = self
-            .tailpipe_paths
+        self.sources = self
+            .sources
             .into_iter()
-            .map(|path| path.with_body(body, true))
+            .map(|mut source| {
+                source.path = source.path.with_body(body, source.exterior);
+                source
+            })
             .collect();
-        self.intake_path = self.intake_path.with_body(body, false);
-        self.other_intake_paths = self
-            .other_intake_paths
-            .into_iter()
-            .map(|path| path.with_body(body, false))
-            .collect();
-        self.block_path = self.block_path.with_body(body, false);
         self.body = body;
         self
     }
 
-    /// Adds the exhaust's walls, each a source inside the car or under it,
-    /// and puts them in whatever surroundings there are.
-    pub fn with_walls(mut self, walls: Vec<Aperture>) -> Self {
-        let sample_rate = self.intake_path.sample_rate;
-        self.wall_paths = walls
-            .into_iter()
-            .map(|ap| {
-                let mut path = AperturePath::new(ap, sample_rate).with_body(self.body, false);
-                path.ground_reflection = self.block_path.ground_reflection;
-                path.directivity = self.block_path.directivity;
-                path.diffraction = self.block_path.diffraction;
-                path.velocity = self.block_path.velocity;
-                path
-            })
-            .collect();
+    /// Appends `extra` sources, copying body, path flags, and velocity from
+    /// existing settings, and re-solves the environment if one is set.
+    pub fn add_sources(mut self, extra: Vec<PropagationSource>) -> Self {
+        let template = self.sources.first().map(|s| {
+            (
+                s.path.ground_reflection,
+                s.path.directivity,
+                s.path.diffraction,
+                s.path.velocity,
+            )
+        });
+        let body = self.body;
+        for mut source in extra {
+            source.path = source.path.with_body(body, source.exterior);
+            if let Some((ground, directivity, diffraction, velocity)) = template {
+                source.path.ground_reflection = ground;
+                source.path.directivity = directivity;
+                source.path.diffraction = diffraction;
+                source.path.velocity = velocity;
+            }
+            self.sources.push(source);
+        }
         match self.environment.clone() {
             Some(environment) => self.with_environment(environment),
             None => self,
@@ -1082,26 +1077,20 @@ impl PropagationModel {
 
     /// Puts the car and the listener, where they now stand, in `environment`.
     ///
-    /// Open air over asphalt is what [`Self::new`] already models. The walls
-    /// and ground of the others are solved here, once, so they suit a car that
-    /// is not moving. Whether the listener can be there at all is
+    /// Open air over asphalt is what [`Self::from_sources`] already models. The
+    /// walls and ground of the others are solved here, once, so they suit a car
+    /// that is not moving. Whether the listener can be there at all is
     /// [`crate::audio::listening::Listening::listener`]'s question, asked before
     /// this.
     pub fn with_environment(mut self, environment: AcousticEnvironment) -> Self {
-        let sample_rate = self.intake_path.sample_rate;
-        let sources: Vec<Aperture> = self
-            .tailpipe_paths
-            .iter()
-            .chain([&self.intake_path, &self.block_path])
-            .chain(&self.other_intake_paths)
-            .chain(&self.wall_paths)
-            .map(|path| path.aperture)
-            .collect();
-        let body = self.body.map(|body| (body, self.tailpipe_paths.len()));
+        let sample_rate = self.sample_rate;
+        let apertures: Vec<Aperture> = self.sources.iter().map(|s| s.path.aperture).collect();
+        let exterior: Vec<bool> = self.sources.iter().map(|s| s.exterior).collect();
+        let body = self.body.map(|body| (body, exterior.as_slice()));
         let room = |room: &Room| {
             Surroundings::Room(Box::new(RoomAcoustics::around_body(
                 room,
-                &sources,
+                &apertures,
                 body,
                 &self.listener,
                 sample_rate,
@@ -1115,7 +1104,7 @@ impl PropagationModel {
                 ground: GroundSpec::Porous { flow_resistivity },
             } => (
                 Some(Surroundings::Ground(Box::new(SoftGround::new(
-                    &sources,
+                    &apertures,
                     &self.listener,
                     *flow_resistivity,
                     sample_rate,
@@ -1134,7 +1123,7 @@ impl PropagationModel {
                 Some(Surroundings::Room(Box::new(RoomAcoustics::cabin(
                     r,
                     cabin_body,
-                    &sources,
+                    &apertures,
                     &self.listener,
                     sample_rate,
                 )))),
@@ -1150,18 +1139,20 @@ impl PropagationModel {
         self
     }
 
+    /// Whether an environment's surroundings (soft ground or room) are active.
+    pub fn has_surroundings(&self) -> bool {
+        self.surroundings.is_some()
+    }
+
+    /// Returns the index of the first source with the given name, if present.
+    pub fn source_index(&self, name: &str) -> Option<usize> {
+        self.sources.iter().position(|s| s.name == name)
+    }
+
     /// Resets all internal delay lines and filters.
     pub fn reset(&mut self) {
-        for path in &mut self.tailpipe_paths {
-            path.reset();
-        }
-        self.intake_path.reset();
-        for path in &mut self.other_intake_paths {
-            path.reset();
-        }
-        self.block_path.reset();
-        for path in &mut self.wall_paths {
-            path.reset();
+        for source in &mut self.sources {
+            source.path.reset();
         }
         if let Some(surroundings) = &mut self.surroundings {
             surroundings.reset();
@@ -1170,31 +1161,15 @@ impl PropagationModel {
 
     /// Sets common vehicle velocity vector [m/s] for all engine apertures.
     pub fn set_velocity(&mut self, velocity: [f32; 3]) {
-        for path in &mut self.tailpipe_paths {
-            path.velocity = velocity;
-        }
-        self.intake_path.velocity = velocity;
-        for path in &mut self.other_intake_paths {
-            path.velocity = velocity;
-        }
-        self.block_path.velocity = velocity;
-        for path in &mut self.wall_paths {
-            path.velocity = velocity;
+        for source in &mut self.sources {
+            source.path.velocity = velocity;
         }
     }
 
     /// Advances the position of all apertures by `dt` seconds according to their velocities.
     pub fn update_motion(&mut self, dt: f32) {
-        for path in &mut self.tailpipe_paths {
-            path.update_motion(dt);
-        }
-        self.intake_path.update_motion(dt);
-        for path in &mut self.other_intake_paths {
-            path.update_motion(dt);
-        }
-        self.block_path.update_motion(dt);
-        for path in &mut self.wall_paths {
-            path.update_motion(dt);
+        for source in &mut self.sources {
+            source.path.update_motion(dt);
         }
     }
 
@@ -1202,26 +1177,10 @@ impl PropagationModel {
     /// which bypasses off-axis aperture directivity shadowing and ground comb filtering.
     pub fn set_direct_monitoring(&mut self, direct: bool) {
         let ground = self.path_ground && !direct;
-        for path in &mut self.tailpipe_paths {
-            path.ground_reflection = ground;
-            path.directivity = !direct;
-            path.diffraction = !direct;
-        }
-        self.intake_path.ground_reflection = ground;
-        self.intake_path.directivity = !direct;
-        self.intake_path.diffraction = !direct;
-        for path in &mut self.other_intake_paths {
-            path.ground_reflection = ground;
-            path.directivity = !direct;
-            path.diffraction = !direct;
-        }
-        self.block_path.ground_reflection = ground;
-        self.block_path.directivity = !direct;
-        self.block_path.diffraction = !direct;
-        for path in &mut self.wall_paths {
-            path.ground_reflection = ground;
-            path.directivity = !direct;
-            path.diffraction = !direct;
+        for source in &mut self.sources {
+            source.path.ground_reflection = ground;
+            source.path.directivity = !direct;
+            source.path.diffraction = !direct;
         }
     }
 
@@ -1231,88 +1190,49 @@ impl PropagationModel {
         self
     }
 
-    /// Propagates sound from all apertures to the listener's ears.
+    /// Propagates sound from all sources to the listener's ears.
     ///
-    /// - `tailpipe_pressures`: Radiated pressure from each tailpipe [Pa].
-    /// - `intake_pressure`: Radiated pressure from intake opening [Pa].
-    /// - `block_pressure`: Radiated structural sound from engine block [Pa].
+    /// - `inputs`: Radiated pressure for each source [Pa], aligned with [`Self::sources`].
+    /// - `stems`: Optional per-source stereo outputs `(left, right)`. When surroundings
+    ///   are active, their combined contribution is stored at `stems[self.sources.len()]`.
     ///
-    /// Returns stereo `(left, right)` acoustic pressure at listener's ears.
+    /// Returns stereo `(left, right)` acoustic pressure at the listener's ears.
     #[inline]
-    pub fn step(
+    pub fn step_sources(
         &mut self,
-        tailpipe_pressures: &[f32],
-        intake_pressure: f32,
-        block_pressure: f32,
-    ) -> (f32, f32) {
-        self.step_mouths(tailpipe_pressures, &[intake_pressure], block_pressure)
-    }
-
-    /// [`Self::step`] with a pressure for each intake mouth, the first being
-    /// [`Self::intake_path`]'s [Pa].
-    #[inline]
-    pub fn step_mouths(
-        &mut self,
-        tailpipe_pressures: &[f32],
-        intake_pressures: &[f32],
-        block_pressure: f32,
-    ) -> (f32, f32) {
-        self.step_all(tailpipe_pressures, intake_pressures, block_pressure, &[])
-    }
-
-    /// [`Self::step_mouths`] with a pressure for each of [`Self::wall_paths`]
-    /// [Pa].
-    #[inline]
-    pub fn step_all(
-        &mut self,
-        tailpipe_pressures: &[f32],
-        intake_pressures: &[f32],
-        block_pressure: f32,
-        wall_pressures: &[f32],
+        inputs: &[f32],
+        mut stems: Option<&mut [(f32, f32)]>,
     ) -> (f32, f32) {
         let mut left = 0.0f32;
         let mut right = 0.0f32;
 
-        // Sources are numbered tailpipes first, then intake, then block, then
-        // the other intake mouths, as `with_environment` listed them.
-        let mut emit = |source: usize, sample: f32, path: &mut AperturePath| {
+        for (i, source) in self.sources.iter_mut().enumerate() {
+            let sample = inputs.get(i).copied().unwrap_or(0.0);
             if let Some(surroundings) = &mut self.surroundings {
-                surroundings.push(source, sample);
+                surroundings.push(i, sample);
             }
             if self.direct_path {
-                let (l, r) = path.step_propagated(sample, &self.listener);
+                let (l, r) = source.path.step_propagated(sample, &self.listener);
+                if let Some(stem) = stems.as_deref_mut().and_then(|s| s.get_mut(i)) {
+                    *stem = (l, r);
+                }
                 left += l;
                 right += r;
+            } else if let Some(stem) = stems.as_deref_mut().and_then(|s| s.get_mut(i)) {
+                *stem = (0.0, 0.0);
             }
-        };
-
-        let num_paths = self.tailpipe_paths.len().max(1);
-        let tailpipes = self.tailpipe_paths.len();
-        for (i, path) in self.tailpipe_paths.iter_mut().enumerate() {
-            let mut sample = 0.0f32;
-            for (bank_idx, &p) in tailpipe_pressures.iter().enumerate() {
-                if bank_idx % num_paths == i {
-                    sample += p;
-                }
-            }
-            emit(i, sample, path);
-        }
-        let mouth = |i: usize| intake_pressures.get(i).copied().unwrap_or(0.0);
-        emit(tailpipes, mouth(0), &mut self.intake_path);
-        emit(tailpipes + 1, block_pressure, &mut self.block_path);
-        for (i, path) in self.other_intake_paths.iter_mut().enumerate() {
-            emit(tailpipes + 2 + i, mouth(i + 1), path);
-        }
-        let walls = tailpipes + 2 + self.other_intake_paths.len();
-        for (i, path) in self.wall_paths.iter_mut().enumerate() {
-            let sample = wall_pressures.get(i).copied().unwrap_or(0.0);
-            emit(walls + i, sample, path);
         }
 
         if let Some(surroundings) = &mut self.surroundings {
-            let (l, r) = surroundings.mix();
-            left += l;
-            right += r;
+            let (sl, sr) = surroundings.mix();
+            if let Some(stem) = stems
+                .as_deref_mut()
+                .and_then(|s| s.get_mut(self.sources.len()))
+            {
+                *stem = (sl, sr);
+            }
+            left += sl;
+            right += sr;
         }
 
         (left, right)
@@ -1704,24 +1624,44 @@ mod tests {
     fn propagation_model_propagates_all_apertures_to_stereo() {
         let sample_rate = 48_000.0;
         let listener = Listener::new([0.0, -3.5, 1.2]);
-        let tailpipes = vec![
-            Aperture::new([-0.4, -2.4, 0.35], 0.003, [0.0, -1.0, 0.0]),
-            Aperture::new([0.4, -2.4, 0.35], 0.003, [0.0, -1.0, 0.0]),
+        let sources = vec![
+            PropagationSource::new(
+                "tailpipe_0",
+                Aperture::new([-0.4, -2.4, 0.35], 0.003, [0.0, -1.0, 0.0]),
+                sample_rate,
+                true,
+            ),
+            PropagationSource::new(
+                "tailpipe_1",
+                Aperture::new([0.4, -2.4, 0.35], 0.003, [0.0, -1.0, 0.0]),
+                sample_rate,
+                true,
+            ),
+            PropagationSource::new(
+                "intake_0",
+                Aperture::new([0.0, 1.5, 0.65], 0.004, [0.0, 1.0, 0.0]),
+                sample_rate,
+                false,
+            ),
+            PropagationSource::new(
+                "block",
+                Aperture::new([0.0, 0.8, 0.50], 0.20, [0.0, 0.0, 1.0]),
+                sample_rate,
+                false,
+            ),
         ];
-        let intake = Aperture::new([0.0, 1.5, 0.65], 0.004, [0.0, 1.0, 0.0]);
-        let block = Aperture::new([0.0, 0.8, 0.50], 0.20, [0.0, 0.0, 1.0]);
 
-        let mut model = PropagationModel::new(listener, tailpipes, intake, block, sample_rate);
+        let mut model = PropagationModel::from_sources(listener, sources, sample_rate);
 
         // Feed impulse to tailpipe 0
-        let (l, r) = model.step(&[1.0, 0.0], 0.0, 0.0);
+        let (l, r) = model.step_sources(&[1.0, 0.0, 0.0, 0.0], None);
         // Direct propagation will arrive after path delay, so initial sample is zero
         assert_eq!((l, r), (0.0, 0.0));
 
         // Step through until pulses arrive and verify finite output
         let mut sum_energy = 0.0f32;
         for _ in 0..1000 {
-            let (out_l, out_r) = model.step(&[0.0, 0.0], 0.0, 0.0);
+            let (out_l, out_r) = model.step_sources(&[0.0, 0.0, 0.0, 0.0], None);
             assert!(out_l.is_finite() && out_r.is_finite());
             sum_energy += out_l * out_l + out_r * out_r;
         }
@@ -1896,20 +1836,35 @@ mod tests {
     #[test]
     fn direct_monitoring_bypasses_ground_and_directivity() {
         let sample_rate = 48_000.0;
-        let mut model = PropagationModel::new(
+        let mut model = PropagationModel::from_sources(
             Listener::dyno(),
-            vec![Aperture::new([-0.5, 0.0, 0.4], 0.003, [0.0, -1.0, 0.0])],
-            Aperture::new([0.0, 0.5, 0.6], 0.004, [0.0, 1.0, 0.0]),
-            Aperture::new([0.0, 0.0, 0.4], 0.05, [0.0, 0.0, 1.0]),
+            vec![
+                PropagationSource::new(
+                    "tailpipe_0",
+                    Aperture::new([-0.5, 0.0, 0.4], 0.003, [0.0, -1.0, 0.0]),
+                    sample_rate,
+                    true,
+                ),
+                PropagationSource::new(
+                    "intake_0",
+                    Aperture::new([0.0, 0.5, 0.6], 0.004, [0.0, 1.0, 0.0]),
+                    sample_rate,
+                    false,
+                ),
+                PropagationSource::new(
+                    "block",
+                    Aperture::new([0.0, 0.0, 0.4], 0.05, [0.0, 0.0, 1.0]),
+                    sample_rate,
+                    false,
+                ),
+            ],
             sample_rate,
         );
         model.set_direct_monitoring(true);
-        for path in &model.tailpipe_paths {
-            assert!(!path.ground_reflection);
-            assert!(!path.directivity);
+        for source in &model.sources {
+            assert!(!source.path.ground_reflection);
+            assert!(!source.path.directivity);
         }
-        assert!(!model.intake_path.ground_reflection);
-        assert!(!model.intake_path.directivity);
     }
 
     fn model(listener: Listener) -> PropagationModel {
@@ -1917,24 +1872,40 @@ mod tests {
         let at = |p: [f64; 3], area: f32, facing: [f32; 3]| {
             Aperture::new([p[0] as f32, p[1] as f32, p[2] as f32], area, facing)
         };
-        PropagationModel::new(
-            listener,
-            layout
-                .tailpipes
-                .iter()
-                .map(|&p| at(p, 2.0e-3, [0.0, -1.0, 0.0]))
-                .collect(),
+        let sample_rate = 48_000.0;
+        let mut sources: Vec<PropagationSource> = layout
+            .tailpipes
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                PropagationSource::new(
+                    format!("tailpipe_{i}"),
+                    at(p, 2.0e-3, [0.0, -1.0, 0.0]),
+                    sample_rate,
+                    true,
+                )
+            })
+            .collect();
+        sources.push(PropagationSource::new(
+            "intake_0",
             at(layout.intake, 4.0e-3, [0.0, 1.0, 0.0]),
+            sample_rate,
+            false,
+        ));
+        sources.push(PropagationSource::new(
+            "block",
             at(layout.block, 1.0e-6, [0.0, 0.0, 1.0]),
-            48_000.0,
-        )
+            sample_rate,
+            false,
+        ));
+        PropagationModel::from_sources(listener, sources, sample_rate)
     }
 
     fn drive(model: &mut PropagationModel, samples: usize) -> Vec<(f32, f32)> {
         (0..samples)
             .map(|n| {
                 let x = if n == 0 { 1.0 } else { 0.0 };
-                model.step(&[x, x], x, x)
+                model.step_sources(&[x, x, x, x], None)
             })
             .collect()
     }
@@ -1973,7 +1944,7 @@ mod tests {
     #[test]
     fn a_room_adds_to_the_direct_sound_and_leaves_its_arrival_alone() {
         let listener = Listener::new([0.0, -3.4, 0.35]);
-        let pipe = model(listener).tailpipe_paths[0].aperture;
+        let pipe = model(listener).sources[0].path.aperture;
         let nearest = distance(pipe.position, listener.ears().0);
         let arrival = (nearest / SPEED_OF_SOUND_AIR * 48_000.0) as usize;
         for name in ["garage", "dyno", "street"] {

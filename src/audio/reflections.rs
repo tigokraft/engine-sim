@@ -488,12 +488,12 @@ impl RoomAcoustics {
         Self::around_body(room, sources, None, listener, sample_rate)
     }
 
-    /// [`Self::new`] with a car's body round the sources, of which the first
-    /// `tailpipes` end outside it.
+    /// [`Self::new`] with a car's body round the sources; `exterior` marks the
+    /// ones that end outside it.
     pub fn around_body(
         room: &Room,
         sources: &[Aperture],
-        body: Option<(CarBody, usize)>,
+        body: Option<(CarBody, &[bool])>,
         listener: &Listener,
         sample_rate: f32,
     ) -> Self {
@@ -507,7 +507,9 @@ impl RoomAcoustics {
                 }),
                 points: body.map_or_else(
                     || Radiators::bare(aperture),
-                    |(body, tailpipes)| body.radiators(aperture, i < tailpipes),
+                    |(body, exterior)| {
+                        body.radiators(aperture, exterior.get(i).copied().unwrap_or(false))
+                    },
                 ),
             })
             .collect();

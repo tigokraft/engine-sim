@@ -88,7 +88,9 @@ pub use dsp::{
     MAX_CYLINDERS,
 };
 pub use filters::MufflerGeometry;
-pub use propagation::{Aperture, AperturePath, AperturePositions, Listener, PropagationModel};
+pub use propagation::{
+    Aperture, AperturePath, AperturePositions, Listener, PropagationModel, PropagationSource,
+};
 pub use stream::{
     AudioScope, AudioSettings, AudioStats, EngineAudio, StreamInfo, PREFERRED_SAMPLE_RATE,
 };

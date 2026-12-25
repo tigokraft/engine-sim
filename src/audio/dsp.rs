@@ -100,7 +100,7 @@ use crate::audio::impacts::{
 };
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
-use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
+use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel, PropagationSource};
 use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::wall_noise;
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
@@ -3398,6 +3398,11 @@ pub struct EngineSynth {
     starter: StarterVoice,
     knock: KnockVoice,
     propagation: PropagationModel,
+    tailpipe_count: usize,
+    intake_count: usize,
+    block_source_idx: usize,
+    wall_source_start: usize,
+    source_inputs: Vec<f32>,
     tailpipe_pressures: Vec<f32>,
     /// The solved exhaust's walls, one each; empty without the gas solver.
     wall_pressures: Vec<f32>,
@@ -3635,7 +3640,7 @@ impl EngineSynth {
             &AperturePositions::front_engine_single().tailpipes
         };
 
-        let tailpipes = tailpipe_positions
+        let tailpipes: Vec<Aperture> = tailpipe_positions
             .iter()
             .map(|&pos| {
                 Aperture::new(
@@ -3680,11 +3685,34 @@ impl EngineSynth {
             .aperture_positions
             .car_body()
             .filter(|_| config.car_around_engine && config.listening.behind_body());
-        let propagation =
-            PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
-                .with_intake_mouths(other_mouths)
-                .with_body(body)
-                .with_environment(config.listening.environment.clone());
+        let tailpipe_count = tailpipes.len();
+        let intake_count = 1 + other_mouths.len();
+        let block_source_idx = tailpipe_count + 1;
+        let mut sources: Vec<PropagationSource> = tailpipes
+            .into_iter()
+            .enumerate()
+            .map(|(i, ap)| PropagationSource::new(format!("tailpipe_{i}"), ap, fs, true))
+            .collect();
+        sources.push(PropagationSource::new(
+            "intake_0",
+            intake_aperture,
+            fs,
+            false,
+        ));
+        sources.push(PropagationSource::new("block", block_aperture, fs, false));
+        for (i, ap) in other_mouths.into_iter().enumerate() {
+            sources.push(PropagationSource::new(
+                format!("intake_{}", i + 1),
+                ap,
+                fs,
+                false,
+            ));
+        }
+        let wall_source_start = sources.len();
+        let source_inputs = vec![0.0; sources.len()];
+        let propagation = PropagationModel::from_sources(listener, sources, fs)
+            .with_body(body)
+            .with_environment(config.listening.environment.clone());
 
         let banks: Vec<usize> = config.cylinders.iter().map(|t| t.bank).collect();
         let casting = Casting::of(&config.structure, config.bank_count);
@@ -3745,6 +3773,11 @@ impl EngineSynth {
             starter: StarterVoice::new(fs),
             knock: KnockVoice::new(fs),
             propagation,
+            tailpipe_count,
+            intake_count,
+            block_source_idx,
+            wall_source_start,
+            source_inputs,
             tailpipe_pressures: vec![0.0; config.bank_count],
             wall_pressures: Vec::new(),
             gas: None,
@@ -3941,6 +3974,7 @@ impl EngineSynth {
         self.starter.reset();
         self.knock.reset();
         self.propagation.reset();
+        self.source_inputs.fill(0.0);
         self.tailpipe_pressures.fill(0.0);
         self.wall_pressures.fill(0.0);
         self.dc = [DcBlocker::default(); 2];
@@ -4660,12 +4694,29 @@ impl EngineSynth {
             }
         }
 
-        let (left, right) = self.propagation.step_all(
-            &self.tailpipe_pressures,
-            &self.intake_mouths,
-            block_rad,
-            &self.wall_pressures,
-        );
+        let num_paths = self.tailpipe_count.max(1);
+        for i in 0..self.tailpipe_count {
+            let mut sample = 0.0f32;
+            for (bank_idx, &p) in self.tailpipe_pressures.iter().enumerate() {
+                if bank_idx % num_paths == i {
+                    sample += p;
+                }
+            }
+            self.source_inputs[i] = sample;
+        }
+        self.source_inputs[self.tailpipe_count] =
+            self.intake_mouths.first().copied().unwrap_or(0.0);
+        self.source_inputs[self.block_source_idx] = block_rad;
+        for m in 1..self.intake_count {
+            self.source_inputs[self.tailpipe_count + 1 + m] =
+                self.intake_mouths.get(m).copied().unwrap_or(0.0);
+        }
+        for (i, &wall) in self.wall_pressures.iter().enumerate() {
+            if let Some(slot) = self.source_inputs.get_mut(self.wall_source_start + i) {
+                *slot = wall;
+            }
+        }
+        let (left, right) = self.propagation.step_sources(&self.source_inputs, None);
 
         let gain = self.config.master_gain as f32 * self.fade_in.next_value();
         let mut out = [left, right];
@@ -4782,13 +4833,25 @@ impl EngineSynth {
             positions.tailpipes.clone()
         };
         let floor = positions.car_body().unwrap_or_default().ground_clearance;
+        let fs = self.config.sample_rate;
         let walls = wall_noise::places(groups, &tailpipes, positions.block, f64::from(floor))
             .into_iter()
+            .enumerate()
             // Small against every wavelength, like the block.
-            .map(|at| Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]))
+            .map(|(i, at)| {
+                PropagationSource::new(
+                    format!("wall_{i}"),
+                    Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]),
+                    fs,
+                    false,
+                )
+            })
             .collect();
         self.wall_pressures = vec![0.0; groups.len()];
-        self.propagation = self.propagation.clone().with_walls(walls);
+        self.propagation.sources.truncate(self.wall_source_start);
+        self.propagation = self.propagation.clone().add_sources(walls);
+        self.source_inputs
+            .resize(self.propagation.sources.len(), 0.0);
     }
 
     /// Each cylinder's gas pressure now driving the block [Pa].

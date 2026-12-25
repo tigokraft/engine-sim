@@ -452,11 +452,14 @@ fn heard(f: f64, q: f64, distance: f32) -> f64 {
     let mut mouth = Mouth::new(rate, TAIL_RADIUS as f32, false, c as f32);
     let outlet = [0.0, -2.3, 0.35];
     let aperture = |p| Aperture::new(p, area as f32, [0.0, -1.0, 0.0]);
-    let mut path = PropagationModel::new(
+    let mut path = PropagationModel::from_sources(
         Listener::new([outlet[0], outlet[1] - distance, outlet[2]]),
-        vec![aperture(outlet)],
-        aperture([0.0, 1.0, 0.5]),
-        aperture([0.0, 1.0, 0.5]),
+        vec![crate::audio::PropagationSource::new(
+            "tailpipe_0",
+            aperture(outlet),
+            rate,
+            true,
+        )],
         rate,
     )
     .with_direct_monitoring(true);
@@ -466,7 +469,7 @@ fn heard(f: f64, q: f64, distance: f32) -> f64 {
         // As the gas path turns a volume flow into the arriving wave.
         let incident = c * ambient.density * volume / (2.0 * area);
         let p = radiate(&mut mouth, rate, incident as f32);
-        let (left, right) = path.step_mouths(&[p], &[0.0], 0.0);
+        let (left, right) = path.step_sources(&[p], None);
         if i > 9_600 {
             peak = peak.max(0.5 * (left + right).abs());
         }

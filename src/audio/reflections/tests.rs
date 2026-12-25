@@ -368,7 +368,7 @@ fn an_image_path_across_the_car_loses_its_top() {
         position: [0.0, -4.0, 1.2],
         ear_spacing: 0.0,
     };
-    let energy = |body: Option<(CarBody, usize)>| {
+    let energy = |body: Option<(CarBody, &[bool])>| {
         let mut acoustics = RoomAcoustics::around_body(&room, &[source], body, &listener, FS);
         let mut power = [0.0f32; BANDS];
         for tap in &acoustics.early[0] {
@@ -379,7 +379,10 @@ fn an_image_path_across_the_car_loses_its_top() {
         acoustics.reset();
         power
     };
-    let (bare, shadowed) = (energy(None), energy(Some((CarBody::default(), 0))));
+    let (bare, shadowed) = (
+        energy(None),
+        energy(Some((CarBody::default(), &[false][..]))),
+    );
     let lost = |band: usize| 10.0 * (shadowed[band] / bare[band]).log10();
     assert!(lost(0) < -0.5, "{}", lost(0));
     assert!(lost(5) < lost(0) - 3.0, "{} {}", lost(0), lost(5));
