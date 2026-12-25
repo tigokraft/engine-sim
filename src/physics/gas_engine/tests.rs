@@ -1003,3 +1003,26 @@ fn a_very_heavy_free_crank_runs_as_a_held_one() {
         .zip(trapped(&held))
         .all(|(a, b)| near(a, b)));
 }
+
+/// An S65 on fuel of 40 octane knocks in every cylinder every cycle, its
+/// integral past one for many steps of each: over two engine cycles that is two
+/// counts a cylinder. A diesel's integral passes one too, and counts nothing.
+#[test]
+fn a_cylinder_counts_one_knock_a_cycle_and_a_diesel_none() {
+    let diesel = EnginePreset::from_file("engines/turbodiesel_i4.toml").unwrap();
+    for (preset, rpm, each) in [(s65(), 4000.0, 2), (diesel, 2000.0, 0)] {
+        let mut block = warmed(&preset, rpm);
+        block.model.knock.octane_number = 40.0;
+        let mut engine = engine(&block, 8_000.0, rpm);
+        let counts = |engine: &GasEngine| -> Vec<u64> {
+            engine.cylinders().iter().map(|c| c.knocks()).collect()
+        };
+        run(&mut engine, 2);
+        let before = counts(&engine);
+        run(&mut engine, 4);
+        for (cylinder, before) in engine.cylinders().iter().zip(before) {
+            assert_eq!(cylinder.knocks() - before, each, "{}", preset.name);
+            assert_eq!(cylinder.knock_intensity() > 0.0, each > 0);
+        }
+    }
+}

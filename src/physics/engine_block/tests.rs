@@ -1,4 +1,5 @@
 use super::*;
+use crate::bench::EnginePreset;
 use crate::physics::cylinder::deg;
 
 fn approx(a: f64, b: f64, tol: f64) {
@@ -2604,4 +2605,55 @@ fn positions_are_each_cylinders_place_in_the_firing_order() {
         ..inline
     };
     assert_eq!(paired.positions(), [0, 1, 2, 3]);
+}
+
+/// An S65 on fuel of 40 octane at full load, on which the master knocks every
+/// cycle.
+fn knocking_s65() -> EngineBlock {
+    let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    let mut block = preset.block(Environment::default());
+    block.model.knock.octane_number = 40.0;
+    for _ in 0..240 {
+        block.update(1.0 / 240.0, 4000.0);
+    }
+    assert!(block.ecu.knock_retard > 4.0, "the master never knocked");
+    block
+}
+
+/// The step is 2 deg a knock, and nothing has recovered from nothing: two
+/// knocks in one cylinder are 4 deg for it and none for the rest, one in each
+/// of two is 2 and 2. Its own spark is as much later than the others'.
+#[test]
+fn each_solved_cylinder_retards_for_its_own_knocks() {
+    for (knocks, want) in [([2, 0], [4.0, 0.0]), ([1, 1], [2.0, 2.0])] {
+        let mut block = knocking_s65();
+        block.report_cylinder_knocks(&[7; 8]);
+        let mut totals = [7; 8];
+        totals[0] += knocks[0];
+        totals[1] += knocks[1];
+        block.report_cylinder_knocks(&totals);
+        block.update(1.0 / 240.0, 4000.0);
+        let retard = &block.ecu.cylinder_knock_retard;
+        assert_eq!(retard[..2], want, "{retard:?}");
+        assert!(retard[2..].iter().all(|&r| r == 0.0), "{retard:?}");
+        assert!((block.ecu.knock_retard - 4.0 / 8.0).abs() < 1e-12);
+        // The spark is timed at the start of a step, from the retard so far.
+        block.update(1.0 / 240.0, 4000.0);
+        let spark = |i| block.cylinder_spark_angle(i).unwrap();
+        approx(spark(0) - spark(2), deg(want[0]), 1e-9);
+        approx(spark(1) - spark(2), deg(want[1]), 1e-9);
+    }
+}
+
+/// Once the cylinders report, the master's own knock moves nothing.
+#[test]
+fn the_masters_knock_is_ignored_when_solved_cylinders_report() {
+    let mut block = knocking_s65();
+    let mut knocked = false;
+    for _ in 0..240 {
+        block.report_cylinder_knocks(&[0; 8]);
+        knocked |= block.update(1.0 / 240.0, 4000.0).knocking;
+        assert_eq!(block.ecu.knock_retard, 0.0);
+    }
+    assert!(knocked, "the master stopped knocking");
 }

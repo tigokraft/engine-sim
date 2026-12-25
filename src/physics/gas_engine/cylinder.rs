@@ -251,6 +251,10 @@ pub struct GasCylinder {
     last: Option<CycleTally>,
     /// Intake valve closings acted on.
     closed: u64,
+    /// Cycles that knocked since the cylinder was built, and how far past one
+    /// the last cycle's integral went.
+    knocks: u64,
+    knock_intensity: f64,
     totals: Totals,
 }
 
@@ -276,6 +280,8 @@ impl GasCylinder {
             tally: CycleTally::default(),
             last: None,
             closed: 0,
+            knocks: 0,
+            knock_intensity: 0.0,
             totals: Totals::default(),
         };
         cylinder.set_state(state);
@@ -472,6 +478,19 @@ impl GasCylinder {
         if let Some(burn) = self.state.latch.burn {
             self.state.latch.burn = Some(burn.scattered(shift, stretch));
         }
+    }
+
+    /// Cycles that knocked since the cylinder was built, one at most each,
+    /// counted as the exhaust valve opens. A diesel's integral passing one is
+    /// its charge lighting as meant, and counts nothing.
+    pub fn knocks(&self) -> u64 {
+        self.knocks
+    }
+
+    /// How far past one the knock integral went in the last cycle whose
+    /// exhaust valve has opened, `(I - 1).max(0)` [-].
+    pub fn knock_intensity(&self) -> f64 {
+        self.knock_intensity
     }
 
     /// The last cycle that closed.
@@ -829,7 +848,10 @@ impl GasCylinder {
                 .latch
                 .knock_end_gas_temperature(pressure, burn.mixture());
             next.knock_integral += time
-                * self.model.knock.dknock_dt(pressure, end_gas)
+                * self
+                    .model
+                    .knock
+                    .dknock_dt(pressure, end_gas, from.latch.dilution)
                 * from
                     .latch
                     .end_gas_share(from.cylinder.burned_fraction, next.cylinder.burned_fraction);
@@ -874,6 +896,13 @@ impl GasCylinder {
         let exhaust = self.model.valves.exhaust.open_angle;
         if reached(exhaust) {
             self.state.cylinder.theta = exhaust;
+            let knocked = self.model.combustion.is_spark_ignited() && self.state.is_knocking();
+            self.knocks += u64::from(knocked);
+            self.knock_intensity = if knocked {
+                self.state.knock_integral - 1.0
+            } else {
+                0.0
+            };
             self.state.knock_integral = 0.0;
             self.tally.exhaust_opening = Some(self.gas());
         }

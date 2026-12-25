@@ -388,8 +388,7 @@ impl IdleGovernor {
     /// help from the engine's own damping, which only adds to it.
     pub fn for_engine(self, inertia: f64, displacement: f64, idle_rpm: f64) -> Self {
         let cycle = 120.0 / idle_rpm.max(1.0);
-        let lag = self.actuator_lag
-            + (INTAKE_VOLUME_RATIO + IDLE_TORQUE_DELAY_CYCLES) * cycle;
+        let lag = self.actuator_lag + (INTAKE_VOLUME_RATIO + IDLE_TORQUE_DELAY_CYCLES) * cycle;
         let torque_per_travel = IDLE_MEAN_PRESSURE_PER_FILLING * displacement.max(1e-6)
             / (4.0 * std::f64::consts::PI)
             * IDLE_AIR_MARGIN
@@ -740,6 +739,10 @@ pub struct EngineControlUnit {
     // --- Knock closed-loop control ---
     /// Cumulative knock retard angle [deg].
     pub knock_retard: f64,
+    /// Each solved cylinder's own retard, where cylinders are solved [deg];
+    /// `knock_retard` is then their mean, the timing of the one cylinder that
+    /// stands for all.
+    pub cylinder_knock_retard: [f64; MAX_CYLINDERS],
     /// Retard step per knock event [deg].
     pub knock_step: f64,
     /// Advance recovery rate [deg/s].
@@ -846,6 +849,7 @@ impl EngineControlUnit {
             wot_retard: 6.0,
 
             knock_retard: 0.0,
+            cylinder_knock_retard: [0.0; MAX_CYLINDERS],
             knock_step: 2.0,
             knock_decay: 1.0,
             max_knock_retard: 15.0,
@@ -1147,6 +1151,12 @@ impl EngineControlUnit {
     /// Evaluates net spark advance [deg BTDC] against load, speed and throttle,
     /// deeply retarding past TDC when anti-lag is active.
     pub fn schedule_spark_advance_with_throttle(&self, load: f64, rpm: f64, throttle: f64) -> f64 {
+        self.advance_with_retard(load, rpm, throttle, self.knock_retard)
+    }
+
+    /// [`Self::schedule_spark_advance_with_throttle`] with `retard` degrees of
+    /// knock retard.
+    fn advance_with_retard(&self, load: f64, rpm: f64, throttle: f64, retard: f64) -> f64 {
         if self.is_anti_lag_active(throttle, rpm) {
             return -self.anti_lag_retard;
         }
@@ -1160,7 +1170,7 @@ impl EngineControlUnit {
         {
             let correction = (IDLE_SPARK_GAIN * (idle - rpm) / idle)
                 .clamp(-IDLE_SPARK_AUTHORITY.0, IDLE_SPARK_AUTHORITY.1);
-            let total = self.idle_advance + correction - self.knock_retard + self.spark_trim;
+            let total = self.idle_advance + correction - retard + self.spark_trim;
             return total.clamp(-10.0, self.max_advance);
         }
 
@@ -1176,7 +1186,7 @@ impl EngineControlUnit {
             0.0
         };
 
-        let total = speed_advance + load_offset - self.knock_retard + self.spark_trim;
+        let total = speed_advance + load_offset - retard + self.spark_trim;
         total.clamp(-10.0, self.max_advance)
     }
 
@@ -1189,6 +1199,29 @@ impl EngineControlUnit {
     pub fn spark_angle_with_throttle(&self, load: f64, rpm: f64, throttle: f64) -> f64 {
         let advance = self.schedule_spark_advance_with_throttle(load, rpm, throttle);
         wrap_cycle(deg(360.0 - advance))
+    }
+
+    /// The spark angle [rad, cycle coords] of solved cylinder `cylinder`, on
+    /// its own knock retard.
+    pub fn cylinder_spark_angle(&self, cylinder: usize, load: f64, rpm: f64, throttle: f64) -> f64 {
+        let retard = self.cylinder_knock_retard[cylinder];
+        wrap_cycle(deg(
+            360.0 - self.advance_with_retard(load, rpm, throttle, retard)
+        ))
+    }
+
+    /// [`Self::update_knock_retard`] for solved cylinders: `knocked_cycles`
+    /// has one entry a cylinder, and each cylinder steps and recovers on its
+    /// own.
+    pub fn update_cylinder_knock_retard(&mut self, knocked_cycles: &[u32], dt: f64) {
+        let mut sum = 0.0;
+        for (retard, &cycles) in self.cylinder_knock_retard.iter_mut().zip(knocked_cycles) {
+            *retard = (*retard - self.knock_decay * dt.max(0.0)).max(0.0);
+            let stepped = *retard + f64::from(cycles) * self.knock_step;
+            *retard = stepped.min(self.max_knock_retard);
+            sum += *retard;
+        }
+        self.knock_retard = sum / knocked_cycles.len().max(1) as f64;
     }
 
     /// Updates closed-loop knock retard from the engine cycles that knocked.

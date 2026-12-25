@@ -21,6 +21,7 @@
 
 use std::f32::consts::TAU;
 
+use crate::audio::dsp::MAX_CYLINDERS;
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
@@ -666,6 +667,17 @@ impl EnginePath {
     /// what drives the block (see [`crate::audio::gas_force`]).
     pub fn cylinder_pressures(&self) -> &[f64] {
         self.engine.cylinder_pressures()
+    }
+
+    /// Each solved cylinder's knocks since it was built, in cylinder order,
+    /// zero past the last: what
+    /// [`EngineBlock::report_cylinder_knocks`] takes. Allocates nothing.
+    pub fn knocks(&self) -> [u64; MAX_CYLINDERS] {
+        let mut knocks = [0; MAX_CYLINDERS];
+        for (out, cylinder) in knocks.iter_mut().zip(self.engine.cylinders()) {
+            *out = cylinder.knocks();
+        }
+        knocks
     }
 
     /// Retunes each mouth to the gas now in it.

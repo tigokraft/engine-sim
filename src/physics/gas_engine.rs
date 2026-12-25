@@ -420,6 +420,10 @@ impl GasEngine {
             }
             model.gas = mixture;
             model.fuel_cut |= !block.is_cylinder_live(i);
+            if let Some(angle) = block.cylinder_spark_angle(i) {
+                let duration = model.combustion.duration();
+                model.combustion.set_spark_timing(angle, duration);
+            }
             cylinder.set_model(model);
         }
         crate::physics::gas_intake::apply_frame(&mut self.intake, &IntakeFrame::new(block));

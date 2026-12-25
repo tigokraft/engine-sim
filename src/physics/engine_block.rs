@@ -35,6 +35,7 @@ use crate::physics::burn;
 use crate::physics::cam::{self, CamPhasing, Switching};
 use crate::physics::control::{
     CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve, IDLE_ACTUATOR_LAG,
+    MAX_CYLINDERS,
 };
 use crate::physics::cylinder::{deg, wrap_cycle, CylinderGeometry, GasProperties, CYCLE_ANGLE};
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
@@ -1527,6 +1528,17 @@ pub struct Motored {
     ring: PhaseRing,
 }
 
+/// The solved cylinders' knocks, as the control unit takes them.
+#[derive(Debug, Clone, Copy)]
+struct SolvedKnock {
+    /// Each cylinder's count at the last report, and the knocks not yet acted
+    /// on.
+    seen: [u64; MAX_CYLINDERS],
+    pending: [u32; MAX_CYLINDERS],
+    /// Each cylinder's spark [rad, cycle coords].
+    spark_angle: [f64; MAX_CYLINDERS],
+}
+
 /// A complete multi-cylinder engine: master cylinder, phase ring, manifolds.
 #[derive(Debug, Clone)]
 pub struct EngineBlock {
@@ -1614,6 +1626,9 @@ pub struct EngineBlock {
     pub exhaust_mass_fed: f64,
     /// Whether the master's present cycle has already been counted as knocking.
     knock_counted: bool,
+    /// What the solved cylinders have reported; `None` where only the master
+    /// is solved.
+    solved_knock: Option<SolvedKnock>,
     /// The master's charge at its last intake valve close [kg]; `None` until
     /// a valve has closed.
     trapped_mass: Option<f64>,
@@ -1727,6 +1742,7 @@ impl EngineBlock {
             forced_induction: Vec::new(),
             exhaust_mass_fed: 0.0,
             knock_counted: false,
+            solved_knock: None,
             trapped_mass: None,
             port_temperature: 900.0,
             valve_face_temperature: 900.0,
@@ -2087,6 +2103,11 @@ impl EngineBlock {
         self.model
             .combustion
             .set_spark_timing(spark_angle, wiebe_duration);
+        if let Some(solved) = &mut self.solved_knock {
+            for (i, angle) in solved.spark_angle.iter_mut().enumerate() {
+                *angle = self.ecu.cylinder_spark_angle(i, load, rpm, self.throttle);
+            }
+        }
         for bank in &mut self.exhaust_banks {
             bank.plenum.gamma = self.model.gas.gamma_burned;
             bank.plenum.gas_constant = self.model.gas.r_burned;
@@ -2102,13 +2123,56 @@ impl EngineBlock {
         self.update_thermal(step.plan.dt, rpm);
         // Knock is end gas lighting ahead of a spark's flame. A diesel has
         // neither, and its autoignition is what the integral then counts.
-        let knocked_cycles = if self.model.combustion.is_spark_ignited() {
-            knocked_cycles
+        let spark = self.model.combustion.is_spark_ignited();
+        if let Some(solved) = &mut self.solved_knock {
+            // Each solved cylinder answers for itself; the master's own knock
+            // is not heard.
+            let mut pending = std::mem::take(&mut solved.pending);
+            if !spark {
+                pending = [0; MAX_CYLINDERS];
+            }
+            let cylinders = self.firing.len().min(MAX_CYLINDERS);
+            self.ecu
+                .update_cylinder_knock_retard(&pending[..cylinders], step.plan.dt);
         } else {
-            0
-        };
-        self.ecu.update_knock_retard(knocked_cycles, step.plan.dt);
+            let knocked_cycles = if spark { knocked_cycles } else { 0 };
+            self.ecu.update_knock_retard(knocked_cycles, step.plan.dt);
+        }
         self.assemble_output(rpm, step)
+    }
+
+    /// Takes the knocks each solved cylinder has counted since it was built.
+    /// From the first call on they, and not the master's, retard the spark,
+    /// each cylinder its own. The first call takes them as the starting point
+    /// and starts every cylinder unretarded.
+    pub fn report_cylinder_knocks(&mut self, totals: &[u64]) {
+        let solved = match &mut self.solved_knock {
+            Some(solved) => solved,
+            none => {
+                self.ecu.cylinder_knock_retard = [0.0; MAX_CYLINDERS];
+                self.ecu.knock_retard = 0.0;
+                let mut seen = [0; MAX_CYLINDERS];
+                seen.iter_mut().zip(totals).for_each(|(s, &t)| *s = t);
+                none.insert(SolvedKnock {
+                    seen,
+                    pending: [0; MAX_CYLINDERS],
+                    spark_angle: [self.model.combustion.commanded_angle(); MAX_CYLINDERS],
+                })
+            }
+        };
+        for ((seen, pending), &total) in solved.seen.iter_mut().zip(&mut solved.pending).zip(totals)
+        {
+            *pending = pending.saturating_add(total.saturating_sub(*seen) as u32);
+            *seen = total;
+        }
+    }
+
+    /// The spark angle [rad, cycle coords] of solved cylinder `cylinder`;
+    /// `None` where no cylinders are solved and on an engine with no coil.
+    pub fn cylinder_spark_angle(&self, cylinder: usize) -> Option<f64> {
+        let solved = self.solved_knock.as_ref()?;
+        let angle = solved.spark_angle.get(cylinder).copied();
+        angle.filter(|_| self.model.combustion.is_spark_ignited())
     }
 
     /// Runs the cylinder and the manifolds together through one frame.
