@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+use super::cylinder::rings::PistonRings;
 use super::*;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
@@ -342,6 +343,81 @@ fn a_fired_s65_settles_at_full_load() {
         assert!(engine.mean_torque() > 0.0);
         assert_eq!(engine.clamped(), 0);
     }
+}
+
+/// One settled cycle of the check engine: net indicated efficiency, its top
+/// crevice volume [m^3], and what of the fuel's energy the crevices cost.
+#[derive(Debug, Clone, Copy)]
+struct TopLand {
+    efficiency: f64,
+    volume: f64,
+    /// Fuel leaving unburnt by the crevices, and the heat their walls take, as
+    /// shares of the trapped fuel and its energy.
+    unburnt: f64,
+    wall: f64,
+    /// Blow-by as a share of the trapped charge.
+    blow_by: f64,
+}
+
+/// One cylinder of 87.5 by 77 mm at 11:1, port fuelled and stoichiometric
+/// (14.7), at full throttle and 1500 rev/min, its top land of `height` and its
+/// ring gaps open or `sealed`.
+fn check_engine(height: f64, sealed: bool) -> TopLand {
+    let mut rings = PistonRings::for_bore(0.0875);
+    rings.top_land_height = height;
+    if sealed {
+        (rings.top_gap, rings.second_gap) = (0.0, 0.0);
+    }
+    let model = CylinderModel {
+        geometry: CylinderGeometry::new(0.0875, 0.077, 0.14, 11.0),
+        rings: Some(rings),
+        ..CylinderModel::default()
+    };
+    let block = separate(model, &[1], &[(0.3, 0.042)]);
+    let mut engine = engine(&block, RATE, 1500.0);
+    run(&mut engine, 12);
+    let last = *engine.cylinders()[0].last_cycle().unwrap();
+    let energy = last.trapped_fuel * model.fuel_lhv;
+    TopLand {
+        efficiency: last.work / energy,
+        volume: rings.top_volume(0.0875),
+        unburnt: last.crevice_unburnt_share(model.air_fuel_ratio),
+        wall: last.crevice_heat / energy,
+        blow_by: last.blow_by / last.trapped_mass,
+    }
+}
+
+/// SAE 2014-01-2602 measures 0.10 points of net indicated efficiency lost per
+/// 100 mm^3 of hot top-land crevice at 1500 rev/min, up to 0.13 by speed. The
+/// band is wider, for an engine that is not theirs.
+#[test]
+fn a_bigger_top_land_costs_the_published_efficiency() {
+    let mut loss = 0.0;
+    for sealed in [false, true] {
+        let (small, big) = (check_engine(0.003, sealed), check_engine(0.007, sealed));
+        let per = 100e-9 / (big.volume - small.volume);
+        let points = |a: f64, b: f64| 100.0 * per * (a - b);
+        let found = points(small.efficiency, big.efficiency);
+        println!(
+            "gaps {}: efficiency {:.3} % at {:.0} mm^3, {:.3} % at {:.0} mm^3: {found:.3} \
+             points per 100 mm^3; per 100 mm^3, of the fuel: unburnt {:.3} points, crevice \
+             wall heat {:.3}; blow-by {:.3} points of the charge; unburnt {:.2} to {:.2} %",
+            if sealed { "sealed" } else { "open" },
+            100.0 * small.efficiency,
+            1e9 * small.volume,
+            100.0 * big.efficiency,
+            1e9 * big.volume,
+            points(big.unburnt, small.unburnt),
+            points(big.wall, small.wall),
+            points(big.blow_by, small.blow_by),
+            100.0 * small.unburnt,
+            100.0 * big.unburnt,
+        );
+        if !sealed {
+            loss = found;
+        }
+    }
+    assert!(loss > 0.05 && loss < 0.20, "{loss}");
 }
 
 #[test]

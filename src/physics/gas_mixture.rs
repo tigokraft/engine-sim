@@ -16,8 +16,10 @@
 //! Composition is frozen. Fresh charge is dry air, plus fuel vapour on a
 //! port-injected engine; an injected-late (diesel) charge is air alone. Burnt
 //! gas is the product of complete combustion when lean, and when rich splits
-//! into CO2, CO, H2O and H2 by the water-gas shift at a fixed constant of 3.5
-//! (Heywood, *Internal Combustion Engine Fundamentals*, section 4.9).
+//! into CO2, CO, H2O and H2 by the water-gas shift at a fixed constant of 3.5,
+//! its value near 1740 K, where the products are taken to freeze (Heywood,
+//! *Internal Combustion Engine Fundamentals*, section 4.9). The same products
+//! say how much heat a rich charge releases, see [`heat_fraction`].
 //!
 //! **Dissociation is not included.** Measured against an equilibrium solve on
 //! the same data, at stoichiometric the frozen products overstate temperature
@@ -243,11 +245,100 @@ pub const DIESEL: Fuel = Fuel {
     vapour: None,
 };
 
+/// Standard atomic weights of carbon and hydrogen [kg/mol].
+const CARBON_MOLAR_MASS: f64 = 0.012011;
+const HYDROGEN_MOLAR_MASS: f64 = 0.001008;
+
+impl Species {
+    /// Enthalpy of formation at 298.15 K [J/mol], which the enthalpy constant
+    /// of the polynomials carries.
+    fn formation_enthalpy(&self) -> f64 {
+        UNIVERSAL_GAS_CONSTANT * polynomial_enthalpy(&self.low, REFERENCE_TEMPERATURE)
+    }
+}
+
+/// Burnt products and the air they came from, in moles per mole of fuel.
+struct Products {
+    co2: f64,
+    co: f64,
+    h2o: f64,
+    h2: f64,
+    o2: f64,
+    n2: f64,
+    ar: f64,
+}
+
+/// An equivalence ratio held to the range the products are defined over.
+fn held(equivalence_ratio: f64) -> f64 {
+    if equivalence_ratio.is_finite() {
+        equivalence_ratio.clamp(1e-3, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// `N2`, `O2`, `Ar` and `CO2` of the air one mole of fuel is metered with.
+fn air_of(fuel: &Fuel, phi: f64) -> [f64; 4] {
+    let stoich_o2 = fuel.carbon + fuel.hydrogen / 4.0;
+    let air = stoich_o2 / (phi * AIR[1].1);
+    AIR.map(|(_, x)| x * air)
+}
+
+/// Complete combustion when lean; when rich, no `O2` and the water-gas shift.
+fn products(fuel: &Fuel, phi: f64) -> Products {
+    let [n2, o2, ar, co2] = air_of(fuel, phi);
+    let carbon = fuel.carbon + co2;
+    let water_max = fuel.hydrogen / 2.0;
+    let oxygen = 2.0 * (o2 + co2);
+    if phi <= 1.0 {
+        return Products {
+            co2: carbon,
+            co: 0.0,
+            h2o: water_max,
+            h2: 0.0,
+            o2: (oxygen - 2.0 * carbon - water_max) / 2.0,
+            n2,
+            ar,
+        };
+    }
+    // Oxygen left for water and CO once every carbon holds one atom, and
+    // `CO (H2O) = K CO2 (H2)` solved for CO.
+    let spare = oxygen - 2.0 * carbon;
+    let k = WATER_GAS_CONSTANT;
+    let a = k - 1.0;
+    let b = k * (carbon + water_max - spare) + spare;
+    let c = k * carbon * (water_max - spare);
+    let co = (b - (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a);
+    Products {
+        co2: carbon - co,
+        co,
+        h2o: spare + co,
+        h2: water_max - spare - co,
+        o2: 0.0,
+        n2,
+        ar,
+    }
+}
+
+/// Share of the fuel's lower heating value `lhv` [J/kg] that burning to these
+/// products releases: one when lean or stoichiometric, and when rich less by
+/// what the CO and H2 left over would still give on burning out, from the
+/// formation enthalpies at 298.15 K.
+pub fn heat_fraction(fuel: &Fuel, equivalence_ratio: f64, lhv: f64) -> f64 {
+    let p = products(fuel, held(equivalence_ratio));
+    let left = p.co * (CO.formation_enthalpy() - CO2.formation_enthalpy())
+        - p.h2 * H2O.formation_enthalpy();
+    let molar_mass = fuel.carbon * CARBON_MOLAR_MASS + fuel.hydrogen * HYDROGEN_MOLAR_MASS;
+    (1.0 - left / (molar_mass * lhv)).max(0.0)
+}
+
 /// One end of the blend: gas constant and polynomials per kilogram.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Stream {
     /// [J/(kg K)]
     r: f64,
+    /// Molecular oxygen in it [mol/kg].
+    oxygen: f64,
     /// `cp = c0 + c1 T + .. + c4 T^4`; `c5` puts `h(298.15)` at zero.
     low: [f64; 6],
     high: [f64; 6],
@@ -271,7 +362,20 @@ impl Stream {
         let reference = polynomial_enthalpy(&low, REFERENCE_TEMPERATURE);
         low[5] -= reference;
         high[5] -= reference;
-        Self { r, low, high }
+        Self {
+            r,
+            oxygen: 0.0,
+            low,
+            high,
+        }
+    }
+
+    /// The same gas, told that `oxygen` moles of O2 are among the `moles` it
+    /// was made from.
+    fn with_oxygen(mut self, oxygen: f64, moles: &[(&Species, f64)]) -> Self {
+        let mass: f64 = moles.iter().map(|(s, n)| s.molar_mass * n).sum();
+        self.oxygen = oxygen / mass;
+        self
     }
 
     fn set(&self, temperature: f64) -> &[f64; 6] {
@@ -315,52 +419,28 @@ pub struct GasMixture {
 impl GasMixture {
     /// Properties at an equivalence ratio, held within `0.001..=2`.
     pub fn new(fuel: &Fuel, equivalence_ratio: f64) -> Self {
-        let phi = if equivalence_ratio.is_finite() {
-            equivalence_ratio.clamp(1e-3, 2.0)
-        } else {
-            1.0
-        };
-        // Per mole of fuel.
-        let stoich_o2 = fuel.carbon + fuel.hydrogen / 4.0;
-        let air = stoich_o2 / (phi * AIR[1].1);
-        let [n2, o2, ar, co2] = AIR.map(|(_, x)| x * air);
+        let phi = held(equivalence_ratio);
+        let [n2, o2, ar, co2] = air_of(fuel, phi);
 
         let unburned = match fuel.vapour {
             Some(vapour) => {
-                Stream::from_moles(&[(vapour, 1.0), (&N2, n2), (&O2, o2), (&AR, ar), (&CO2, co2)])
+                let moles = [(vapour, 1.0), (&N2, n2), (&O2, o2), (&AR, ar), (&CO2, co2)];
+                Stream::from_moles(&moles).with_oxygen(o2, &moles)
             }
-            None => Stream::from_moles(&AIR),
+            None => Stream::from_moles(&AIR).with_oxygen(AIR[1].1, &AIR),
         };
 
-        let carbon = fuel.carbon + co2;
-        let water_max = fuel.hydrogen / 2.0;
-        let oxygen = 2.0 * (o2 + co2);
-        let burned = if phi <= 1.0 {
-            Stream::from_moles(&[
-                (&CO2, carbon),
-                (&H2O, water_max),
-                (&O2, (oxygen - 2.0 * carbon - water_max) / 2.0),
-                (&N2, n2),
-                (&AR, ar),
-            ])
-        } else {
-            // Oxygen left for water and CO once every carbon holds one atom,
-            // and `CO (H2O) = K CO2 (H2)` solved for CO.
-            let spare = oxygen - 2.0 * carbon;
-            let k = WATER_GAS_CONSTANT;
-            let a = k - 1.0;
-            let b = k * (carbon + water_max - spare) + spare;
-            let c = k * carbon * (water_max - spare);
-            let co = (b - (b * b - 4.0 * a * c).max(0.0).sqrt()) / (2.0 * a);
-            Stream::from_moles(&[
-                (&CO2, carbon - co),
-                (&CO, co),
-                (&H2O, spare + co),
-                (&H2, water_max - spare - co),
-                (&N2, n2),
-                (&AR, ar),
-            ])
-        };
+        let p = products(fuel, phi);
+        let moles = [
+            (&CO2, p.co2),
+            (&CO, p.co),
+            (&H2O, p.h2o),
+            (&H2, p.h2),
+            (&O2, p.o2),
+            (&N2, p.n2),
+            (&AR, p.ar),
+        ];
+        let burned = Stream::from_moles(&moles).with_oxygen(p.o2, &moles);
         Self { unburned, burned }
     }
 
@@ -374,6 +454,12 @@ impl GasMixture {
     }
 
     /// Constant-pressure specific heat [J/(kg K)].
+    /// The share of its molecules that are O2 [-].
+    pub fn oxygen_fraction(&self, x: f64) -> f64 {
+        Self::blend(x, self.unburned.oxygen, self.burned.oxygen) * UNIVERSAL_GAS_CONSTANT
+            / self.r(x)
+    }
+
     pub fn cp(&self, temperature: f64, x: f64) -> f64 {
         Self::blend(
             x,

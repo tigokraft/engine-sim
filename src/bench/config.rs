@@ -28,6 +28,7 @@ use crate::physics::cylinder::{
     default_float_rpm, default_reciprocating_mass, deg, CylinderGeometry,
 };
 use crate::physics::engine_block::{CylinderIndex, FiringOrder};
+use crate::physics::gas_engine::cylinder::rings::PistonRings;
 use crate::physics::intake::{
     BlowOffFitment, BlowOffSpec, BoostControllerSpec, ForcedInductionSpec, WastegateSpec,
 };
@@ -48,6 +49,10 @@ pub struct EngineConfig {
     pub identity: IdentityConfig,
     pub block: BlockConfig,
     pub cylinder: CylinderConfig,
+    /// Crevices and ring pack, `[piston_rings]`. Left out, they are scaled
+    /// from the bore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piston_rings: Option<PistonRings>,
     pub combustion: CombustionConfig,
     pub firing: FiringConfig,
     pub exhaust: ExhaustConfig,
@@ -1416,6 +1421,7 @@ impl EngineConfig {
             identity,
             block,
             cylinder,
+            piston_rings: preset.model.rings,
             combustion,
             firing,
             exhaust,
@@ -1558,6 +1564,7 @@ impl EngineConfig {
             combustion,
             fuel_lhv,
             air_fuel_ratio,
+            rings: self.piston_rings,
             ..CylinderModel::default()
         };
 

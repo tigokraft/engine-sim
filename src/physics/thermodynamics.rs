@@ -39,7 +39,8 @@ use crate::environment::Environment;
 use crate::physics::cylinder::{
     deg, wrap_cycle, CylinderGeometry, CylinderState, GasProperties, CYCLE_ANGLE,
 };
-use crate::physics::gas_mixture::{Fuel, GasMixture, DIESEL, GASOLINE};
+use crate::physics::gas_engine::cylinder::rings::PistonRings;
+use crate::physics::gas_mixture::{heat_fraction, Fuel, GasMixture, DIESEL, GASOLINE};
 
 /// Lower heating value of pump gasoline [J/kg].
 pub const GASOLINE_LHV: f64 = 44.0e6;
@@ -1801,6 +1802,9 @@ pub struct CylinderModel {
     /// which is what a cold engine does on its first few firings, and what the
     /// backfire voice is waiting for.
     pub misfire: bool,
+    /// Crevices and ring pack, which only the coupled engine solves; `None` is
+    /// [`PistonRings::for_bore`].
+    pub rings: Option<PistonRings>,
 }
 
 impl Default for CylinderModel {
@@ -1816,6 +1820,7 @@ impl Default for CylinderModel {
             air_fuel_ratio: STOICH_AFR,
             fuel_cut: false,
             misfire: false,
+            rings: None,
         }
     }
 }
@@ -1844,6 +1849,17 @@ impl CylinderModel {
             stages: self.combustion.burn_stages(latch),
             air_fuel_ratio: self.air_fuel_ratio,
             efficiency: self.combustion.combustion_efficiency() * richness_efficiency,
+        }
+    }
+
+    /// Puts a charge just latched on the heat of its products,
+    /// [`heat_fraction`], in place of the empirical rich factor the one-way
+    /// solver still runs on. The coupled engine's cylinder does this.
+    pub(crate) fn heat_from_products(&self, latch: &mut CycleLatch) {
+        if let Some(burn) = &mut latch.burn {
+            let phi = STOICH_AFR / burn.air_fuel_ratio.max(1e-3);
+            burn.efficiency = self.combustion.combustion_efficiency()
+                * heat_fraction(self.fuel(), phi, self.fuel_lhv);
         }
     }
 

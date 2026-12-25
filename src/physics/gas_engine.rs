@@ -85,7 +85,8 @@ pub struct Balance {
     pub mass: f64,
     /// Its energy [J].
     pub energy: f64,
-    /// Net mass in through the mouths and the supply [kg].
+    /// Net mass in through the mouths and the supply, less what passed the
+    /// piston rings [kg].
     pub mass_in: f64,
     /// Net energy in through them [J].
     pub energy_in: f64,
@@ -345,7 +346,7 @@ impl GasEngine {
             let mut model = block.model;
             model.gas = mixture;
             model.fuel_cut |= !block.is_cylinder_live(i);
-            *cylinder.model_mut() = model;
+            cylinder.set_model(model);
         }
         crate::physics::gas_intake::apply_frame(&mut self.intake, &IntakeFrame::new(block));
         crate::physics::gas_exhaust::set_walls(&mut self.exhaust, &ExhaustFrame::new(block));
@@ -478,9 +479,14 @@ impl GasEngine {
         for cylinder in &self.cylinders {
             let state = cylinder.state().cylinder;
             let mixture = cylinder.model().gas.mixture;
-            balance.mass += state.mass;
-            balance.energy +=
-                state.mass * mixture.internal_energy(state.temperature, state.burned_fraction);
+            let ring = cylinder.ring_gas();
+            balance.mass += state.mass + ring.mass();
+            balance.energy += state.mass
+                * mixture.internal_energy(state.temperature, state.burned_fraction)
+                + ring.energy(&mixture);
+            // What passes the rings leaves the engine.
+            balance.mass_in -= cylinder.totals().blow_by;
+            balance.energy_in -= cylinder.totals().blow_by_energy;
             balance.heat += cylinder.totals().heat;
             balance.wall_heat += cylinder.totals().wall_heat;
             balance.work += cylinder.totals().work;

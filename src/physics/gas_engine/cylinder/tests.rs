@@ -2,16 +2,23 @@
 
 use std::f64::consts::PI;
 
+use super::rings::{Crankcase, RingGas};
 use super::*;
 use crate::physics::cylinder::{deg, CylinderGeometry};
 use crate::physics::gas_duct::{Boundary, End, GasDuct, Primitive};
 use crate::physics::gas_junction::GasNetwork;
+use crate::physics::gas_mixture::{GasMixture, GASOLINE};
 use crate::physics::thermodynamics::{HeatRelease, PortConditions, Rk4Solver};
 
 const OMEGA: f64 = 300.0;
 
+/// No crevices and sealing rings: the exact answers here are for the gas in the
+/// chamber alone. The tests of the crevices fit their own.
 fn model() -> CylinderModel {
-    CylinderModel::default()
+    CylinderModel {
+        rings: Some(PistonRings::NONE),
+        ..CylinderModel::default()
+    }
 }
 
 /// No wall heat and no fuel.
@@ -395,4 +402,235 @@ fn an_oscillation_against_a_long_pipe_does_not_grow() {
     for (now, then) in totals(&network, &cylinder).iter().zip(start) {
         close(*now, then, 1e-9, "network and cylinder together");
     }
+}
+
+/// The stock piston of a 92 mm bore with its rings sealing: crevice volume and
+/// no blow-by.
+fn sealed() -> PistonRings {
+    PistonRings {
+        top_gap: 0.0,
+        second_gap: 0.0,
+        ..PistonRings::for_bore(0.092)
+    }
+}
+
+#[test]
+fn a_closed_compression_shares_its_charge_with_the_crevice_as_the_gas_law_says() {
+    let mut bare = bare();
+    bare.rings = Some(sealed());
+    let (bore, stated) = (bare.geometry.bore, bare.geometry);
+    let crevice = sealed().top_volume(bore);
+    let wall = bare.heat.wall_temperature;
+    let mut cylinder = GasCylinder::new(bare, Environment::default(), 0.0);
+    let chamber = cylinder.model().geometry;
+    // Chamber and crevice together are the volume the compression ratio states.
+    close(
+        chamber.safe_volume(0.0) + crevice,
+        stated.safe_volume(0.0),
+        1e-12,
+        "clearance volume",
+    );
+
+    let mixture = bare.gas.mixture;
+    let mut state = *cylinder.state();
+    state.cylinder = CylinderState {
+        theta: PI,
+        temperature: 350.0,
+        mass: 1e5 * chamber.safe_volume(PI) / (mixture.r(0.0) * 350.0),
+        burned_fraction: 0.0,
+    };
+    state.latch = cylinder.model().latch(&state.cylinder, OMEGA);
+    cylinder.set_state(state);
+    let held = |c: &GasCylinder| c.state().cylinder.mass + c.ring_gas().top_mass;
+    let total = |c: &GasCylinder| energy(c) + c.ring_gas().energy(&mixture);
+    let (mass, start) = (held(&cylinder), total(&cylinder));
+
+    let none = ValveFlow::default();
+    for _ in 0..360 {
+        cylinder.advance(deg(0.5) / OMEGA, OMEGA, none, none);
+    }
+    let end = cylinder.state().cylinder;
+    let volume = chamber.safe_volume(end.theta);
+    let exact = (crevice / wall) / (crevice / wall + volume / end.temperature);
+    let share = cylinder.ring_gas().top_mass / held(&cylinder);
+    println!(
+        "TDC: {share:.6} of the charge in the crevice, exact {exact:.6}; T {:.1} K",
+        end.temperature
+    );
+    // The crevice is held to 1e-12 of the cylinder's mass at every part, and
+    // its share is some 1e-1 of that mass or less.
+    close(share, exact, 1e-9, "share");
+    close(held(&cylinder), mass, 1e-13, "mass");
+    // The totals: the tally starts afresh at intake valve close on the way.
+    let tally = cylinder.totals();
+    let residue = total(&cylinder) - (start - tally.work - tally.wall_heat);
+    // Rounding, over 360 steps, against the work of compression.
+    assert!(residue.abs() < 1e-10 * tally.work.abs(), "{residue:e} J");
+    assert!(
+        share > 0.01,
+        "a crevice this size holds a percent or more at TDC"
+    );
+}
+
+#[test]
+fn a_piston_of_no_crevice_and_no_gap_is_the_cylinder_without_them() {
+    // Zero in every dimension but not `NONE`, so the crevices' own path is run.
+    let empty = PistonRings {
+        gap_discharge_coefficient: 1.0,
+        ..PistonRings::NONE
+    };
+    let ivc = model().valves.intake.close_angle();
+    let run = |rings: PistonRings| {
+        let mut model = model();
+        model.rings = Some(rings);
+        let mut cylinder = trapped(model, ivc, 1e5, 350.0, 0.08);
+        let none = ValveFlow::default();
+        for _ in 0..600 {
+            cylinder.advance(deg(0.5) / OMEGA, OMEGA, none, none);
+        }
+        cylinder
+    };
+    let (without, with) = (run(PistonRings::NONE), run(empty));
+    let (a, b) = (without.state().cylinder, with.state().cylinder);
+    // The same sums written two ways: rounding.
+    close(b.temperature, a.temperature, 1e-11, "T");
+    close(b.mass, a.mass, 1e-15, "mass");
+    close(b.burned_fraction, a.burned_fraction, 1e-11, "x");
+    close(with.tally().work, without.tally().work, 1e-11, "work");
+    close(with.tally().heat, without.tally().heat, 1e-11, "heat");
+    assert_eq!(with.ring_gas().mass(), 0.0);
+    assert_eq!(with.ring_gas().returned, 0.0);
+    assert_eq!(with.tally().oxidised, 0.0);
+    assert_eq!(with.tally().blow_by, 0.0);
+}
+
+#[test]
+fn ring_gaps_pass_what_the_choked_orifice_formula_gives() {
+    let rings = PistonRings::for_bore(0.092);
+    let mixture = model().gas.mixture;
+    let (wall, pressure, time) = (450.0, 60e5, 1e-5);
+    let crankcase = Crankcase {
+        pressure: 1e5,
+        temperature: 300.0,
+    };
+    let (r, gamma) = (mixture.r(0.0), mixture.gamma(wall, 0.0));
+    // `m = A p sqrt(gamma / (R T)) (2 / (gamma + 1))^((gamma + 1) / (2 (gamma - 1)))`
+    let choked = |gap: f64, p: f64| {
+        let area = 0.65 * gap * rings.land_clearance;
+        area * p
+            * (gamma / (r * wall)).sqrt()
+            * (2.0 / (gamma + 1.0)).powf((gamma + 1.0) / (2.0 * (gamma - 1.0)))
+    };
+    // A second land at 20 bar: both gaps choked.
+    let between = 20e5;
+    let gas = RingGas {
+        second_mass: between * rings.second_volume(0.092) / (r * wall),
+        temperature: wall,
+        ..RingGas::default()
+    };
+    let passed = gas.passed(&rings, 0.092, &mixture, pressure, 0.0, crankcase, time);
+    let top = time * choked(rings.top_gap, pressure);
+    let second = time * choked(rings.second_gap, between);
+    println!(
+        "top gap {:.3} g/s, second {:.3} g/s",
+        1e3 * passed.top.mass / time,
+        1e3 * passed.second.mass / time
+    );
+    close(passed.top.mass, top, 1e-12, "top gap");
+    close(passed.second.mass, second, 1e-12, "second gap");
+    // With the cylinder blown down, the second land's gas comes back up.
+    let back = gas.passed(&rings, 0.092, &mixture, 1.2e5, 0.0, crankcase, time);
+    assert!(back.top.mass < 0.0);
+}
+
+#[test]
+fn a_fired_cylinder_with_crevices_converges_at_second_order() {
+    let ivc = model().valves.intake.close_angle();
+    let span = model().valves.exhaust.open_angle - ivc;
+    let at = |steps: u32| {
+        let mut model = model();
+        model.rings = Some(PistonRings::for_bore(0.092));
+        let mut cylinder = trapped(model, ivc, 1e5, 350.0, 0.08);
+        let none = ValveFlow::default();
+        for _ in 0..steps {
+            cylinder.advance(span / f64::from(steps) / OMEGA, OMEGA, none, none);
+        }
+        cylinder.state().cylinder.temperature
+    };
+    let fine = at(8192);
+    // Over three halvings: between any one pair the error moves with where the
+    // corners fall among the steps, and the order with it from 1.7 to 2.9.
+    let (coarse, eighth) = ((at(256) - fine).abs(), (at(2048) - fine).abs());
+    let order = (coarse / eighth).log2() / 3.0;
+    println!("crevices: {coarse:.2e} then {eighth:.2e} K, order {order:.2}");
+    // Two is the design; a lag between cylinder and crevice would give one.
+    assert!(order > 1.8, "order {order:.2}");
+}
+
+#[test]
+fn the_oxidation_rate_is_lavoies_in_these_units() {
+    // By hand at 1500 K, 10 bar and 1 % O2: p/(RT) = 1e6 / (8.314463 * 1500)
+    // = 80.1816 mol/m^3 = 8.01816e-5 mol/cm^3; exp(-12.49) = 3.76411e-6;
+    // 6.7e15 * 3.76411e-6 * 0.01 * 8.01816e-5 = 20221 /s.
+    let rate = oxidation::decay_rate(1500.0, 10e5, 0.01);
+    // Five figures by hand.
+    close(rate, 20_221.0, 1e-4, "rate");
+}
+
+#[test]
+fn returned_charge_goes_within_a_millisecond_hot_and_stays_cold() {
+    let left = |t: f64| (-1e-3 * oxidation::decay_rate(t, 40e5, 0.01)).exp();
+    let (hot, cold) = (left(1800.0), left(900.0));
+    println!("left after 1 ms: {hot:.1e} at 1800 K, {cold:.3} at 900 K");
+    assert!(hot < 1e-3);
+    assert!(cold > 0.9);
+}
+
+#[test]
+fn only_lean_products_and_fresh_charge_hold_oxygen() {
+    let mixture = GasMixture::new(&GASOLINE, 1.0);
+    // Air is 20.946 % O2, and a mole of octane vapour to 59.67 of it makes
+    // that 0.20946 * 59.67 / 60.67 = 0.20601.
+    close(mixture.oxygen_fraction(0.0), 0.206_01, 1e-4, "fresh");
+    assert_eq!(mixture.oxygen_fraction(1.0), 0.0);
+    assert_eq!(GasMixture::new(&GASOLINE, 1.2).oxygen_fraction(1.0), 0.0);
+    assert!(GasMixture::new(&GASOLINE, 0.8).oxygen_fraction(1.0) > 0.03);
+}
+
+#[test]
+fn oxidation_neither_makes_nor_loses_mass_or_energy() {
+    let mut model = model();
+    model.rings = Some(sealed());
+    let ivc = model.valves.intake.close_angle();
+    let mut cylinder = trapped(model, ivc, 1e5, 350.0, 0.08);
+    let mixture = model.gas.mixture;
+    let books = |c: &GasCylinder| {
+        let (gas, ring) = (c.state().cylinder, c.ring_gas());
+        (
+            gas.mass + ring.mass(),
+            gas.mass * gas.burned_fraction + ring.burned(),
+            energy(c) + ring.energy(&mixture),
+        )
+    };
+    let start = books(&cylinder);
+    let none = ValveFlow::default();
+    for _ in 0..900 {
+        cylinder.advance(deg(0.5) / OMEGA, OMEGA, none, none);
+    }
+    let (end, totals, tally) = (books(&cylinder), *cylinder.totals(), *cylinder.tally());
+    println!(
+        "{:.3} mg of {:.3} mg oxidised",
+        1e6 * tally.oxidised,
+        1e6 * start.0
+    );
+    assert!(tally.oxidised > 0.002 * start.0, "nothing was oxidised");
+    // Rounding over 900 steps.
+    close(end.0, start.0, 1e-13, "mass");
+    let residue = end.2 - (start.2 + totals.heat - totals.wall_heat - totals.work);
+    assert!(residue.abs() < 1e-10 * totals.heat, "{residue:e} J");
+    // Every kilogram turned to products, by the flame or after it, released
+    // the same heat; the products hold the elements the charge held.
+    let each =
+        model.fuel_lhv * model.combustion.combustion_efficiency() / (1.0 + model.air_fuel_ratio);
+    close(totals.heat, (end.1 - start.1) * each, 1e-9, "heat");
 }
