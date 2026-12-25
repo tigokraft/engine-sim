@@ -1,7 +1,14 @@
 use super::*;
+use crate::physics::gas_duct::Gas;
+use crate::physics::pipework::build::build;
+
+/// Held by the tests that write `engines/` or read all of it, so that none
+/// reads a half-written file.
+static ENGINE_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn export_and_validate_all_catalogue_toml_files() {
+    let _files = ENGINE_FILES.lock().unwrap_or_else(|held| held.into_inner());
     let presets = [
         ("engines/inline_4.toml", EnginePreset::inline_four()),
         (
@@ -313,4 +320,54 @@ fn a_value_no_pipe_can_have_is_refused_by_part() {
             assert!(why.contains(word), "{name}: {why}");
         }
     }
+}
+
+#[test]
+fn every_shipped_preset_builds_its_pipes() {
+    let _files = ENGINE_FILES.lock().unwrap_or_else(|held| held.into_inner());
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/engines");
+    let mut files = 0;
+    for entry in std::fs::read_dir(folder).expect("the engines folder") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_none_or(|x| x != "toml") {
+            continue;
+        }
+        files += 1;
+        let file = path.display();
+        let preset = EnginePreset::from_file(&path).unwrap_or_else(|why| panic!("{file}: {why}"));
+        let block = preset.block(Environment::default());
+        let cylinders = block.firing.len();
+        let banks: Vec<usize> = block
+            .firing
+            .cylinders
+            .iter()
+            .map(|c| c.bank.into())
+            .collect();
+        let gas = Gas::from(block.model.gas.mixture);
+        let ambient = Ambient {
+            pressure: block.environment.pressure,
+            temperature: block.environment.temperature,
+        };
+        let grid = Grid::default();
+        for open in [false, true] {
+            let positions = block.firing.positions();
+            let (layout, table) =
+                gas_exhaust::layout::layout(&block.exhaust, &banks, &positions, grid, open);
+            let built = build(&layout, cylinders, gas, ambient, grid)
+                .unwrap_or_else(|why| panic!("{file}: exhaust: {why}"));
+            gas_exhaust::layout::ducts(built, &table);
+        }
+        let (layout, table) = gas_intake::layout::layout(
+            &block.intake_system,
+            &block.firing,
+            block.bore_spacing,
+            ambient,
+            grid,
+            !block.forced_induction.is_empty(),
+        );
+        let built = build(&layout, cylinders, gas, ambient, grid)
+            .unwrap_or_else(|why| panic!("{file}: intake: {why}"));
+        gas_intake::layout::ducts(built, &table);
+    }
+    assert!(files >= 18, "only {files} engine files");
 }
