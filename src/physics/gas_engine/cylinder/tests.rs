@@ -686,3 +686,68 @@ fn a_scattered_burn_neither_makes_nor_loses_fuel_energy() {
         }
     }
 }
+
+#[test]
+fn both_solvers_burn_the_same_fraction_by_the_exhaust_opening() {
+    // Spark 340, duration 60, a = 5, n = 2 and the valve opening at 370:
+    // `0.4 + 0.6 * (1 - exp(-5 / 8)) = 0.67884` burnt, rings off. The two
+    // work the same heat by different specific heats, so only the fraction.
+    let mut model = model();
+    model.valves.intake.duration = 0.0;
+    model.valves.exhaust.duration = 0.0;
+    model.valves.exhaust.open_angle = deg(370.0);
+    let mut cylinder = trapped(model, deg(300.0), 1.0e5, 600.0, 0.4);
+    let mut state = *cylinder.state();
+    let ports = PortConditions::from_environment(&Environment::default(), &model.gas);
+    let solver = Rk4Solver::default();
+    for _ in 0..150 {
+        cylinder.advance(
+            deg(1.0) / OMEGA,
+            OMEGA,
+            ValveFlow::default(),
+            ValveFlow::default(),
+        );
+        state = solver.substep(&model, &state, OMEGA, deg(1.0), &ports);
+    }
+    let expected = 0.4 + 0.6 * (1.0 - (-5.0_f64 / 8.0).exp());
+    close(
+        cylinder.state().cylinder.burned_fraction,
+        expected,
+        1e-9,
+        "coupled",
+    );
+    close(state.cylinder.burned_fraction, expected, 1e-5, "one-way");
+}
+
+#[test]
+fn a_scattered_burn_where_heat_barely_works_stays_within_its_fuel() {
+    // A volume the piston does not move: the work hardly answers to the heat,
+    // which is where sizing the heat for a work ran away.
+    let mut model = rigid(model());
+    model.heat.scaling = 0.0;
+    let mut draws = CombustionScatter::default();
+    for cycle in 0..100 {
+        let mut cylinder = trapped(model, deg(300.0), 1.0e6, 700.0, 0.1);
+        let fuel = cylinder.state().latch.fuel_mass * model.fuel_lhv;
+        draws.draw(0, 0.3);
+        cylinder.scatter_burn(
+            draws.burn_shift(0),
+            draws.burn_scale(0),
+            draws.deviation(0),
+            OMEGA,
+        );
+        for _ in 0..360 {
+            cylinder.advance(
+                deg(0.5) / OMEGA,
+                OMEGA,
+                ValveFlow::default(),
+                ValveFlow::default(),
+            );
+        }
+        let heat = cylinder.totals().heat;
+        assert!(
+            heat > 0.0 && heat <= fuel,
+            "cycle {cycle}: {heat} of {fuel} J"
+        );
+    }
+}

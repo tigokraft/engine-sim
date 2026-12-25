@@ -1398,3 +1398,135 @@ fn two_valves_flow_twice_what_one_does() {
     }
     assert_eq!(two.seat_area(), 2.0 * one.seat_area());
 }
+
+// The hand-worked burn: the default Wiebe, spark 340, duration 60, a = 5,
+// n = 2. At 370 it is half through and has burned
+// `1 - exp(-5 / 8) = 0.46474`; all of it is `1 - exp(-5) = 0.99326`.
+
+/// The combustion `model` would latch for a charge lit, on a diesel, as
+/// `autoignition` says.
+fn latched(model: &CylinderModel, autoignition: Option<Autoignition>) -> CycleCombustion {
+    let mut latch = CycleLatch::ambient(&model.geometry, &model.gas, &Environment::default());
+    latch.autoignition = autoignition;
+    model.cycle_combustion(&latch)
+}
+
+fn opening_at(angle: f64, combustion: HeatRelease) -> CylinderModel {
+    let mut model = CylinderModel {
+        combustion,
+        ..CylinderModel::default()
+    };
+    model.valves.exhaust.open_angle = angle;
+    model
+}
+
+/// Fraction burned over the whole cycle from `from` degrees, in half degrees,
+/// and the angles [deg] of the steps that released any.
+fn over_a_cycle(burn: &CycleCombustion, from: f64) -> (f64, Vec<f64>) {
+    let mut sum = 0.0;
+    let mut burning = Vec::new();
+    for i in 0..1440 {
+        let at = (from + 0.5 * f64::from(i)).rem_euclid(720.0);
+        let released = burn.increment(deg(at), deg(0.5));
+        let rate = burn.dburned_dtheta(deg(at + 0.25));
+        assert_eq!(released > 0.0, rate > 0.0, "rate and increment at {at}");
+        if released > 0.0 {
+            burning.push(at);
+        }
+        sum += released;
+    }
+    (sum, burning)
+}
+
+#[test]
+fn heat_ends_where_the_exhaust_valve_opens() {
+    for (opening, expected) in [(370.0, 0.46474), (500.0, 0.99326)] {
+        let burn = latched(&opening_at(deg(opening), HeatRelease::default()), None);
+        approx(over_a_cycle(&burn, 0.0).0, expected, 1e-5);
+    }
+}
+
+#[test]
+fn nothing_burns_before_the_spark_or_after_the_exhaust_opens() {
+    let opening = 500.0;
+    for duration in [60.0, 700.0] {
+        let wiebe = WiebeProfile::new(deg(340.0), deg(duration), 5.0, 2.0, 0.97);
+        let model = opening_at(deg(opening), HeatRelease::Spark(wiebe));
+        let mean = latched(&model, None);
+        // Twenty degrees late and half as long again, about its middle: the
+        // spark moves to `360 - half / 2`, `half = duration (ln 2 / 5)^(1/3)`.
+        let late = mean.scattered(deg(20.0), 1.5);
+        let half = duration * (std::f64::consts::LN_2 / 5.0).cbrt();
+        for (burn, spark) in [
+            (mean, 340.0),
+            (late, (360.0 - 0.5 * half).rem_euclid(720.0)),
+        ] {
+            let (_, burning) = over_a_cycle(&burn, 0.0);
+            assert!(!burning.is_empty(), "{duration} deg never burned");
+            for at in burning {
+                let since = (at + 0.25 - spark).rem_euclid(720.0);
+                assert!(
+                    since < (opening - spark).rem_euclid(720.0),
+                    "{duration} deg from {spark:.1} burns at {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_plug_and_diesel_heat_ends_where_the_exhaust_valve_opens() {
+    // The trailing plug, ten degrees behind with 0.3 of the charge, is a third
+    // through at 370: `0.7 * 0.46474 + 0.3 * (1 - exp(-5 / 27)) = 0.37603`.
+    let two = TwoPlugCombustion::new(WiebeProfile::default(), deg(10.0), 0.3);
+    let burn = latched(&opening_at(deg(370.0), HeatRelease::TwoPlug(two)), None);
+    approx(over_a_cycle(&burn, 0.0).0, 0.37603, 1e-5);
+
+    // Lit at 360, half of it premixed over 40 degrees and half diffusion over
+    // 80. At 380 they are a half and a quarter through:
+    // `0.5 * 0.46474 + 0.5 * (1 - exp(-5 / 64)) = 0.26994`.
+    let diesel = DieselCombustion {
+        premixed_duration: deg(40.0),
+        diffusion_duration: deg(80.0),
+        premixed_form_factor: 2.0,
+        diffusion_form_factor: 2.0,
+        efficiency_parameter: 5.0,
+        ..DieselCombustion::default()
+    };
+    let model = opening_at(deg(380.0), HeatRelease::Compression(diesel));
+    let ignition = Autoignition {
+        angle: deg(360.0),
+        delay: 0.001,
+        premixed_fraction: 0.5,
+    };
+    approx(
+        over_a_cycle(&latched(&model, Some(ignition)), 0.0).0,
+        0.26994,
+        1e-5,
+    );
+}
+
+#[test]
+fn a_sealed_charge_of_much_residual_burns_its_fresh_part_to_the_opening() {
+    // 0.6 of the charge is fresh, and 0.46474 of that burns by 370: the burnt
+    // fraction gains 0.27884.
+    let mut model = opening_at(deg(370.0), HeatRelease::default());
+    model.heat.scaling = 0.0;
+    // Sealed: the valves never lift, and heat still stops at the opening.
+    model.valves.intake.duration = 0.0;
+    model.valves.exhaust.duration = 0.0;
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = deg(300.0);
+    st.cylinder.burned_fraction = 0.4;
+    st.latch = model.latch(&st.cylinder, omega);
+    st.latch.pressure = env.pressure;
+    // On past the whole burn.
+    for _ in 0..150 {
+        st = solver.substep(&model, &st, omega, deg(1.0), &ports);
+    }
+    approx(st.cylinder.burned_fraction - 0.4, 0.27884, 1e-5);
+}

@@ -1412,6 +1412,10 @@ pub struct CycleCombustion {
     mixture: GasMixture,
     /// Each Wiebe of the cycle with its share of the charge.
     stages: [Option<(f64, WiebeProfile)>; 2],
+    /// Exhaust valve opening as it stood when the charge was latched, in cycle
+    /// coordinates [rad]. No Wiebe releases heat past it: what is unburnt then
+    /// leaves unburnt.
+    end: f64,
     air_fuel_ratio: f64,
     /// Heat released per unit of the trapped fuel's heating value burned.
     efficiency: f64,
@@ -1429,7 +1433,8 @@ impl CycleCombustion {
     }
 
     /// The same burn as one cycle of a scattering engine has it: every stage
-    /// half burned `shift` radians later and `stretch` times as long.
+    /// half burned `shift` radians later and `stretch` times as long. The
+    /// exhaust valve opens where it did, so it cuts a late burn short.
     pub(crate) fn scattered(mut self, shift: f64, stretch: f64) -> Self {
         for (_, stage) in self.stages.iter_mut().flatten() {
             // Where a Wiebe is half burned, after its spark.
@@ -1452,22 +1457,31 @@ impl CycleCombustion {
         self.stages.iter().flatten()
     }
 
+    /// Whether `theta` lies between a stage's spark and the exhaust opening.
+    fn before_end(&self, stage: &WiebeProfile, theta: f64) -> bool {
+        stage.phase(theta) < wrap_cycle(self.end - stage.spark_angle)
+    }
+
     /// Burn rate of all stages with respect to crank angle [1/rad].
     fn dburned_dtheta(&self, theta: f64) -> f64 {
         self.stages()
+            .filter(|(_, stage)| self.before_end(stage, theta))
             .map(|(share, stage)| share * stage.dburned_dtheta(theta))
             .sum()
     }
 
-    /// Fraction burned between `from` and `from + dtheta` [-].
+    /// Fraction burned between `from` and `from + dtheta` [-]. The step must
+    /// not run across the exhaust opening.
     pub(super) fn increment(&self, from: f64, dtheta: f64) -> f64 {
         self.stages()
+            .filter(|(_, stage)| self.before_end(stage, from + 0.5 * dtheta))
             .map(|(share, stage)| share * stage.increment(from, dtheta))
             .sum()
     }
 
     fn is_burning(&self, theta: f64) -> bool {
-        self.stages().any(|(_, stage)| stage.is_burning(theta))
+        self.stages()
+            .any(|(_, stage)| stage.is_burning(theta) && self.before_end(stage, theta))
     }
 }
 
@@ -1732,6 +1746,7 @@ impl CylinderModel {
         CycleCombustion {
             mixture: self.gas.mixture,
             stages: self.combustion.burn_stages(latch),
+            end: self.valves.exhaust.open_angle,
             air_fuel_ratio: self.air_fuel_ratio,
             efficiency: self.combustion.combustion_efficiency() * richness_efficiency,
         }
@@ -1966,8 +1981,9 @@ impl CylinderModel {
     }
 
     /// How far into a step of `dtheta` from `from` the first corner of the
-    /// right-hand side lies [rad]: a valve leaving or meeting its seat, or a
-    /// burn stage starting or ending. `None` if the step is smooth inside.
+    /// right-hand side lies [rad]: a valve leaving or meeting its seat, a
+    /// burn stage starting or ending, or the latched end of heat release.
+    /// `None` if the step is smooth inside.
     pub(super) fn next_corner(&self, latch: &CycleLatch, from: f64, dtheta: f64) -> Option<f64> {
         let mut first: Option<f64> = None;
         let mut consider = |angle: f64| {
@@ -1986,10 +2002,12 @@ impl CylinderModel {
             }
         }
         if latch.fuel_mass > 0.0 {
-            for (_, stage) in self.combustion_of(latch).stages() {
+            let burn = self.combustion_of(latch);
+            for (_, stage) in burn.stages() {
                 consider(stage.spark_angle);
                 consider(stage.spark_angle + stage.duration);
             }
+            consider(burn.end);
         }
         first
     }
