@@ -217,7 +217,7 @@ impl GasIntake {
             pressure: block.environment.pressure,
             temperature: block.environment.temperature,
         };
-        let ducts = build::build(
+        let ducts = layout::build(
             &block.intake_system,
             &block.firing,
             block.bore_spacing,
@@ -225,7 +225,8 @@ impl GasIntake {
             ambient,
             grid,
             !block.forced_induction.is_empty(),
-        );
+        )
+        .expect("from_toml's check_pipes refuses an intake whose layout does not check");
         let cylinders = block
             .firing
             .cylinders

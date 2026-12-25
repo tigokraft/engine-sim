@@ -242,7 +242,16 @@ impl GasExhaust {
             temperature: block.environment.temperature,
         };
         let banks = block.firing.banks();
-        let mut ducts = build::build(&block.exhaust, &banks, gas, ambient, grid, open_cutout);
+        let mut ducts = layout::build(
+            &block.exhaust,
+            &banks,
+            &block.firing.positions(),
+            gas,
+            ambient,
+            grid,
+            open_cutout,
+        )
+        .expect("from_toml's check_pipes refuses an exhaust whose layout does not check");
         let jets = add_noise(&mut ducts, sample_rate, block.firing.len());
         let cylinders = block
             .firing
