@@ -1420,6 +1420,27 @@ mod tests {
     }
 
     #[test]
+    fn an_idles_stems_add_up_to_its_mix() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let plan = idling(&preset, &script).with_stems(true);
+        let mut idle = Idle::new(&plan).unwrap();
+        idle.stems = vec![Vec::new(); idle.synth.source_names().len()];
+        idle.capture = true;
+        let mut heard = 0.0f32;
+        for _ in 0..24 {
+            idle.frame();
+        }
+        assert_eq!(idle.pre_nonlinear_mix.len(), 24 * idle.chunk.len());
+        for (i, &mix) in idle.pre_nonlinear_mix.iter().enumerate() {
+            let sum: f32 = idle.stems.iter().map(|buffer| buffer[i]).sum();
+            assert!((sum - mix).abs() < 1e-5, "{sum} against {mix}");
+            heard = heard.max(mix.abs());
+        }
+        assert!(heard > 0.0, "silence");
+    }
+
+    #[test]
     fn a_load_far_too_high_is_reported_as_a_stall() {
         let preset = EnginePreset::inline_four();
         let script = script::idle_hold(&preset);
