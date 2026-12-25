@@ -254,3 +254,32 @@ fn blowdown_conserves_and_its_first_peak_converges_with_the_grid() {
     assert!(change[change.len() - 1] < change[0], "{change:?}");
     assert!(change[change.len() - 1] < 0.01, "{change:?}");
 }
+
+#[test]
+fn a_valve_all_but_shut_leaves_a_wall() {
+    // The last substep before a cam closes can have an area of 1e-19 m^2, so
+    // the flow through it is lost in the round-off of the wall pressure.
+    for step in 0..400 {
+        let speed = 0.01 * f64::from(step) - 2.0;
+        for outward in [-1.0, 1.0] {
+            let mut inside = still(99_579.0, 890.0);
+            inside.velocity = speed;
+            for pressure in [0.99 * inside.pressure, 1.01 * inside.pressure] {
+                let (flux, face) = valve_end(
+                    &GAS,
+                    &inside,
+                    &cylinder(pressure, 734.0),
+                    2e-19,
+                    PIPE,
+                    outward,
+                );
+                assert!(
+                    (face.pressure / inside.pressure - 1.0).abs() < 0.01,
+                    "{speed} m/s: face at {} Pa",
+                    face.pressure
+                );
+                assert!(flux.mass.abs() < 1e-12, "{speed} m/s: {}", flux.mass);
+            }
+        }
+    }
+}
