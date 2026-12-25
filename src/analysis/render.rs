@@ -226,6 +226,10 @@ impl<'a> RenderPlan<'a> {
             driveline.rpm = rpm;
             driveline.throttle = controls.throttle;
             driveline.govern_idle(&mut block, dt);
+            // Solved cylinders are judged by their own knocks.
+            if let Some(knocks) = synth.solved_knocks() {
+                block.report_cylinder_knocks(&knocks);
+            }
             block.update(dt, rpm);
             synth.set_snapshot(&source.sample(&block, rpm, dt, controls));
             synth.update_gas_exhaust(&block);

@@ -3310,3 +3310,43 @@ fn every_open_trumpet_has_its_own_place() {
     let synth = EngineSynth::new(config);
     assert_eq!(synth.propagation.other_intake_paths.len(), 7);
 }
+
+/// With a coupled engine it is a solved cylinder's knock that strikes the
+/// voice, in that cylinder. The snapshot here carries no knock at all, so
+/// nothing else can.
+#[test]
+fn a_solved_cylinders_knock_strikes_the_voice_in_it() {
+    let preset = crate::bench::EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    let mut block = preset.block(crate::environment::Environment::default());
+    block.throttle = 1.0;
+    for _ in 0..600 {
+        block.update(1.0 / 240.0, 6000.0);
+    }
+    block.model.knock.octane_number = 40.0;
+    let grid = crate::physics::pipework::build::Grid {
+        cell_length: 0.08,
+        cfl: 0.8,
+    };
+    let mut synth = EngineSynth::new(preset.synth_config(&block, FS));
+    let mut path = EnginePath::new(&block, FS, grid).unwrap();
+    path.prime(6000.0);
+    synth.set_engine_path(path);
+    let mut snapshot = loaded_snapshot();
+    snapshot.rpm = 6000.0;
+    snapshot.knock_intensity = 0.0;
+    synth.set_snapshot(&snapshot);
+
+    let start = synth.solved_knocks().unwrap();
+    let mut struck = [false; 8];
+    let mut frame = [0.0f32; 2];
+    // Two cycles at 6000 rev/min.
+    for _ in 0..(0.04 * FS) as usize {
+        synth.render(&mut frame, 2);
+        if synth.knock.envelope > 0.0 {
+            struck[synth.knocking] = true;
+        }
+    }
+    let knocks = synth.solved_knocks().unwrap();
+    assert!(knocks[..8].iter().zip(&start).all(|(now, then)| now > then));
+    assert_eq!(struck, [true; 8]);
+}

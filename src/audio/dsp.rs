@@ -3476,6 +3476,8 @@ pub struct EngineSynth {
     structure: StructuralPath,
     /// The cylinder the knock voice was last struck in.
     knocking: usize,
+    /// Each solved cylinder's knock count the voice has been struck for.
+    heard_knocks: [u64; MAX_CYLINDERS],
     /// What each cylinder's burn phasing this cycle adds to the pressure
     /// slope over the cycle [Pa/cycle].
     burn_change: Vec<[f32; CYCLE_TABLE]>,
@@ -3784,6 +3786,7 @@ impl EngineSynth {
             // hammering, rather than by an equaliser sitting on the exhaust.
             structure: StructuralPath::new(fs, &config.structure.modes()),
             knocking: 0,
+            heard_knocks: [0; MAX_CYLINDERS],
             burn_change: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             gas_pressure: vec![0.0; config.cylinders.len()],
             force_gate: vec![0.0; config.cylinders.len()],
@@ -4215,8 +4218,11 @@ impl EngineSynth {
             // happens at, and so it is when the knock voice is struck.
             let ahead = (tap.evo_phase - previous).rem_euclid(1.0);
             if ahead < increment && alive {
-                self.knock.trigger();
-                self.knocking = index;
+                // Solved cylinders strike the voice themselves.
+                if self.engine_path.is_none() {
+                    self.knock.trigger();
+                    self.knocking = index;
+                }
                 if self.snapshot.anti_lag {
                     // Anti-lag pops are periodic and locked to firing rather
                     // than the Poisson cut process `BackfireVoice` runs, and
@@ -4549,6 +4555,18 @@ impl EngineSynth {
             for (out, &wall) in self.wall_pressures.iter_mut().zip(walls) {
                 *out = wall * exhaust_level;
             }
+            // A cylinder that has counted a knock strikes the voice in it, as
+            // hard as its own integral went.
+            let cylinders = path.engine().cylinders();
+            for (i, (heard, cylinder)) in self.heard_knocks.iter_mut().zip(cylinders).enumerate() {
+                if cylinder.knocks() != *heard {
+                    *heard = cylinder.knocks();
+                    self.knock
+                        .set_intensity(cylinder.knock_intensity().min(50.0) as f32);
+                    self.knock.trigger();
+                    self.knocking = i;
+                }
+            }
         } else if let Some(gas) = &mut self.gas {
             gas.step(cycle_hz, &mut self.tailpipe_pressures);
             for tp in &mut self.tailpipe_pressures {
@@ -4770,7 +4788,15 @@ impl EngineSynth {
         let pascals = self.intake_network.pascals(self.config.sample_rate);
         self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
         self.place_walls(path.walls().groups());
+        self.heard_knocks = path.knocks();
         self.engine_path = Some(path);
+    }
+
+    /// Each solved cylinder's knocks so far, for
+    /// [`EngineBlock::report_cylinder_knocks`]; `None` without a coupled
+    /// engine.
+    pub fn solved_knocks(&self) -> Option<[u64; MAX_CYLINDERS]> {
+        self.engine_path.as_ref().map(EnginePath::knocks)
     }
 
     /// Puts a source on the car for each stretch of a solved exhaust's walls.
