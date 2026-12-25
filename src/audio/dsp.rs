@@ -3546,8 +3546,9 @@ pub struct EngineSynth {
     fade_in: Smoothed,
 }
 
-/// Shares of `core_structure` distributed across the outer block surfaces.
-/// The fractions sum to `1.0` so linear superposition preserves total output.
+/// Energy shares of `core_structure` distributed across the outer block surfaces.
+/// Applied as `share.sqrt()` so `sum w_i^2 = 1.0` preserves total incoherent
+/// radiated power (coherent low-frequency summation can raise low-end level).
 pub(crate) const CORE_SHARES: &[(&str, f32)] = &[
     ("sump", 0.35),
     ("block_left", 0.25),
@@ -3555,8 +3556,10 @@ pub(crate) const CORE_SHARES: &[(&str, f32)] = &[
     ("front_cover", 0.15),
 ];
 
-/// Shares of `struck` (valve seatings, gas pressure, knock) distributed across
-/// the outer block surfaces. The `"head_covers"` share splits evenly by bank.
+/// Energy shares of `struck` (valve seatings, gas pressure, knock) distributed
+/// across the outer block surfaces. Applied as `share.sqrt()` so `sum w_i^2 = 1.0`
+/// preserves total incoherent radiated power (coherent low-frequency summation can
+/// raise low-end level). The `"head_covers"` energy share splits evenly by bank.
 pub(crate) const STRUCK_SHARES: &[(&str, f32)] = &[
     ("head_covers", 0.5),
     ("block_left", 0.125),
@@ -3752,15 +3755,29 @@ impl EngineSynth {
             [0.0, 1.0, 0.0],
         );
 
-        let block_aperture = Aperture::new(
-            [
-                config.aperture_positions.block[0] as f32,
-                config.aperture_positions.block[1] as f32,
-                config.aperture_positions.block[2] as f32,
-            ],
-            block_area,
-            [0.0, 0.0, 1.0],
-        );
+        let block = config.aperture_positions.block;
+        let intake = config.aperture_positions.intake;
+        let bore_spacing = config.structure.bore_spacing.max(0.05);
+        let bank_count = config.bank_count.max(1);
+        let cyls_per_bank = config.cylinders.len().div_ceil(bank_count).max(1);
+        let engine_length = cyls_per_bank as f64 * bore_spacing;
+        let hy = 0.5 * engine_length;
+        let hx = if bank_count > 1 {
+            bore_spacing
+        } else {
+            0.5 * bore_spacing
+        }; // [est]
+        let head_z = block[2] + 0.22; // [est]
+        let sump_z = (block[2] - 0.22).max(0.15); // [est]
+        let front_y = block[1] + hy;
+        let rear_y = block[1] - hy;
+        let block_ap = |pos: [f64; 3], facing: [f32; 3]| {
+            Aperture::new(
+                [pos[0] as f32, pos[1] as f32, pos[2] as f32],
+                block_area,
+                facing,
+            )
+        };
 
         let intake_aperture = match intake_mouths.first() {
             Some(&first) => first,
@@ -3793,53 +3810,133 @@ impl EngineSynth {
             push_source(format!("intake_{}", i + 1), ap, false);
         }
         let head_covers: Vec<usize> = (0..config.bank_count)
-            .map(|b| push_source(format!("head_cover_{b}"), block_aperture, false))
+            .map(|b| {
+                let ap = if bank_count == 1 {
+                    block_ap([block[0], block[1], head_z], [0.0, 0.0, 1.0])
+                } else {
+                    let x_off =
+                        (b as f64 - 0.5 * (bank_count - 1) as f64) * (hx / (bank_count - 1) as f64);
+                    let facing = [if x_off < 0.0 { -0.5 } else { 0.5 }, 0.0, 0.866_025_4];
+                    block_ap([block[0] + x_off, block[1], head_z], facing)
+                };
+                push_source(format!("head_cover_{b}"), ap, false)
+            })
             .collect();
-        let block_left = push_source("block_left".to_string(), block_aperture, false);
-        let block_right = push_source("block_right".to_string(), block_aperture, false);
-        let sump = push_source("sump".to_string(), block_aperture, false);
-        let front_cover = push_source("front_cover".to_string(), block_aperture, false);
-        let injector = config
-            .mechanical
-            .injector
-            .is_some()
-            .then(|| push_source("injector".to_string(), block_aperture, false));
-        let timing_chain = config
-            .mechanical
-            .timing_chain
-            .is_some()
-            .then(|| push_source("timing_chain".to_string(), block_aperture, false));
-        let gear_whine = config
-            .mechanical
-            .gear_whine
-            .is_some()
-            .then(|| push_source("gear_whine".to_string(), block_aperture, false));
-        let accessory = config
-            .mechanical
-            .accessory
-            .is_some()
-            .then(|| push_source("accessory".to_string(), block_aperture, false));
-        let starter = push_source("starter".to_string(), block_aperture, false);
-        let turbo = config
-            .turbo
-            .is_some()
-            .then(|| push_source("turbo".to_string(), block_aperture, false));
-        let roots = config
-            .roots
-            .is_some()
-            .then(|| push_source("roots".to_string(), block_aperture, false));
-        let centrifugal = config
-            .centrifugal
-            .is_some()
-            .then(|| push_source("centrifugal".to_string(), block_aperture, false));
-        let blow_off = config
-            .blow_off
-            .is_some()
-            .then(|| push_source("blow_off".to_string(), block_aperture, false));
-        let wastegate = config
-            .wastegate
-            .is_some()
-            .then(|| push_source("wastegate".to_string(), block_aperture, false));
+        let block_left = push_source(
+            "block_left".to_string(),
+            block_ap([block[0] - hx, block[1], block[2]], [-1.0, 0.0, 0.0]),
+            false,
+        );
+        let block_right = push_source(
+            "block_right".to_string(),
+            block_ap([block[0] + hx, block[1], block[2]], [1.0, 0.0, 0.0]),
+            false,
+        );
+        let sump = push_source(
+            "sump".to_string(),
+            block_ap([block[0], block[1], sump_z], [0.0, 0.0, -1.0]),
+            false,
+        );
+        let front_cover = push_source(
+            "front_cover".to_string(),
+            block_ap([block[0], front_y, block[2]], [0.0, 1.0, 0.0]),
+            false,
+        );
+        // [est] injector mounted above the head cover.
+        let injector = config.mechanical.injector.is_some().then(|| {
+            push_source(
+                "injector".to_string(),
+                block_ap([block[0], block[1], head_z + 0.05], [0.0, 0.0, 1.0]),
+                false,
+            )
+        });
+        let timing_chain = config.mechanical.timing_chain.is_some().then(|| {
+            push_source(
+                "timing_chain".to_string(),
+                block_ap([block[0], front_y, block[2] + 0.05], [0.0, 1.0, 0.0]),
+                false,
+            )
+        });
+        let gear_whine = config.mechanical.gear_whine.is_some().then(|| {
+            push_source(
+                "gear_whine".to_string(),
+                block_ap([block[0], front_y, block[2]], [0.0, 1.0, 0.0]),
+                false,
+            )
+        });
+        // [est] accessory drive on the right front corner.
+        let accessory = config.mechanical.accessory.is_some().then(|| {
+            push_source(
+                "accessory".to_string(),
+                block_ap([block[0] + hx, front_y, block[2] + 0.05], [1.0, 0.0, 0.0]),
+                false,
+            )
+        });
+        // [est] starter tucked along the lower left rear of the block.
+        let starter = push_source(
+            "starter".to_string(),
+            block_ap(
+                [block[0] - hx, rear_y, (block[2] - 0.08).max(0.15)],
+                [-1.0, 0.0, 0.0],
+            ),
+            false,
+        );
+        // [est] turbocharger housing outboard of the right bank.
+        let turbo = config.turbo.is_some().then(|| {
+            push_source(
+                "turbo".to_string(),
+                block_ap(
+                    [block[0] + hx + 0.12, block[1], block[2] + 0.05],
+                    [1.0, 0.0, 0.0],
+                ),
+                false,
+            )
+        });
+        // [est] roots blower seated above the head cover.
+        let roots = config.roots.is_some().then(|| {
+            push_source(
+                "roots".to_string(),
+                block_ap([block[0], block[1], head_z + 0.12], [0.0, 0.0, 1.0]),
+                false,
+            )
+        });
+        // [est] centrifugal blower ahead of the right front corner.
+        let centrifugal = config.centrifugal.is_some().then(|| {
+            push_source(
+                "centrifugal".to_string(),
+                block_ap(
+                    [block[0] + hx + 0.08, front_y, block[2] + 0.10],
+                    [0.0, 1.0, 0.0],
+                ),
+                false,
+            )
+        });
+        // [est] blow-off valve midway along the charge pipe from right bank to intake.
+        let blow_off = config.blow_off.is_some().then(|| {
+            push_source(
+                "blow_off".to_string(),
+                block_ap(
+                    [
+                        0.5 * (block[0] + hx + intake[0]),
+                        0.5 * (block[1] + intake[1]),
+                        0.5 * (block[2] + intake[2]),
+                    ],
+                    [0.0, 1.0, 0.0],
+                ),
+                false,
+            )
+        });
+        // [est] wastegate co-located with the turbocharger housing.
+        let wastegate = config.wastegate.is_some().then(|| {
+            push_source(
+                "wastegate".to_string(),
+                block_ap(
+                    [block[0] + hx + 0.12, block[1], block[2] + 0.05],
+                    [1.0, 0.0, 0.0],
+                ),
+                false,
+            )
+        });
         let wall_start = sources.len();
         let source_map = SourceMap {
             tailpipe_count,
@@ -4869,17 +4966,18 @@ impl EngineSynth {
             self.source_inputs[self.source_map.tailpipe_count + m] =
                 self.intake_mouths.get(m).copied().unwrap_or(0.0);
         }
-        self.source_inputs[self.source_map.sump] += core_structure * CORE_SHARES[0].1;
-        self.source_inputs[self.source_map.block_left] += core_structure * CORE_SHARES[1].1;
-        self.source_inputs[self.source_map.block_right] += core_structure * CORE_SHARES[2].1;
-        self.source_inputs[self.source_map.front_cover] += core_structure * CORE_SHARES[3].1;
-        let head_share = STRUCK_SHARES[0].1 / self.source_map.head_covers.len().max(1) as f32;
+        self.source_inputs[self.source_map.sump] += core_structure * CORE_SHARES[0].1.sqrt();
+        self.source_inputs[self.source_map.block_left] += core_structure * CORE_SHARES[1].1.sqrt();
+        self.source_inputs[self.source_map.block_right] += core_structure * CORE_SHARES[2].1.sqrt();
+        self.source_inputs[self.source_map.front_cover] += core_structure * CORE_SHARES[3].1.sqrt();
+        let head_weight =
+            (STRUCK_SHARES[0].1 / self.source_map.head_covers.len().max(1) as f32).sqrt();
         for &idx in &self.source_map.head_covers {
-            self.source_inputs[idx] += struck * head_share;
+            self.source_inputs[idx] += struck * head_weight;
         }
-        self.source_inputs[self.source_map.block_left] += struck * STRUCK_SHARES[1].1;
-        self.source_inputs[self.source_map.block_right] += struck * STRUCK_SHARES[2].1;
-        self.source_inputs[self.source_map.sump] += struck * STRUCK_SHARES[3].1;
+        self.source_inputs[self.source_map.block_left] += struck * STRUCK_SHARES[1].1.sqrt();
+        self.source_inputs[self.source_map.block_right] += struck * STRUCK_SHARES[2].1.sqrt();
+        self.source_inputs[self.source_map.sump] += struck * STRUCK_SHARES[3].1.sqrt();
         if let Some(idx) = self.source_map.injector {
             self.source_inputs[idx] =
                 self.structure_injector.process(parts.injector * mech_level) * struct_gain;
