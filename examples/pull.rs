@@ -109,6 +109,18 @@ fn report_idle(idle: &IdleRender) {
     println!("bypass            {:.3}", idle.bypass);
     println!("spark             {:.1} deg BTDC", idle.spark);
     println!("residual          {:.1} %", 100.0 * idle.residual);
+    for (i, c) in idle.cylinders.iter().enumerate() {
+        println!(
+            "cylinder {}        spark {:.1}, retard {:.2} deg, {} knocks (worst I-1 {:.2}), \
+             work CoV {:.1} %",
+            i + 1,
+            c.spark,
+            c.retard,
+            c.knocks,
+            c.knock_intensity,
+            100.0 * c.work_cov,
+        );
+    }
     match idle.stalled_at {
         Some(at) => println!("stall             STALLED after {at:.1} s"),
         None => println!("stall             none"),

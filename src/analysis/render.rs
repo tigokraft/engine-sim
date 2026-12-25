@@ -816,6 +816,49 @@ pub struct IdleRender {
     pub bypass: f64,
     pub spark: f64,
     pub residual: f64,
+    /// Each cylinder over the recording.
+    pub cylinders: Vec<IdleCylinder>,
+}
+
+/// What one cylinder did over an idle's recording.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IdleCylinder {
+    /// Mean knock retard [deg] and spark advance [deg BTDC].
+    pub retard: f64,
+    pub spark: f64,
+    /// Cycles that knocked, and the farthest past one their integral went.
+    pub knocks: u64,
+    pub knock_intensity: f64,
+    /// Standard deviation of its cycles' net work over their mean [-].
+    pub work_cov: f64,
+}
+
+/// One cylinder's recording as it is gathered.
+#[derive(Debug, Clone, Default)]
+struct Gathered {
+    retard: f64,
+    spark: f64,
+    knocks_before: u64,
+    knock_intensity: f64,
+    /// Each cycle's work [J].
+    works: Vec<f64>,
+}
+
+impl Gathered {
+    fn finish(&self, knocks: u64, frames: f64) -> IdleCylinder {
+        // The first is the cycle that had closed before the recording.
+        let works = self.works.get(1..).unwrap_or_default();
+        let count = works.len().max(1) as f64;
+        let mean = works.iter().sum::<f64>() / count;
+        let variance = works.iter().map(|w| (w - mean).powi(2)).sum::<f64>() / count;
+        IdleCylinder {
+            retard: self.retard / frames,
+            spark: self.spark / frames,
+            knocks: knocks - self.knocks_before,
+            knock_intensity: self.knock_intensity,
+            work_cov: variance.sqrt() / mean.abs(),
+        }
+    }
 }
 
 impl RenderPlan<'_> {
@@ -850,17 +893,32 @@ impl RenderPlan<'_> {
         };
         let mut samples = Vec::with_capacity(frames * idle.chunk.len());
         let mut speeds = Vec::with_capacity(frames);
-        let (mut bypass, mut spark, mut residual) = (0.0, 0.0, 0.0);
+        let (mut bypass, mut residual) = (0.0, 0.0);
+        let mut gathered: Vec<Gathered> = idle
+            .engine()
+            .cylinders()
+            .iter()
+            .map(|c| Gathered {
+                knocks_before: c.knocks(),
+                ..Gathered::default()
+            })
+            .collect();
         for frame in 0..frames {
             idle.frame();
             samples.extend_from_slice(&idle.chunk);
             speeds.push(idle.rpm());
             bypass += idle.block.idle_bypass;
-            spark += idle.block.ecu.schedule_spark_advance_with_throttle(
-                idle.block.load_fraction(),
-                idle.rpm(),
-                0.0,
-            );
+            let engine = idle.synth.engine_path().expect("fitted").engine();
+            for (i, (into, cylinder)) in gathered.iter_mut().zip(engine.cylinders()).enumerate() {
+                into.retard += idle.block.ecu.cylinder_knock_retard[i];
+                let angle = cylinder.model().combustion.commanded_angle();
+                into.spark += 360.0 - angle.to_degrees();
+                into.knock_intensity = into.knock_intensity.max(cylinder.knock_intensity());
+                let work = cylinder.last_cycle().map_or(0.0, |c| c.work);
+                if into.works.last() != Some(&work) {
+                    into.works.push(work);
+                }
+            }
             residual += idle.cylinder_mean(|c| c.residual, 0.0);
             if idle.stalled() {
                 stalled_at = Some(settle_seconds + (frame + 1) as f64 / PHYSICS_HZ);
@@ -873,6 +931,12 @@ impl RenderPlan<'_> {
             .expect("fitted")
             .take_cycle_speeds();
         let count = speeds.len().max(1) as f64;
+        let cylinders: Vec<IdleCylinder> = gathered
+            .iter()
+            .zip(idle.engine().cylinders())
+            .map(|(gathered, c)| gathered.finish(c.knocks(), count))
+            .collect();
+        let spark = cylinders.iter().map(|c| c.spark).sum::<f64>() / cylinders.len() as f64;
         let wall_seconds = started.elapsed().as_secs_f64();
         let sample_rate = f64::from(self.sample_rate);
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
@@ -894,8 +958,9 @@ impl RenderPlan<'_> {
             stalled_at,
             cycles,
             bypass: bypass / count,
-            spark: spark / count,
+            spark,
             residual: residual / count,
+            cylinders,
         })
     }
 }
