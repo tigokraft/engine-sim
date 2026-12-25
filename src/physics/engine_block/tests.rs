@@ -2439,3 +2439,106 @@ fn exhaust_temperature_rises_with_load() {
         );
     }
 }
+
+/// The S65 with high lobes on other centres than its own, its cams turned to
+/// one place so that the offset between the lobes can be read off them.
+fn switched_s65() -> crate::bench::EnginePreset {
+    let mut preset = crate::bench::EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+    preset.cam_switch = Some(
+        toml::from_str(
+            "engage_rpm = 6000.0\n\
+             release_rpm = 5600.0\n\
+             intake_high = { open_deg = 697.0, duration_deg = 290.0, lift = 0.012 }\n\
+             exhaust_high = { open_deg = 455.0, duration_deg = 280.0, lift = 0.012 }\n",
+        )
+        .unwrap(),
+    );
+    preset.cam_phasing = Some(
+        toml::from_str(
+            "intake_range_deg = [72.0, 130.0]\n\
+             exhaust_range_deg = [81.0, 129.0]\n\
+             slew_deg_per_s = 200.0\n\
+             rpm = [5000.0]\n\
+             load = [0.5]\n\
+             intake_deg = [[95.0]]\n\
+             exhaust_deg = [[105.0]]\n",
+        )
+        .unwrap(),
+    );
+    preset
+}
+
+/// Run over the switch up and back down, the block's cylinder traps one charge
+/// a cycle, changes lobe within a cycle of the command, keeps each high lobe
+/// at its ground-in angle to where the phaser has the low one, and leaves the
+/// synth's tables cut where they were.
+#[test]
+fn the_block_switches_lobes_without_losing_or_doubling_a_charge() {
+    for (phased, centres) in [(true, [95.0, 105.0]), (false, [115.0, 115.0])] {
+        let mut preset = switched_s65();
+        if !phased {
+            preset.cam_phasing = None;
+        }
+        let mut block = preset.block(Environment::default());
+        let parked = block.table_origin();
+        let frame = 1.0 / 2000.0;
+        let mut turned = 0.0;
+        let mut latched_at = None;
+        let mut latches = 0;
+        // The rise and the fall take a second each, between holds of half one.
+        let speed = |t: f64| {
+            5000.0 + 2000.0 * (t - 0.5).clamp(0.0, 1.0) - 2000.0 * (t - 2.0).clamp(0.0, 1.0)
+        };
+        let mut commanded_since = 0.0;
+        let mut commanded = false;
+        let mut changes = 0;
+        for step in 0..7000 {
+            let rpm = speed(f64::from(step) * frame);
+            let before = block.master.latch;
+            block.update(frame, rpm);
+            turned += rpm * 6.0 * frame;
+            let state = &block.master.cylinder;
+            assert!(state.mass.is_finite() && state.temperature.is_finite());
+            assert!(block.model.pressure(&block.master).is_finite());
+            if block.master.latch != before {
+                latches += 1;
+                if let Some(last) = latched_at {
+                    // A frame is at most 42 degrees, and the phaser turns less.
+                    let apart: f64 = turned - last;
+                    assert!((apart - 720.0).abs() < 60.0, "{apart} deg at {rpm}");
+                }
+                latched_at = Some(turned);
+            }
+            let switching = block.switching.unwrap();
+            if switching.commanded != commanded {
+                commanded = switching.commanded;
+                commanded_since = turned;
+                changes += 1;
+            }
+            if turned - commanded_since > 720.0 {
+                assert_eq!(switching.on_high, [commanded; 2], "at {rpm}");
+            }
+            assert_eq!(block.table_origin(), parked);
+            // Past the phasers' travel.
+            if f64::from(step) * frame > 0.3 {
+                let offsets = switching.offsets(switching.on_high);
+                let valves = block.model.valves;
+                let at = [valves.intake_centreline(), valves.exhaust_centreline()];
+                for (i, low) in centres.into_iter().enumerate() {
+                    let off = at[i] - deg(low) - offsets[i];
+                    assert!(off.abs() < 1e-9, "side {i}: {off} rad");
+                }
+                let ground = if switching.on_high[0] { 7.0 } else { 0.0 };
+                assert!((offsets[0] - deg(ground)).abs() < 1e-9);
+                let ground = if switching.on_high[1] { 10.0 } else { 0.0 };
+                assert!((offsets[1] - deg(ground)).abs() < 1e-9);
+            }
+        }
+        assert_eq!(changes, 2, "up and down once each");
+        let cycles = turned / 720.0;
+        assert!(
+            (f64::from(latches) - cycles).abs() < 1.5,
+            "{latches} charges in {cycles} cycles"
+        );
+    }
+}

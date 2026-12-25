@@ -1903,12 +1903,14 @@ impl EngineBlock {
     /// Exhaust valve opening cylinder pressure for cylinder `i` [Pa].
     ///
     /// The crank angle the synth's cycle tables are cut at [rad]: exhaust
-    /// valve opening, or with cam phasing the opening the engine was built
-    /// with, so that it stays put while the cam turns.
+    /// valve opening, or with cam phasing or switching the opening the engine
+    /// was built with, so that it stays put while the cam turns or the
+    /// followers change lobe.
     pub fn table_origin(&self) -> f64 {
-        match self.cam {
-            Some(_) => self.parked_evo,
-            None => self.model.valves.exhaust.open_angle,
+        if self.cam.is_some() || self.switching.is_some() {
+            self.parked_evo
+        } else {
+            self.model.valves.exhaust.open_angle
         }
     }
 
@@ -2066,6 +2068,9 @@ impl EngineBlock {
             bank.plenum.gamma = self.model.gas.gamma_burned;
             bank.plenum.gas_constant = self.model.gas.r_burned;
         }
+        if let Some(switching) = &mut self.switching {
+            switching.command(rpm);
+        }
         let cam = self
             .cam
             .as_ref()
@@ -2134,9 +2139,20 @@ impl EngineBlock {
             } else {
                 plan.dt
             };
+            // The followers change lobe between pieces, where the crank lets
+            // their pin slide.
+            if let Some(switching) = &mut self.switching {
+                let fitted = *switching;
+                fitted.change(&mut self.model.valves, &mut switching.on_high, from);
+            }
             // The cams turn before each piece, no further than the phasers
-            // travel in its time.
-            if let Some((target, slew)) = cam {
+            // travel in its time. The map places the low lobes; a high one is
+            // ground at its own angle to them.
+            if let Some((mut target, slew)) = cam {
+                if let Some(switching) = &self.switching {
+                    let offsets = switching.offsets(switching.on_high);
+                    target = [target[0] + offsets[0], target[1] + offsets[1]];
+                }
                 let most = (slew * dt).min(0.5 * omega.abs() * dt);
                 cam::turn(&mut self.model.valves, target, most, from);
             }
