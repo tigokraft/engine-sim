@@ -196,6 +196,14 @@ impl GasCylinder {
         )
     }
 
+    /// The gas as it now stands and the exhaust valve's lift [m] at the
+    /// middle of a step of `h` seconds at `omega` rad/s: what its jet is made
+    /// from.
+    pub fn at_exhaust_valve(&self, h: f64, omega: f64) -> (ValveCylinder, f64) {
+        let theta = wrap_cycle(self.state.cylinder.theta + 0.5 * h * omega.max(0.0));
+        (self.gas(), self.model.valves.exhaust.lift(theta))
+    }
+
     /// The gas at `t + h/2` for the networks to see, on an estimate of what the
     /// valves will pass. Changes nothing.
     pub fn predict(

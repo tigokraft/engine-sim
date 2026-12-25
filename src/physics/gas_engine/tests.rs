@@ -435,3 +435,35 @@ fn scattered_cycles_spread_as_published_about_the_same_mean() {
     // out, the blowdown and the residual handed from cycle to cycle.
     assert!((cov / published - 1.0).abs() < 3.0 / (2.0 * n).sqrt() + 0.1);
 }
+
+#[test]
+fn the_noise_is_heard_only_when_asked_for_and_threads_change_nothing() {
+    let block = warmed(&s65(), 6000.0);
+    let grid = Grid {
+        cell_length: 0.08,
+        cfl: 0.8,
+    };
+    let mouths = |noise: bool, threads: usize| {
+        let mut engine = GasEngine::new(&block, RATE, grid).unwrap();
+        engine.set_rpm(6000.0);
+        engine.set_noise(noise);
+        engine.set_threads(threads);
+        let (intake, exhaust) = engine.mouths();
+        let (mut intake, mut exhaust) = (vec![0.0; intake], vec![0.0; exhaust]);
+        let mut heard = Vec::new();
+        for _ in 0..1500 {
+            engine.next_sample(&mut intake, &mut exhaust).unwrap();
+            heard.extend_from_slice(&exhaust);
+            let mouth = engine.exhaust_mouth(0);
+            heard.push(mouth.volume_flow);
+            assert!(mouth.area > 0.0 && mouth.gas.density > 0.0);
+        }
+        assert_eq!(engine.clamped(), 0);
+        heard
+    };
+    let quiet = mouths(false, 1);
+    assert!(quiet.iter().any(|x| x.abs() > 1e-3), "nothing came out");
+    // The same sums in the same order on any number of threads.
+    assert!(quiet == mouths(false, 3));
+    assert!(quiet != mouths(true, 1));
+}
