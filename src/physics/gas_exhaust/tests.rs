@@ -795,6 +795,9 @@ mod coupling {
             ducts: Vec::new(),
             entries: Vec::new(),
         };
+        // The walls of the ducts just dropped go with them.
+        rig.walls.clear();
+        rig.taps = walls::WallTaps::new(&[], 48_000.0);
         // Seat-limited, so the area is the same all the time it is open.
         rig.valve.open_angle = 0.1;
         rig.valve.duration = CYCLE_ANGLE - 0.2;
