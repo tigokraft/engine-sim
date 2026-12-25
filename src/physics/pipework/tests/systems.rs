@@ -108,8 +108,7 @@ fn header(l: &mut Layout, name: &str, cylinders: &[usize], length: f64, to: f64)
 
 /// K20A 4-2-1: primaries 45 x 385 mm, cylinders 1+4 and 2+3 paired;
 /// secondaries 50 x 420 mm; then 55 to 60 mm over 325 mm.
-#[test]
-fn k20a_header() {
+pub(super) fn k20a() -> (Layout, usize) {
     let mut l = Layout::default();
     let [one, two, three, four] = INLINE_FOUR;
     let (ends, last) = l.merge("2-1", 2, 4e-4, taper(2, 0.050, 0.055));
@@ -132,12 +131,17 @@ fn k20a_header() {
     l.pipe("tail", Pipe::new(section, HOT));
     l.join(&last, "tail.a");
     mouth(&mut l, "mouth", "tail.b");
-    assert_eq!(l.check(4), Ok(()));
+    (l, 4)
+}
+
+#[test]
+fn k20a_header() {
+    let (l, cylinders) = k20a();
+    assert_eq!(l.check(cylinders), Ok(()));
 }
 
 /// 4A-GE: two runners a cylinder, one of each behind a flap.
-#[test]
-fn two_runners_a_cylinder_with_flaps() {
+pub(super) fn flaps() -> (Layout, usize) {
     let mut l = Layout::default();
     l.chamber("plenum", 3e-3, 9);
     for cylinder in 0..4 {
@@ -178,13 +182,18 @@ fn two_runners_a_cylinder_with_flaps() {
         "neck.a",
     );
     l.join("neck.b", "plenum.9");
-    assert_eq!(l.check(4), Ok(()));
+    (l, 4)
+}
+
+#[test]
+fn two_runners_a_cylinder_with_flaps() {
+    let (l, cylinders) = flaps();
+    assert_eq!(l.check(cylinders), Ok(()));
 }
 
 /// A four on a twin-scroll turbine with a wastegate from each scroll, and its
 /// charge side from the compressor through a cooler.
-#[test]
-fn twin_scroll_turbo_four() {
+pub(super) fn turbo() -> (Layout, usize) {
     let mut l = Layout::default();
     let [one, two, three, four] = INLINE_FOUR;
     // Two throats, two bypasses and the downpipe.
@@ -234,12 +243,17 @@ fn twin_scroll_turbo_four() {
     l.chamber("plenum", 3e-3, 5);
     l.join("cold side.b", "plenum.1");
     runners(&mut l, 4, "plenum", 2);
-    assert_eq!(l.check(4), Ok(()));
+    (l, 4)
+}
+
+#[test]
+fn twin_scroll_turbo_four() {
+    let (l, cylinders) = turbo();
+    assert_eq!(l.check(cylinders), Ok(()));
 }
 
 /// S65: a V8 with an X link behind the catalysts and a packed silencer a bank.
-#[test]
-fn s65_v8_with_x_link() {
+pub(super) fn s65() -> (Layout, usize) {
     // Firing order 1-5-4-8-7-2-6-3: cylinders 1 to 4 and 5 to 8.
     let banks = [[0, 5, 7, 2], [1, 6, 4, 3]];
     let mut l = Layout::default();
@@ -266,11 +280,16 @@ fn s65_v8_with_x_link() {
         l.join(&format!("{packed}.b"), &format!("{tail}.a"));
         mouth(&mut l, &format!("mouth {bank}"), &format!("{tail}.b"));
     }
-    assert_eq!(l.check(8), Ok(()));
+    (l, 8)
 }
 
 #[test]
-fn two_throttles_into_one_plenum() {
+fn s65_v8_with_x_link() {
+    let (l, cylinders) = s65();
+    assert_eq!(l.check(cylinders), Ok(()));
+}
+
+pub(super) fn throttles() -> (Layout, usize) {
     let mut l = Layout::default();
     l.chamber("plenum", 4e-3, 6);
     for (name, bore, port) in [("small", 0.040, 1), ("large", 0.065, 2)] {
@@ -289,12 +308,17 @@ fn two_throttles_into_one_plenum() {
         l.join(&format!("{neck}.b"), &format!("plenum.{port}"));
     }
     runners(&mut l, 4, "plenum", 3);
-    assert_eq!(l.check(4), Ok(()));
+    (l, 4)
+}
+
+#[test]
+fn two_throttles_into_one_plenum() {
+    let (l, cylinders) = throttles();
+    assert_eq!(l.check(cylinders), Ok(()));
 }
 
 /// Both sides of a four, joined by a recirculation pipe with a valve.
-#[test]
-fn both_sides_joined_by_a_recirculation_pipe() {
+pub(super) fn recirculation() -> (Layout, usize) {
     let mut l = Layout::default();
     let out = header(&mut l, "header", &INLINE_FOUR, 0.4, 0.055);
     l.chamber("tap", 2e-4, 3);
@@ -330,5 +354,11 @@ fn both_sides_joined_by_a_recirculation_pipe() {
         "egr feed.a",
     );
     l.join("egr feed.b", "plenum.2");
-    assert_eq!(l.check(4), Ok(()));
+    (l, 4)
+}
+
+#[test]
+fn both_sides_joined_by_a_recirculation_pipe() {
+    let (l, cylinders) = recirculation();
+    assert_eq!(l.check(cylinders), Ok(()));
 }
