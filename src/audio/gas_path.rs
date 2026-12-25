@@ -24,8 +24,10 @@ use std::f32::consts::TAU;
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
+use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
+use crate::physics::gas_engine::{GasEngine, GasEngineError, MouthState};
 use crate::physics::gas_exhaust::build::Grid;
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
 use crate::physics::gas_exhaust::jet::{free_jet, JetNoise};
@@ -409,6 +411,231 @@ impl IntakePath {
     }
 }
 
+/// Engine cycles the coupled engine is run before it is heard. On the S65 the
+/// mouth flows of one cycle are then within 1 % rms of the cycle before, at
+/// 850 rpm and at 7000; at 7000 they are after 12.
+const SETTLING_CYCLES: u64 = 20;
+
+/// Samples over which the solved crank closes on the synth's.
+const CRANK_SERVO: f64 = 32.0;
+
+/// The coupled engine and all its mouths: both sets of signals from one solve,
+/// every cylinder its own.
+///
+/// The synth's crank is the master: each sample it says how far it turned, and
+/// the solved crank is held to it, so that the sample heard belongs to the same
+/// crank angle as the block's sources of that sample. The solve itself runs
+/// ahead by [`GasEngine::delay`].
+///
+/// Offline renders only: it is far from real time.
+#[derive(Debug, Clone)]
+pub struct EnginePath {
+    engine: GasEngine,
+    tailpipes: Tailpipes,
+    trumpets: Trumpets,
+    intake_flow: Vec<f64>,
+    exhaust_flow: Vec<f64>,
+    /// Seconds a sample.
+    period: f64,
+    /// Samples taken from the engine, and the crank angle of the last one as
+    /// the synth has it [rad].
+    taken: u64,
+    target: f64,
+    failure: Option<DuctError>,
+}
+
+impl EnginePath {
+    /// The engine of `block` on a grid of `grid`, heard at `sample_rate`, its
+    /// noise on and its cycles scattering, and not yet turning: see
+    /// [`Self::prime`].
+    pub fn new(block: &EngineBlock, sample_rate: f32, grid: Grid) -> Result<Self, GasEngineError> {
+        let mut engine = GasEngine::new(block, f64::from(sample_rate), grid)?;
+        engine.set_noise(true);
+        engine.set_scatter(true);
+        let (intake, exhaust) = engine.mouths();
+        let lip = |mouth: MouthState| (mouth.area, mouth.gas);
+        Ok(Self {
+            tailpipes: Tailpipes::new(
+                block,
+                sample_rate,
+                (0..exhaust).map(|i| lip(engine.exhaust_mouth(i))),
+            ),
+            trumpets: Trumpets::new(
+                block,
+                sample_rate,
+                (0..intake).map(|i| lip(engine.intake_mouth(i))),
+            ),
+            engine,
+            intake_flow: vec![0.0; intake],
+            exhaust_flow: vec![0.0; exhaust],
+            period: 1.0 / f64::from(sample_rate),
+            taken: 0,
+            target: 0.0,
+            failure: None,
+        })
+    }
+
+    /// Runs the engine at `rpm` until it has settled, ending just past the
+    /// start of a cycle. Once, before the first [`Self::step`]; the synth takes
+    /// its crank from [`Self::crank_phase`].
+    pub fn prime(&mut self, rpm: f64) {
+        self.engine.set_rpm(rpm);
+        let end = SETTLING_CYCLES as f64 * CYCLE_ANGLE;
+        let turning = self.engine.rpm() > 0.0;
+        while turning && self.failure.is_none() && self.heard_angle() < end {
+            // The mouths are run too, so that they start in step.
+            self.sample();
+            if self.taken.is_multiple_of(64) {
+                self.tune();
+            }
+        }
+        self.target = self.heard_angle();
+    }
+
+    /// Turns the cycle-to-cycle scatter off or on; see
+    /// [`GasEngine::set_scatter`].
+    pub fn set_scatter(&mut self, on: bool) {
+        self.engine.set_scatter(on);
+    }
+
+    /// Turns the flow's noise inside the engine off or on; see
+    /// [`GasEngine::set_noise`].
+    pub fn set_noise(&mut self, on: bool) {
+        self.engine.set_noise(on);
+    }
+
+    /// Solves on `threads` threads; see [`GasEngine::set_threads`].
+    pub fn set_threads(&mut self, threads: usize) {
+        self.engine.set_threads(threads);
+    }
+
+    /// Takes the block's state as it now stands.
+    pub fn update(&mut self, block: &EngineBlock) {
+        self.engine.update(block);
+    }
+
+    /// Number of intake mouths, none behind a compressor, and of tailpipes.
+    pub fn mouths(&self) -> (usize, usize) {
+        (self.intake_flow.len(), self.exhaust_flow.len())
+    }
+
+    /// The engine being solved.
+    pub fn engine(&self) -> &GasEngine {
+        &self.engine
+    }
+
+    /// Where the solved crank was in its cycle at the sample last heard,
+    /// `0..1`.
+    pub fn crank_phase(&self) -> f64 {
+        (self.heard_angle() / CYCLE_ANGLE).rem_euclid(1.0)
+    }
+
+    /// Why the gas solver stopped, if it did. The path is silent from then on.
+    pub fn failure(&self) -> Option<DuctError> {
+        self.failure
+    }
+
+    /// Retunes each mouth to the gas now in it.
+    pub fn tune(&mut self) {
+        for i in 0..self.exhaust_flow.len() {
+            let gas = self.engine.exhaust_mouth(i).gas;
+            self.tailpipes.tune(i, &gas);
+        }
+        for i in 0..self.intake_flow.len() {
+            let gas = self.engine.intake_mouth(i).gas;
+            self.trumpets.tune(i, &gas);
+        }
+    }
+
+    /// One sample, over which the synth's crank turned `turned` of a cycle:
+    /// the pressures at one metre of the tailpipes, summed into `exhaust` as
+    /// [`GasPath::step`] sums them, and of the intake's mouths, in mix units.
+    /// `intake` is left alone by an engine that has no intake mouth.
+    pub fn step(&mut self, turned: f64, exhaust: &mut [f32], intake: &mut [f32]) {
+        exhaust.fill(0.0);
+        if !self.intake_flow.is_empty() {
+            intake.fill(0.0);
+        }
+        if self.failure.is_some() {
+            return;
+        }
+        let turned = turned * CYCLE_ANGLE;
+        self.target += turned;
+        // The speed the synth has, and what closes what the solved crank is
+        // off by, taking it on from the sample to be heard to where it is now.
+        let omega = turned / self.period;
+        let ahead = self.engine.time() - self.heard_time(self.taken);
+        let off = self.target + omega * ahead - self.engine.angle();
+        let omega = omega + off / (CRANK_SERVO * self.period);
+        self.engine.set_rpm(omega * 30.0 / std::f64::consts::PI);
+        if !self.run() {
+            return;
+        }
+        let places = exhaust.len();
+        let mouths = self.exhaust_flow.len();
+        for i in 0..mouths {
+            let pressure = self.radiate_exhaust(i);
+            exhaust[i * places / mouths] += pressure / PASCALS_PER_UNIT;
+        }
+        for (i, out) in intake.iter_mut().enumerate().take(self.intake_flow.len()) {
+            *out = self.radiate_intake(i) / PASCALS_PER_UNIT;
+        }
+    }
+
+    /// When the engine's sample `k` falls [s].
+    fn heard_time(&self, k: u64) -> f64 {
+        k as f64 * self.period - self.engine.delay()
+    }
+
+    /// The solved crank angle of the sample last taken [rad].
+    fn heard_angle(&self) -> f64 {
+        let omega = self.engine.rpm() * std::f64::consts::PI / 30.0;
+        let last = self.heard_time(self.taken.saturating_sub(1));
+        self.engine.angle() - omega * (self.engine.time() - last)
+    }
+
+    fn run(&mut self) -> bool {
+        let done = self
+            .engine
+            .next_sample(&mut self.intake_flow, &mut self.exhaust_flow);
+        match done {
+            Ok(()) => self.taken += 1,
+            Err(error) => self.failure = Some(error),
+        }
+        self.failure.is_none()
+    }
+
+    fn radiate_exhaust(&mut self, i: usize) -> f32 {
+        let mouth = self.engine.exhaust_mouth(i);
+        self.tailpipes.radiate(
+            i,
+            mouth.area,
+            &mouth.gas,
+            mouth.volume_flow,
+            self.exhaust_flow[i],
+        )
+    }
+
+    fn radiate_intake(&mut self, i: usize) -> f32 {
+        let mouth = self.engine.intake_mouth(i);
+        self.trumpets
+            .radiate(i, mouth.area, &mouth.gas, mouth.volume_flow)
+    }
+
+    /// One sample of priming: run and radiated, heard by nobody.
+    fn sample(&mut self) {
+        if !self.run() {
+            return;
+        }
+        for i in 0..self.exhaust_flow.len() {
+            self.radiate_exhaust(i);
+        }
+        for i in 0..self.intake_flow.len() {
+            self.radiate_intake(i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +703,234 @@ mod tests {
                 "{excess} K: {peak} against {expected}"
             );
         }
+    }
+
+    use crate::audio::dsp::EngineSynth;
+    use crate::audio::SnapshotSource;
+    use crate::physics::engine_block::FiringOrder;
+    use crate::physics::plumbing::{
+        Collector, ExhaustSystem, IntakeSystem, PipeSection, ThrottleLayout,
+    };
+    use crate::physics::thermodynamics::CylinderModel;
+
+    const COARSE: Grid = Grid {
+        cell_length: 0.08,
+        cfl: 0.8,
+    };
+    /// Samples of one cycle at 6000 rpm and 48 kHz.
+    const CYCLE: usize = 960;
+
+    /// Eight cylinders that share nothing: each has an open trumpet of the
+    /// length given, a primary and a tailpipe.
+    fn eight_apart(runners: [f64; 8]) -> EngineBlock {
+        let firing = FiringOrder::new(&[1, 2, 3, 4, 5, 6, 7, 8], &|number| number - 1);
+        let mut block = EngineBlock::new(CylinderModel::default(), firing, Environment::default());
+        block.intake_system = IntakeSystem {
+            runners: runners
+                .iter()
+                .map(|&length| PipeSection::from_diameter(length, 0.042, 300.0))
+                .collect(),
+            plenum_volume: 0.0,
+            throttle: ThrottleLayout::IndividualBodies { bore: 0.05 },
+            airbox: None,
+            snorkel: None,
+            filter_box: None,
+            tube: None,
+            trumpet_flanged: true,
+        };
+        let primary = PipeSection::from_diameter(0.4, 0.040, 700.0);
+        let mut exhaust =
+            ExhaustSystem::open_headers(vec![primary; 8], Collector::from_diameter(1, 0.040, 0.05));
+        exhaust.tailpipe = PipeSection::from_diameter(0.3, 0.040, 600.0);
+        block.exhaust = exhaust;
+        block.rebuild_exhaust_banks();
+        block.rebuild_intake_throttle();
+        block.throttle = 1.0;
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, 6000.0);
+        }
+        block
+    }
+
+    /// `n` samples of a primed path held at 6000 rpm: each tailpipe's, then
+    /// each trumpet's.
+    fn heard(path: &mut EnginePath, n: usize) -> Vec<Vec<f32>> {
+        let (mut exhaust, mut intake) = ([0.0f32; 8], [0.0f32; 8]);
+        let mut mouths: Vec<Vec<f32>> = (0..16).map(|_| Vec::with_capacity(n)).collect();
+        for _ in 0..n {
+            path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
+            for (heard, &p) in mouths.iter_mut().zip(exhaust.iter().chain(&intake)) {
+                heard.push(p);
+            }
+        }
+        assert!(path.failure().is_none());
+        assert_eq!(path.engine().clamped(), 0);
+        mouths
+    }
+
+    fn primed(block: &EngineBlock, noise: bool, scatter: bool) -> EnginePath {
+        let mut path = EnginePath::new(block, 48_000.0, COARSE).unwrap();
+        path.set_noise(noise);
+        path.set_scatter(scatter);
+        path.prime(6000.0);
+        path
+    }
+
+    /// The rms of `a - b` over that of `a`.
+    fn apart(a: &[f32], b: &[f32]) -> f32 {
+        let square = |v: f32| v * v;
+        let difference: f32 = a.iter().zip(b).map(|(a, b)| square(a - b)).sum();
+        (difference / a.iter().map(|&a| square(a)).sum::<f32>()).sqrt()
+    }
+
+    /// With nothing random the sound of one cycle is that of the last, and
+    /// cylinders on pipes alike sound alike, a firing interval apart, where on
+    /// pipes of their own lengths they do not.
+    #[test]
+    fn the_coupled_mouths_repeat_each_cycle_and_follow_their_plumbing() {
+        let unequal = [0.20, 0.22, 0.24, 0.26, 0.28, 0.30, 0.32, 0.34];
+        for (runners, alike) in [([0.3; 8], true), (unequal, false)] {
+            let block = eight_apart(runners);
+            let mut path = primed(&block, false, false);
+            // The intake's noiseless mouths only: the tailpipes' own jets are
+            // random, outside the pipes.
+            let mouths = heard(&mut path, 3 * CYCLE);
+            for trumpet in &mouths[8..] {
+                // Settled to 1 % of the signal, by the priming's measure, and
+                // on a grid this coarse the solver's steps fall elsewhere in
+                // every cycle: 2 %.
+                let change = apart(&trumpet[CYCLE..2 * CYCLE], &trumpet[2 * CYCLE..]);
+                assert!(change < 0.02, "not periodic: {change}");
+            }
+            let shift = |i: usize| {
+                let offset = block.firing.cylinders[i].firing_offset / CYCLE_ANGLE;
+                (offset * CYCLE as f64).round() as usize % CYCLE
+            };
+            let pulse = |i: usize| &mouths[8 + i][CYCLE + shift(i)..2 * CYCLE + shift(i)];
+            for i in 1..8 {
+                let difference = apart(pulse(0), pulse(i));
+                println!("alike {alike}: cylinder {i} differs by {difference:.4}");
+                if alike {
+                    // The same sum a firing interval on, off by the steps'
+                    // places alone.
+                    assert!(difference < 0.02);
+                } else {
+                    // The nearest, 2 cm longer, turns the wave at 1 kHz by
+                    // some 0.7 rad.
+                    assert!(difference > 0.1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scattering_paths_repeat_from_the_start_and_their_cycles_do_not() {
+        let block = eight_apart([0.3; 8]);
+        let run = |noise, scatter| heard(&mut primed(&block, noise, scatter), 4 * CYCLE);
+        assert!(
+            run(true, true) == run(true, true),
+            "the same start gave other sound"
+        );
+        // How much a trumpet's cycles differ, with the draws and without.
+        let change = |mouths: Vec<Vec<f32>>| {
+            (1..3)
+                .map(|c| {
+                    apart(
+                        &mouths[8][c * CYCLE..(c + 1) * CYCLE],
+                        &mouths[8][(c + 1) * CYCLE..(c + 2) * CYCLE],
+                    )
+                })
+                .sum::<f32>()
+        };
+        let (still, uneven) = (change(run(false, false)), change(run(false, true)));
+        println!("cycles differ by {still:.2e} even, {uneven:.2e} scattered");
+        assert!(uneven > still + 1e-4);
+    }
+
+    /// What is heard is the radiator's answer to the volume flow the engine
+    /// reports, in the mix's units and by the functions the one-way paths use.
+    #[test]
+    fn the_coupled_mouths_radiate_the_volume_flow_they_report() {
+        let block = eight_apart([0.3; 8]);
+        let mut path = primed(&block, false, false);
+        let mut tailpipes = path.tailpipes.clone();
+        let mut trumpets = path.trumpets.clone();
+        let (mut exhaust, mut intake) = ([0.0f32; 8], [0.0f32; 8]);
+        let mut loudest = 0.0f32;
+        for _ in 0..CYCLE {
+            path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
+            for i in 0..8 {
+                let mouth = path.engine.exhaust_mouth(i);
+                let expected = tailpipes.radiate(
+                    i,
+                    mouth.area,
+                    &mouth.gas,
+                    mouth.volume_flow,
+                    path.exhaust_flow[i],
+                ) / PASCALS_PER_UNIT;
+                assert_eq!(exhaust[i], expected);
+                let mouth = path.engine.intake_mouth(i);
+                let incident = incident(
+                    mouth.volume_flow as f32,
+                    trumpets.outside,
+                    &mouth.gas,
+                    mouth.area as f32,
+                );
+                let expected = trumpets.mouths[i].radiate_flow(incident) / PASCALS_PER_UNIT;
+                assert_eq!(intake[i], expected);
+                loudest = loudest.max(intake[i].abs());
+            }
+        }
+        assert!(loudest > 1e-3, "nothing was heard");
+    }
+
+    /// The S65 through a synth, driven as an offline render drives it, from
+    /// `from` to `to` rpm: the farthest the solved crank got from the synth's
+    /// [deg], and the loudest sample.
+    fn driven(grid: Grid, from: f64, to: f64, seconds: f64) -> (f64, f32) {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let mut block = preset.block(Environment::default());
+        block.throttle = 1.0;
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, from);
+        }
+        let mut synth = EngineSynth::new(preset.synth_config(&block, 48_000.0));
+        let mut path = EnginePath::new(&block, 48_000.0, grid).unwrap();
+        path.prime(from);
+        synth.set_engine_path(path);
+        let mut source = SnapshotSource::with_induction(&block, preset.induction);
+        let controls = Default::default();
+        let mut chunk = vec![0.0f32; 400];
+        let (mut worst, mut loudest) = (0.0f64, 0.0f32);
+        let steps = (seconds * 240.0) as usize;
+        for step in 0..steps {
+            let rpm = from + (to - from) * step as f64 / steps as f64;
+            block.update(1.0 / 240.0, rpm);
+            synth.set_snapshot(&source.sample(&block, rpm, 1.0 / 240.0, controls));
+            synth.update_gas_exhaust(&block);
+            synth.render(&mut chunk, 2);
+            assert!(chunk.iter().all(|s| s.is_finite()));
+            loudest = chunk.iter().fold(loudest, |m, s| m.max(s.abs()));
+            let (crank, path) = synth.crank_and_path();
+            let off = f64::from(crank) - path.unwrap().crank_phase();
+            worst = worst.max((off - off.round()).abs() * 720.0);
+        }
+        assert!(synth.gas_exhaust_failure().is_none());
+        let (_, path) = synth.crank_and_path();
+        assert_eq!(path.unwrap().engine().clamped(), 0);
+        (worst, loudest)
+    }
+
+    #[test]
+    fn the_solved_crank_stays_with_the_synths_through_a_ramp() {
+        let (worst, _) = driven(COARSE, 1500.0, 7000.0, 5.0);
+        println!("farthest apart {worst:.4} deg");
+        assert!(worst < 0.1, "{worst} deg");
+    }
+
+    #[test]
+    fn a_render_of_the_s65_from_the_coupled_engine_is_sound() {
+        let (_, loudest) = driven(Grid::default(), 6000.0, 6000.0, 1.0);
+        assert!(loudest > 0.01, "silent: {loudest}");
     }
 }

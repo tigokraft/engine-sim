@@ -360,6 +360,17 @@ impl GasEngine {
         self.time
     }
 
+    /// Crank angle turned since the engine was built [rad].
+    pub fn angle(&self) -> f64 {
+        self.cycles as f64 * CYCLE_ANGLE + self.crank
+    }
+
+    /// How far the mouth flows lag: sample `k`, counting from zero, is the
+    /// engine at `k / sample_rate - delay()` seconds [s].
+    pub fn delay(&self) -> f64 {
+        OutletResampler::new(1.0 / self.period).delay()
+    }
+
     /// Engine cycles, 720 degrees of crank, completed.
     pub fn cycles(&self) -> u64 {
         self.cycles
