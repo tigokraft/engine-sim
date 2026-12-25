@@ -172,7 +172,7 @@ impl<'a> RenderPlan<'a> {
         block.throttle = self.script.at(0.0).1.throttle;
         // The idle valve is the live driveline's. The script imposes the speed,
         // so the governor can set the air but not close its loop on it.
-        let mut driveline = Driveline::new(&self.preset);
+        let mut driveline = Driveline::new(self.preset);
         driveline.rpm = idle;
         driveline.throttle = block.throttle;
         for _ in 0..PRIME_STEPS {
@@ -207,6 +207,9 @@ impl<'a> RenderPlan<'a> {
                     }
                 }
             }
+        }
+        if let Err(err) = synth.validate_sources() {
+            panic!("{err}");
         }
         // Built from the same induction the synth was, not from the preset's:
         // this one decides whether a shaft turns and that one decides whether
