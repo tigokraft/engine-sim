@@ -24,7 +24,8 @@
 #     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
 #   - Stock LS7 intake manifold runner & plenum discussions:
 #     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
-#     https://www.corvetteforum.com/forums/c6-scan-and-tune/4456277-msd-ls7-intake-volume-number.html
+#     https://forum.hptuners.com/showthread.php?52299-Intake-Manifold-Volume&p=388302
+#     https://www.speed-talk.com/forum/viewtopic.php?t=38667
 #     https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
 #   - C6 Z06 vehicle, drivetrain & aero specs:
 #     https://en.wikipedia.org/wiki/Chevrolet_Corvette_(C6)
@@ -626,56 +627,67 @@ diameter = 0.0898
 
 # --- Intake: stock C6 Z06 LS7 composite cross-ram manifold, 90 mm TB, airbox ---
 # Sources:
-#   Plenum volume ~692 in^3 (692 * 0.0254^3 = 0.01134 m^3) [pub]
-#     https://www.corvetteforum.com/forums/c6-scan-and-tune/4456277-msd-ls7-intake-volume-number.html
-#   Runner length: sources differ — ~7.0 in (0.178 m) on CorvetteForum vs ~8.5 in
-#   (0.216 m) on LS1Tech. Used 7.0 in = 0.178 m [pub]:
-#     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
-#   Runner cross-sectional area ~3.15 in^2 (0.002032 m^2) => equivalent round
-#   diameter sqrt(4 * 0.002032 / pi) = 0.05087 m [pub]:
-#     https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
+#   Plenum volume ~692 in^3 (692 * 0.0254^3 = 0.01134 m^3) [pub] (weak source:
+#   forum post quoting stock LS7 manifold volume, not a GM drawing):
+#     https://forum.hptuners.com/showthread.php?52299-Intake-Manifold-Volume&p=388302
+#
+#   Combined runner length (valve to plenum opening; simulator has no separate
+#   head port, so both parts must be summed):
+#     Manifold runner: ~7.0 in (0.1778 m) [corvetteforum]; 7.5 in and 8.5 in also cited
+#       https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
+#     Head intake port centerline (castings 12578449/12578452): 5.628 in (0.1430 m)
+#       https://www.speed-talk.com/forum/viewtopic.php?t=38667
+#     Sum: 7.0 + 5.628 = 12.628 in = 0.3208 m [est] (both parts are forum figures,
+#     not GM drawings, so total length is marked [est]).
+#
+#   Diameter check across the full 0.3208 m length:
+#     Head port mean CSA: 259 cc [GM] / 0.1430 m = 18.12 cm^2 (2.81 in^2) => D_eq = 0.04803 m
+#     Port flange / manifold CSA: 3.15 in^2 (20.32 cm^2) => D_eq = 0.05087 m [ls1tech]
+#       https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
+#     Length-weighted mean over 0.1430 m port + 0.1778 m manifold:
+#       3.00 in^2 (19.34 cm^2) => D_eq = 0.04962 m (rounded 0.0496 m) [est].
 [intake]
-plenum_volume = 0.01134        # [pub] 692 in^3 composite plenum
+plenum_volume = 0.01134        # [pub] 692 in^3 stock plenum (weak forum source)
 trumpet_flanged = true         # [est] radiused bellmouths inside composite plenum
 
 [[intake.runners]]
-length = 0.178                 # [pub] ~7.0 in (vs 8.5 in quoted on LS1Tech)
-diameter = 0.05087             # [pub] equiv. diam of 3.15 in^2 port area
+length = 0.3208                # [est] 0.1430 m head port + 0.1778 m manifold runner
+diameter = 0.0496              # [est] weighted mean D_eq over port + runner (3.00 in^2)
 temperature = 310.0            # [est] warm composite intake runner
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [intake.throttle]
