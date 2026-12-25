@@ -11,6 +11,7 @@ use crate::physics::gas_duct::Wall;
 use crate::physics::plumbing::{
     Collector, ExhaustSystem, IntakeSystem, PipeSection, ThrottleLayout,
 };
+use crate::physics::scatter::imep_cov;
 use crate::physics::thermodynamics::{CylinderModel, ValveEvent};
 
 const RATE: f64 = 48_000.0;
@@ -361,4 +362,76 @@ fn a_rotary_is_refused_by_its_preset_flag_and_nothing_else() {
     }
     // The hardcoded preset says the same as the file.
     assert!(EnginePreset::two_rotor_wankel().rotary);
+}
+
+/// Two cylinders apart, on a coarse grid, run for `cycles` after ten to
+/// settle: each cycle's IMEP and residual, cylinder by cylinder.
+fn cycles_of(scatter: bool, cycles: u64) -> Vec<Vec<(f64, f64)>> {
+    let block = separate(CylinderModel::default(), &[1, 2], &[(0.3, 0.042); 2]);
+    let grid = Grid {
+        cell_length: 0.08,
+        cfl: 0.8,
+    };
+    let mut engine = GasEngine::new(&block, 8_000.0, grid).unwrap();
+    engine.set_rpm(4000.0);
+    engine.set_scatter(scatter);
+    run(&mut engine, 10);
+    let mut seen = vec![Vec::new(); 2];
+    let mut closed: Vec<u64> = engine.cylinders().iter().map(GasCylinder::closed).collect();
+    let (mut intake, mut exhaust) = ([0.0; 2], [0.0; 2]);
+    while seen.iter().any(|s| (s.len() as u64) < cycles) {
+        engine.next_sample(&mut intake, &mut exhaust).unwrap();
+        for (i, cylinder) in engine.cylinders().iter().enumerate() {
+            if cylinder.closed() != closed[i] {
+                closed[i] = cylinder.closed();
+                let last = cylinder.last_cycle().unwrap();
+                seen[i].push((last.imep, last.residual));
+            }
+        }
+    }
+    assert_eq!(engine.clamped(), 0);
+    for s in &mut seen {
+        s.truncate(cycles as usize);
+    }
+    seen
+}
+
+/// Mean and standard deviation.
+fn spread_of(values: &[f64]) -> (f64, f64) {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let square = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
+    (mean, (square / (n - 1.0)).sqrt())
+}
+
+#[test]
+fn scattered_cycles_spread_as_published_about_the_same_mean() {
+    const CYCLES: u64 = 250;
+    let even = cycles_of(false, 20);
+    let uneven = cycles_of(true, CYCLES);
+    assert_eq!(uneven, cycles_of(true, CYCLES), "the draws do not repeat");
+
+    let imep =
+        |runs: &[Vec<(f64, f64)>]| -> Vec<f64> { runs.iter().flatten().map(|c| c.0).collect() };
+    let (still, flat) = spread_of(&imep(&even));
+    let (mean, sd) = spread_of(&imep(&uneven));
+    let n = imep(&uneven).len() as f64;
+    let residual = uneven.iter().flatten().map(|c| c.1).sum::<f64>() / n;
+    let (cov, published) = (sd / mean, imep_cov(mean, residual));
+    println!(
+        "IMEP {still:.0} even, {mean:.0} Pa scattered; CoV {cov:.4} against \
+         {published:.4} at residual {residual:.3}"
+    );
+    assert!(
+        flat / still < 0.1 * published,
+        "the even engine is not even"
+    );
+    assert!(uneven[0] != uneven[1], "the cylinders draw alike");
+    // Three standard errors of the mean, and the tenth of a per cent that a
+    // burn a degree and a half off the best timing loses on average.
+    assert!((mean - still).abs() < 3.0 * sd / n.sqrt() + 0.001 * still);
+    // A standard deviation of n samples is known to 1/sqrt(2 n), 3 % here:
+    // three of those, and a tenth for what sizing the closed cycle leaves
+    // out, the blowdown and the residual handed from cycle to cycle.
+    assert!((cov / published - 1.0).abs() < 3.0 / (2.0 * n).sqrt() + 0.1);
 }

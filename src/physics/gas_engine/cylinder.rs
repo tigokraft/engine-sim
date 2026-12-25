@@ -124,6 +124,8 @@ pub struct GasCylinder {
     clamped: u64,
     tally: CycleTally,
     last: Option<CycleTally>,
+    /// Intake valve closings acted on.
+    closed: u64,
     totals: Totals,
 }
 
@@ -144,6 +146,7 @@ impl GasCylinder {
             clamped: 0,
             tally: CycleTally::default(),
             last: None,
+            closed: 0,
             totals: Totals::default(),
         };
         cylinder.set_state(state);
@@ -268,6 +271,58 @@ impl GasCylinder {
     /// The cycle being run.
     pub fn tally(&self) -> &CycleTally {
         &self.tally
+    }
+
+    /// Intake valve closings so far: a new one means a new charge.
+    pub fn closed(&self) -> u64 {
+        self.closed
+    }
+
+    /// Makes the burn of the charge just trapped differ from the mean one:
+    /// see [`CycleCombustion::scattered`]. `deviation` is what the net work of
+    /// this cycle is to differ by, as a share of it, the net work being the
+    /// mean burn's closed cycle less the last pumping loop; the heat is sized
+    /// for that, so the phasing shapes the pressure and adds no work of its
+    /// own. Both are found by running the closed cylinder ahead at `omega`
+    /// rad/s. To be called at intake valve close.
+    pub(crate) fn scatter_burn(&mut self, shift: f64, stretch: f64, deviation: f64, omega: f64) {
+        /// Step of the heat for the slope of the work against it [-].
+        const PROBE: f64 = 0.05;
+        let Some(burn) = self.state.latch.burn else {
+            return;
+        };
+        let pumping = self.last.map_or(0.0, |last| last.pumping_work);
+        let mut size = 1.0;
+        if omega > 0.0 && self.state.latch.fuel_mass > 0.0 {
+            let mean = self.closed_work(burn, omega);
+            let moved = self.closed_work(burn.scattered(shift, stretch, 1.0), omega);
+            let more = self.closed_work(burn.scattered(shift, stretch, 1.0 + PROBE), omega);
+            let slope = (more - moved) / PROBE;
+            if slope > 0.0 {
+                let wanted = mean + deviation * (mean + pumping).max(0.0);
+                size = (1.0 + (wanted - moved) / slope).max(0.0);
+            }
+        }
+        self.state.latch.burn = Some(burn.scattered(shift, stretch, size));
+    }
+
+    /// Work on the piston from here to exhaust valve opening with every valve
+    /// shut and `burn` for the charge's burn [J]. Changes nothing.
+    fn closed_work(&self, burn: CycleCombustion, omega: f64) -> f64 {
+        let mut ahead = *self;
+        ahead.state.latch.burn = Some(burn);
+        let angle = wrap_cycle(self.model.valves.exhaust.open_angle - ahead.state.cylinder.theta);
+        // Two degrees: far finer than the differences asked of it.
+        let steps = (angle / (PI / 90.0)).ceil().max(1.0);
+        for _ in 0..steps as u32 {
+            ahead.advance(
+                angle / omega / steps,
+                omega,
+                ValveFlow::default(),
+                ValveFlow::default(),
+            );
+        }
+        ahead.totals.work - self.totals.work
     }
 
     /// The last cycle that closed.
@@ -444,6 +499,7 @@ impl GasCylinder {
             let mut done = self.tally;
             done.imep = done.work / self.model.geometry.displacement();
             self.last = Some(done);
+            self.closed += 1;
             self.tally = self.open_tally(&self.state);
         }
     }

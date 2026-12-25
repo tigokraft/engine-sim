@@ -17,6 +17,10 @@
 //! Nothing is replayed and nothing is lumped, so what leaves a network enters a
 //! cylinder. Pumping work is inside the cylinders' own `p dV` and nowhere else.
 //!
+//! No two cycles need burn alike: with [`GasEngine::set_scatter`] every charge
+//! is drawn from [`CombustionScatter`] as it is trapped, with the spread its
+//! own cylinder's residual and last IMEP give.
+//!
 //! The crank speed is given; torque is an output. What the control unit decides,
 //! spark, mixture, throttle, boost and wall temperatures, is read from an
 //! [`EngineBlock`] by [`GasEngine::update`]. The gas itself is fixed when the
@@ -37,6 +41,7 @@ use crate::physics::gas_intake::IntakeFrame;
 use crate::physics::gas_junction::GasNetwork;
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::ValveFlow;
+use crate::physics::scatter::{imep_cov, CombustionScatter};
 
 pub mod cylinder;
 
@@ -152,6 +157,8 @@ pub struct GasEngine {
     ticks: u64,
     max_step: f64,
     cycles: u64,
+    /// The draws, while the cycles scatter.
+    scatter: Option<CombustionScatter>,
     intake_mouths: Mouths,
     exhaust_mouths: Mouths,
     /// Net mass [kg] and energy [J] in from outside.
@@ -217,6 +224,7 @@ impl GasEngine {
             ticks: 0,
             max_step: f64::INFINITY,
             cycles: 0,
+            scatter: None,
             intake_mouths,
             exhaust_mouths,
             mass_in: 0.0,
@@ -253,6 +261,15 @@ impl GasEngine {
     /// Ramps the crank speed at this rate from now on, never below rest.
     pub fn set_ramp(&mut self, rpm_per_second: f64) {
         self.alpha = rpm_per_second * std::f64::consts::PI / 30.0;
+    }
+
+    /// Lets every cycle of every cylinder burn differently, or all alike; they
+    /// are alike from the start. The draws are seeded, the same from the same
+    /// start, and apply from each cylinder's next intake valve close.
+    pub fn set_scatter(&mut self, on: bool) {
+        if on != self.scatter.is_some() {
+            self.scatter = on.then(CombustionScatter::default);
+        }
     }
 
     /// Caps the outer step [s], to see what its length does to a result.
@@ -401,7 +418,13 @@ impl GasEngine {
             let geometry = cylinder.model().geometry;
             let volume = geometry.safe_volume(cylinder.state().cylinder.theta);
             let done = cylinder.totals().work;
+            let closed = cylinder.closed();
             cylinder.advance(h, omega, flows.0, flows.1);
+            if let Some(scatter) = &mut self.scatter {
+                if cylinder.closed() != closed {
+                    scatter_charge(scatter, i, cylinder, omega);
+                }
+            }
             work += cylinder.totals().work - done;
             swept += geometry.safe_volume(cylinder.state().cylinder.theta) - volume;
         }
@@ -461,6 +484,32 @@ impl GasEngine {
             }
         }
     }
+}
+
+/// Draws the burn of the charge cylinder `i` has just trapped, from that
+/// charge's residual and the IMEP of the cycle before it.
+fn scatter_charge(
+    scatter: &mut CombustionScatter,
+    i: usize,
+    cylinder: &mut GasCylinder,
+    omega: f64,
+) {
+    let Some(last) = cylinder.last_cycle().copied() else {
+        return;
+    };
+    let model = cylinder.model();
+    let cov = if model.fuel_cut || model.misfire {
+        0.0
+    } else {
+        imep_cov(last.imep, cylinder.tally().residual)
+    };
+    scatter.draw(i, cov);
+    cylinder.scatter_burn(
+        scatter.burn_shift(i),
+        scatter.burn_scale(i),
+        scatter.deviation(i),
+        omega,
+    );
 }
 
 #[cfg(test)]
