@@ -508,8 +508,7 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
         let (mut re, mut im) = (0.0, 0.0);
         for (i, cyl) in block.firing.cylinders.iter().enumerate() {
             let bank = (cyl.bank as usize) % block.exhaust_banks.len();
-            let excess =
-                block.cylinder_evo_pressure(i) - block.exhaust_banks[bank].port_pressure();
+            let excess = block.cylinder_evo_pressure(i) - block.exhaust_banks[bank].port_pressure();
             let phase = n * cyl.firing_offset;
             re += excess * phase.cos();
             im += excess * phase.sin();
@@ -526,7 +525,10 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     for half_orders in 1..=7 {
         let n = 0.5 * half_orders as f64;
         let (dead, healthy) = (order(&dead_block, n), order(&healthy_block, n));
-        assert!(dead > healthy, "order {n} did not rise: {dead} vs {healthy}");
+        assert!(
+            dead > healthy,
+            "order {n} did not rise: {dead} vs {healthy}"
+        );
     }
     assert!(
         dead_cycle_energy > 3.0 * healthy_cycle_energy,
@@ -3179,7 +3181,13 @@ fn turbo_surge_flutter_rate_matches_the_measured_period_not_a_constant() {
         for cycle in 0..8 {
             for tick in 0..ticks_per_cycle {
                 let surging = tick == 0 && cycle > 0;
-                voice.tune(100_000.0, 7, 12_000.0, surging, if surging { 0.5 } else { 0.0 });
+                voice.tune(
+                    100_000.0,
+                    7,
+                    12_000.0,
+                    surging,
+                    if surging { 0.5 } else { 0.0 },
+                );
             }
         }
         voice.flutter_hz.target()
