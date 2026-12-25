@@ -64,7 +64,7 @@ Valve seatings act directly on the cylinder heads, so `struck` puts half its ene
 
 ### Coherence note
 
-In Step 2, each split panel receives weight `sqrt(share)` so that `sum w_i^2 = 1.0`. This preserves total **incoherent** radiated power across the outer surfaces (matching an ensemble of uncorrelated radiating panels). However, because the panels currently share the same time-domain waveform, at low frequencies where the surfaces are much closer than an acoustic wavelength (`kd << 1`), their contributions add coherently in pressure at the listener and can raise the low-end level. Measured before/after level shifts at the `beside`, `tailpipe`, and `engine-bay` listener positions are reported in the PR.
+Each split panel receives linear weight `share` so that `sum w_i = 1.0`. Because the panels currently share the same time-domain waveform and a ~0.5 m engine block is acoustically compact at low frequencies (`kd << 1`), their contributions add coherently in pressure at the listener; linear shares preserve total far-field radiated power across the outer surfaces (incoherent `sqrt(share)` weights would apply only if panels later gain independent modal decorrelation). Measured before/after level shifts at the `beside`, `tailpipe`, and `engine-bay` listener positions are reported in the PR.
 
 ## Future Work: Missing Sounds
 
