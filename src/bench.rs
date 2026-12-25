@@ -149,12 +149,8 @@ pub struct EnginePreset {
     pub float_rpm: f64,
     /// Speed the idle governor holds [rev/min].
     pub idle: f64,
-    /// The idle governor's own gains, lag and authority.
-    ///
-    /// A governor is calibrated on the engine it ships with: gains that hold
-    /// a mild cam's idle steady will overshoot into a lope, or fail to
-    /// recover from a WOT lift at all, on a plant with more cam overlap and
-    /// less flywheel to damp it. See [`IdleGovernor`].
+    /// The idle governor, with its valve's lag and travel; a driveline works
+    /// its gains out from the engine, see [`IdleGovernor::for_engine`].
     pub idle_governor: IdleGovernor,
     /// Variable cam timing, where the engine has it; `None` is the cams as
     /// `model` has them.
@@ -2164,7 +2160,7 @@ impl Driveline {
             manual_cut: false,
             idle_governor: preset
                 .idle_governor
-                .for_engine(preset.inertia, preset.displacement()),
+                .for_engine(preset.inertia, preset.displacement(), preset.idle),
             idle_hunt: IdleHunt::default(),
             redline: preset.redline,
             idle: preset.idle,
