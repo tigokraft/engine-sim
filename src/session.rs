@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
+use crate::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use crate::audio::{EngineAudio, EngineControls, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
@@ -189,10 +190,24 @@ impl Rig {
     /// A failure to open the device is reported and then ignored: an engine
     /// simulator with no sound card is still a working engine simulator, and
     /// exiting would be a worse answer than a silent one.
-    fn new(index: usize, environment: Environment, events: &Sender<SimEvent>) -> Self {
+    fn new(
+        index: usize,
+        environment: Environment,
+        acoustic_env: &AcousticEnvironment,
+        events: &Sender<SimEvent>,
+    ) -> Self {
         let catalogue = EnginePreset::catalogue();
         let index = index.min(catalogue.len() - 1);
-        let preset = catalogue[index].clone();
+        let mut preset = catalogue[index].clone();
+        let position = if acoustic_env.is_cabin() {
+            ListeningPosition::Driver
+        } else {
+            ListeningPosition::Beside
+        };
+        preset.listening = Listening {
+            position,
+            environment: acoustic_env.clone(),
+        };
 
         // The dashboard is somebody starting an engine, not a dyno reading a
         // steady state: it begins stone cold, on the starter, and warms up while
@@ -273,8 +288,9 @@ fn simulation_thread(
 ) -> Result<String> {
     let realtime = request_realtime_priority();
     let environment = Environment::default();
+    let mut acoustic_env = AcousticEnvironment::default();
 
-    let mut rig = Rig::new(0, environment, &events);
+    let mut rig = Rig::new(0, environment, &acoustic_env, &events);
     let mut muted = false;
     let mut gas_wanted = true;
 
@@ -324,11 +340,31 @@ fn simulation_thread(
                         // is released before another is asked for — some
                         // backends will not open a second stream otherwise.
                         rig.audio = None;
-                        rig = Rig::new(index, environment, &events);
+                        rig = Rig::new(index, environment, &acoustic_env, &events);
                         set_exhaust(&rig, gas_wanted);
                         if muted {
                             if let Some(audio) = rig.audio.as_mut() {
                                 let _ = audio.pause();
+                            }
+                        }
+                    }
+                }
+                Ok(Command::SelectAcousticEnvironment(name)) => {
+                    if name != acoustic_env.as_str() {
+                        match AcousticEnvironment::load(&name) {
+                            Ok(next) => {
+                                acoustic_env = next;
+                                rig.audio = None;
+                                rig = Rig::new(rig.index, environment, &acoustic_env, &events);
+                                set_exhaust(&rig, gas_wanted);
+                                if muted {
+                                    if let Some(audio) = rig.audio.as_mut() {
+                                        let _ = audio.pause();
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let _ = events.send(SimEvent::AudioFailed(err.to_string()));
                             }
                         }
                     }
@@ -489,6 +525,12 @@ fn publish(
     shared.preset = rig.index;
     shared.cylinders = block.firing.len();
     shared.banks = block.exhaust_banks.len();
+    if shared.acoustic_environment != rig.preset.listening.environment.as_str() {
+        shared.acoustic_environment.clear();
+        shared
+            .acoustic_environment
+            .push_str(rig.preset.listening.environment.as_str());
+    }
     shared.redline = driveline.redline;
 
     shared.rpm = driveline.rpm;

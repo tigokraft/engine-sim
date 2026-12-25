@@ -32,7 +32,7 @@ pub type SharedTelemetry = Arc<Mutex<Telemetry>>;
 // ---------------------------------------------------------------------------
 
 /// What a keystroke asks the simulation to do.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Move the pedal by a delta, clamped into `0..=1` at the far end.
     Throttle(f64),
@@ -42,6 +42,8 @@ pub enum Command {
     ToggleCut,
     /// Load catalogue entry `n`, rebuilding the block and the audio stream.
     SelectPreset(usize),
+    /// Switch the acoustic environment by shipped name, rebuilding the stream.
+    SelectAcousticEnvironment(String),
     /// Toggle audio mute by pausing the output stream.
     ToggleMute,
     /// Choose between the gas exhaust and the waveguide.
@@ -282,6 +284,8 @@ pub struct Telemetry {
     pub cylinders: usize,
     /// Exhaust bank count.
     pub banks: usize,
+    /// Active acoustic environment name.
+    pub acoustic_environment: String,
     /// Limiter speed [rev/min].
     pub redline: f64,
 
@@ -444,6 +448,7 @@ impl Default for Telemetry {
             induction: "naturally aspirated",
             cylinders: 0,
             banks: 0,
+            acoustic_environment: "asphalt".to_string(),
             redline: 7_000.0,
             rpm: 0.0,
             stalled: false,
