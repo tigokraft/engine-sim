@@ -337,6 +337,8 @@ pub fn heat_fraction(fuel: &Fuel, equivalence_ratio: f64, lhv: f64) -> f64 {
 struct Stream {
     /// [J/(kg K)]
     r: f64,
+    /// Molecular oxygen in it [mol/kg].
+    oxygen: f64,
     /// `cp = c0 + c1 T + .. + c4 T^4`; `c5` puts `h(298.15)` at zero.
     low: [f64; 6],
     high: [f64; 6],
@@ -360,7 +362,20 @@ impl Stream {
         let reference = polynomial_enthalpy(&low, REFERENCE_TEMPERATURE);
         low[5] -= reference;
         high[5] -= reference;
-        Self { r, low, high }
+        Self {
+            r,
+            oxygen: 0.0,
+            low,
+            high,
+        }
+    }
+
+    /// The same gas, told that `oxygen` moles of O2 are among the `moles` it
+    /// was made from.
+    fn with_oxygen(mut self, oxygen: f64, moles: &[(&Species, f64)]) -> Self {
+        let mass: f64 = moles.iter().map(|(s, n)| s.molar_mass * n).sum();
+        self.oxygen = oxygen / mass;
+        self
     }
 
     fn set(&self, temperature: f64) -> &[f64; 6] {
@@ -409,13 +424,14 @@ impl GasMixture {
 
         let unburned = match fuel.vapour {
             Some(vapour) => {
-                Stream::from_moles(&[(vapour, 1.0), (&N2, n2), (&O2, o2), (&AR, ar), (&CO2, co2)])
+                let moles = [(vapour, 1.0), (&N2, n2), (&O2, o2), (&AR, ar), (&CO2, co2)];
+                Stream::from_moles(&moles).with_oxygen(o2, &moles)
             }
-            None => Stream::from_moles(&AIR),
+            None => Stream::from_moles(&AIR).with_oxygen(AIR[1].1, &AIR),
         };
 
         let p = products(fuel, phi);
-        let burned = Stream::from_moles(&[
+        let moles = [
             (&CO2, p.co2),
             (&CO, p.co),
             (&H2O, p.h2o),
@@ -423,7 +439,8 @@ impl GasMixture {
             (&O2, p.o2),
             (&N2, p.n2),
             (&AR, p.ar),
-        ]);
+        ];
+        let burned = Stream::from_moles(&moles).with_oxygen(p.o2, &moles);
         Self { unburned, burned }
     }
 
@@ -437,6 +454,12 @@ impl GasMixture {
     }
 
     /// Constant-pressure specific heat [J/(kg K)].
+    /// The share of its molecules that are O2 [-].
+    pub fn oxygen_fraction(&self, x: f64) -> f64 {
+        Self::blend(x, self.unburned.oxygen, self.burned.oxygen) * UNIVERSAL_GAS_CONSTANT
+            / self.r(x)
+    }
+
     pub fn cp(&self, temperature: f64, x: f64) -> f64 {
         Self::blend(
             x,
