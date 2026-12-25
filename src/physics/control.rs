@@ -284,6 +284,14 @@ pub const IDLE_CLOSED_LOOP_LIMIT: f64 = 2.0;
 /// valve should still be open when the engine arrives.
 pub const IDLE_OVERSPEED_LIMIT: f64 = 0.3;
 
+/// Largest overspeed the proportional term is shown, as a fraction of the
+/// target [-].
+///
+/// Just past the band a warm idle moves in. An engine falling from the pedal
+/// would otherwise arrive with the valve wound nearly shut, and dive through
+/// its idle while the manifold filled again.
+pub const IDLE_PROPORTIONAL_OVERSPEED_LIMIT: f64 = 0.1;
+
 /// Idle spark correction for a speed error as large as the target [deg].
 ///
 /// Spark is the fast half of an idle controller: it moves torque on the very
@@ -515,7 +523,7 @@ impl IdleGovernor {
             {
                 self.error_integral = proposed;
             }
-            self.proportional * error
+            self.proportional * error.max(-IDLE_PROPORTIONAL_OVERSPEED_LIMIT * target_rpm)
         } else {
             // Held at the learnt opening: the dashpot.
             0.0
