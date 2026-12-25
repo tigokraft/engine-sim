@@ -31,8 +31,6 @@ use super::{ducts, layout, Role, Row};
 use crate::physics::engine_block::FiringOrder;
 use crate::physics::gas_duct::{Gas, Ideal};
 use crate::physics::gas_exhaust::build::{Ambient, Grid};
-use crate::physics::gas_exhaust::fingerprint::{intake_cases, intake_line};
-use crate::physics::gas_intake::build;
 use crate::physics::pipework::build::build as built;
 use crate::physics::pipework::{
     Control, Fill, Kind, Mouth, Pipe, Port, Profile, Restriction, Side, Supply,
@@ -275,40 +273,6 @@ fn mouth(flanged: bool) -> Mouth {
         entry_loss: if flanged { 0.05 } else { 0.5 },
         radiates: true,
     }
-}
-
-// Temporary: it needs the old builder, and goes with it.
-#[test]
-fn every_case_builds_as_the_old_builder_does() {
-    let mut cases = 0;
-    let mut wrong = Vec::new();
-    intake_cases(|c| {
-        cases += 1;
-        let old = build::build(
-            c.intake, c.firing, c.spacing, c.gas, c.ambient, c.grid, c.forced,
-        );
-        let old = intake_line(c.name, c.forced, old);
-        let new = super::build(
-            c.intake, c.firing, c.spacing, c.gas, c.ambient, c.grid, c.forced,
-        );
-        match new {
-            Ok(new) => {
-                let new = intake_line(c.name, c.forced, new);
-                if new != old {
-                    wrong.push(format!("old {old}\nnew {new}"));
-                }
-            }
-            Err(why) => wrong.push(format!("{}: {why}", c.name)),
-        }
-    });
-    assert_eq!(cases, 3474);
-    let first = &wrong[..wrong.len().min(5)];
-    assert!(
-        wrong.is_empty(),
-        "{} differ:\n{}",
-        wrong.len(),
-        first.join("\n")
-    );
 }
 
 /// The four runners of a single body, ending in the plenum, with the plate's

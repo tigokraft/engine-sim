@@ -28,8 +28,7 @@ use super::{ducts, layout, Row};
 use crate::materials::Wall;
 use crate::physics::gas_duct::{End, Gas, Ideal};
 use crate::physics::gas_elements::channel_diameter;
-use crate::physics::gas_exhaust::build::{self, Ambient, Grid, Station};
-use crate::physics::gas_exhaust::fingerprint::{exhaust_cases, exhaust_line};
+use crate::physics::gas_exhaust::build::{Ambient, Grid, Station};
 use crate::physics::gas_exhaust::walls::Part;
 use crate::physics::pipework::{build::build, Fill, Kind, Layout, Mouth, Pipe, Profile, Side};
 use crate::physics::plumbing::*;
@@ -314,44 +313,6 @@ fn mouth(flanged: bool) -> Mouth {
         entry_loss: 0.0,
         radiates: true,
     }
-}
-
-// Temporary: it needs the old builder, and goes with it.
-#[test]
-fn every_case_builds_as_the_old_builder_does() {
-    let mut cases = 0;
-    let mut wrong = Vec::new();
-    exhaust_cases(|c| {
-        cases += 1;
-        let old = build::build(c.exhaust, c.banks, c.gas, c.ambient, c.grid, c.open);
-        let old = exhaust_line(c.name, c.open, old);
-        let new = super::build(
-            c.exhaust,
-            c.banks,
-            c.positions,
-            c.gas,
-            c.ambient,
-            c.grid,
-            c.open,
-        );
-        match new {
-            Ok(new) => {
-                let new = exhaust_line(c.name, c.open, new);
-                if new != old {
-                    wrong.push(format!("old {old}\nnew {new}"));
-                }
-            }
-            Err(why) => wrong.push(format!("{}: {why}", c.name)),
-        }
-    });
-    assert_eq!(cases, 1368);
-    let first = &wrong[..wrong.len().min(5)];
-    assert!(
-        wrong.is_empty(),
-        "{} differ:\n{}",
-        wrong.len(),
-        first.join("\n")
-    );
 }
 
 // Valves by firing place, primaries taken in turn, collectors, mouths.

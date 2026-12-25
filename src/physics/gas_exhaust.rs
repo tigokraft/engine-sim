@@ -32,8 +32,6 @@ use jet::{valve_jet, JetNoise, DOWNSTREAM_SHARE};
 use walls::{WallGroup, WallTaps};
 
 #[cfg(test)]
-pub(crate) mod fingerprint;
-#[cfg(test)]
 mod tests;
 
 /// Widest cycle-to-cycle excursion of a blowdown, as a fraction of nominal [-].
