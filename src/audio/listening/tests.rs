@@ -311,3 +311,115 @@ fn cabin_rejects_open_faces_and_infinite_bounds() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Every number the shipped surface and environment files hold, against the
+/// constants the code had at 4aa8fc6, before they became files.
+#[test]
+fn shipped_surfaces_and_environments_keep_their_values() {
+    use crate::audio::listening::{AcousticEnvironment, GroundSpec};
+    use crate::audio::room::{load_surface, Body, Room, Spectrum};
+
+    const CONCRETE: Spectrum = [0.01, 0.01, 0.015, 0.02, 0.02, 0.02];
+    const COARSE_BLOCK: Spectrum = [0.36, 0.44, 0.31, 0.29, 0.39, 0.25];
+    const PAINTED_BLOCK: Spectrum = [0.10, 0.05, 0.06, 0.07, 0.09, 0.08];
+    const BRICK: Spectrum = [0.03, 0.03, 0.03, 0.04, 0.05, 0.07];
+    const WINDOW_GLASS: Spectrum = [0.35, 0.25, 0.18, 0.12, 0.07, 0.04];
+    const GLASS_FIBRE_50MM: Spectrum = [0.22, 0.82, 0.99, 0.99, 0.99, 0.99];
+    const CARPET_ON_CONCRETE: Spectrum = [0.02, 0.06, 0.14, 0.37, 0.60, 0.65];
+    const CARPET_ON_FOAM: Spectrum = [0.08, 0.24, 0.57, 0.69, 0.71, 0.73];
+    const FABRIC_SEATS: Spectrum = [0.49, 0.66, 0.80, 0.88, 0.82, 0.70];
+    const PLYWOOD_PANEL: Spectrum = [0.28, 0.22, 0.17, 0.09, 0.10, 0.11];
+
+    // By path, so that no local file can stand in.
+    let shipped =
+        |dir: &str, name: &str| format!("{}/{dir}/{name}.toml", env!("CARGO_MANIFEST_DIR"));
+    for (name, expected) in [
+        ("concrete", CONCRETE),
+        ("coarse_block", COARSE_BLOCK),
+        ("painted_block", PAINTED_BLOCK),
+        ("brick", BRICK),
+        ("window_glass", WINDOW_GLASS),
+        ("glass_fibre_50mm", GLASS_FIBRE_50MM),
+        ("carpet_on_concrete", CARPET_ON_CONCRETE),
+        ("carpet_on_foam", CARPET_ON_FOAM),
+        ("fabric_seats", FABRIC_SEATS),
+        ("plywood_panel", PLYWOOD_PANEL),
+    ] {
+        let loaded = load_surface(&shipped("surfaces", name)).unwrap();
+        assert_eq!(loaded, expected, "{name}");
+    }
+
+    let load = |name: &str| AcousticEnvironment::load(&shipped("environments", name)).unwrap();
+    let mix = |parts: &[(f32, Spectrum)]| -> Spectrum {
+        std::array::from_fn(|band| parts.iter().map(|(share, a)| share * a[band]).sum())
+    };
+
+    assert_eq!(load("asphalt").ground(), Some(&GroundSpec::Rigid));
+    assert_eq!(
+        load("grass").ground(),
+        Some(&GroundSpec::Porous {
+            flow_resistivity: 200_000.0
+        })
+    );
+
+    let [coarse, concrete] = [Some(COARSE_BLOCK), Some(CONCRETE)];
+    assert_eq!(
+        load("garage").room(),
+        Some(&Room {
+            lo: [-10.0, -15.0, 0.0],
+            hi: [10.0, 15.0, 2.5],
+            faces: [coarse, coarse, coarse, coarse, concrete, concrete],
+        })
+    );
+
+    let wall = Some(mix(&[(0.6, GLASS_FIBRE_50MM), (0.4, PAINTED_BLOCK)]));
+    assert_eq!(
+        load("dyno").room(),
+        Some(&Room {
+            lo: [-3.5, -8.0, 0.0],
+            hi: [3.5, 6.0, 4.5],
+            faces: [wall, wall, wall, wall, concrete, Some(GLASS_FIBRE_50MM)],
+        })
+    );
+
+    let facade = Some(mix(&[(0.7, BRICK), (0.3, WINDOW_GLASS)]));
+    assert_eq!(
+        load("street").room(),
+        Some(&Room {
+            lo: [-10.0, f32::NEG_INFINITY, 0.0],
+            hi: [10.0, f32::INFINITY, f32::INFINITY],
+            faces: [facade, facade, None, None, concrete, None],
+        })
+    );
+
+    let side = Some(mix(&[(0.5, WINDOW_GLASS), (0.5, PLYWOOD_PANEL)]));
+    let back = Some(mix(&[(0.7, FABRIC_SEATS), (0.3, WINDOW_GLASS)]));
+    let floor = Some(mix(&[(0.5, CARPET_ON_CONCRETE), (0.5, FABRIC_SEATS)]));
+    let cabin = load("cabin");
+    assert_eq!(
+        cabin.room(),
+        Some(&Room {
+            lo: [-0.725, -1.4, 0.25],
+            hi: [0.725, 0.6, 1.45],
+            faces: [side, side, back, side, floor, Some(CARPET_ON_FOAM)],
+        })
+    );
+    let door = [(0.6, 11.0), (0.4, 10.0)];
+    assert_eq!(
+        cabin.cabin_body(),
+        Some(&Body {
+            faces: [
+                door,
+                door,
+                [(0.5, 9.0), (0.5, 8.75)],
+                [(0.5, 12.0), (0.5, 12.5)],
+                [(0.5, 10.0), (0.5, 10.0)],
+                [(0.5, 9.0), (0.5, 9.0)],
+            ],
+            leak: 1.0e-4,
+        })
+    );
+    for open in ["garage", "dyno", "street"] {
+        assert_eq!(load(open).cabin_body(), None, "{open}");
+    }
+}
