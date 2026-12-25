@@ -400,7 +400,9 @@ impl SnapshotSource {
             && controls.throttle < 0.20
             && rpm >= 2_000.0;
         let anti_lag_fuel = if anti_lag_active { 25.0e-6 } else { 0.0 };
-        let unburnt_fuel_mass = block.model.trapped_fuel_mass(at_opening.mass, burned_at_evo)
+        let unburnt_fuel_mass = block
+            .model
+            .trapped_fuel_mass(at_opening.mass, burned_at_evo)
             + tip_in
             + dead_plug_fuel
             + anti_lag_fuel;
