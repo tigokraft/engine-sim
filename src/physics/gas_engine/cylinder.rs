@@ -81,6 +81,14 @@ pub struct CycleTally {
     pub enthalpy_in: f64,
     /// Net mass lost past the rings to the crankcase [kg].
     pub blow_by: f64,
+    /// Unburnt charge from the crevices that left through the exhaust valve
+    /// [kg].
+    pub unburnt_exhausted: f64,
+    /// Unburnt charge in the blow-by [kg].
+    pub unburnt_blown: f64,
+    /// Heat the gas passing through the crevices gave their walls, part of
+    /// `wall_heat` [J].
+    pub crevice_heat: f64,
     /// The part of `work` done in the exhaust and intake strokes, bottom dead
     /// centre to bottom dead centre [J].
     pub pumping_work: f64,
@@ -92,6 +100,18 @@ pub struct CycleTally {
     pub exhaust_opening: Option<ValveCylinder>,
     /// Indicated mean effective pressure, net, of a finished cycle [Pa].
     pub imep: f64,
+}
+
+impl CycleTally {
+    /// The share of the trapped fuel that left unburnt by way of the crevices,
+    /// through the exhaust valve or past the rings, at this air/fuel ratio [-].
+    pub fn crevice_unburnt_share(&self, air_fuel_ratio: f64) -> f64 {
+        if self.trapped_fuel <= 0.0 {
+            return 0.0;
+        }
+        let charge = self.unburnt_exhausted + self.unburnt_blown;
+        charge / (1.0 + air_fuel_ratio) / self.trapped_fuel
+    }
 }
 
 /// Work and heat since the cylinder was built, never reset: what the books of a
@@ -115,6 +135,9 @@ struct Inflow {
     mass: f64,
     burned: f64,
     energy: f64,
+    /// What leaves through each valve, without what enters by the other.
+    out_intake: f64,
+    out_exhaust: f64,
 }
 
 impl Inflow {
@@ -124,6 +147,8 @@ impl Inflow {
             mass: -(intake.mass + exhaust.mass),
             burned: -(intake.burned + exhaust.burned),
             energy: -(intake.energy + exhaust.energy),
+            out_intake: intake.mass.max(0.0),
+            out_exhaust: exhaust.mass.max(0.0),
         }
     }
 }
@@ -137,6 +162,44 @@ struct Part {
     work: f64,
     blow_by: f64,
     blow_by_energy: f64,
+    unburnt_exhausted: f64,
+    unburnt_blown: f64,
+    crevice_heat: f64,
+}
+
+/// The returned charge at the end of a part, and what of it left on the way
+/// through the exhaust valve [kg].
+#[derive(Debug, Clone, Copy, Default)]
+struct Pool {
+    left: f64,
+    exhausted: f64,
+}
+
+impl Pool {
+    /// From `start`, fed `source` over the part, and drained in proportion to
+    /// itself: `valves` is the mass leaving the chamber through the exhaust
+    /// and `elsewhere` through the intake valve and into the crevice, each as
+    /// a share of the chamber's mass. The exact solution of
+    /// `dm/dt = S - k m`, so it cannot go negative however large `k`.
+    fn after(start: f64, source: f64, valves: f64, elsewhere: f64) -> Self {
+        let drain = valves + elsewhere;
+        let decay = (-drain).exp();
+        let mean = if drain > 1e-6 {
+            -(-drain).exp_m1() / drain
+        } else {
+            1.0 - 0.5 * drain
+        };
+        let left = start * decay + source * mean;
+        let gone = start + source - left;
+        Self {
+            left,
+            exhausted: if drain > 0.0 {
+                gone * valves / drain
+            } else {
+                0.0
+            },
+        }
+    }
 }
 
 /// The cylinder's gas at the end of a part, given what it gave the crevice.
@@ -539,6 +602,9 @@ impl GasCylinder {
                 work,
                 blow_by: 0.0,
                 blow_by_energy: 0.0,
+                unburnt_exhausted: 0.0,
+                unburnt_blown: 0.0,
+                crevice_heat: 0.0,
             };
         }
 
@@ -573,6 +639,29 @@ impl GasCylinder {
         // What the chamber gives the top volume so as to leave it, at the end,
         // at the chamber's own pressure. Secant, from the slope of a gas at the
         // chamber's temperature.
+        let fuelled = from.latch.fuel_mass > 0.0;
+        // The flame takes the same share of the returned charge as of all the
+        // unburnt gas in the chamber.
+        let taken_by_flame = if burnt > 0.0 {
+            (burnt / (1.0 - ring_at.flame).max(1e-6)).min(1.0)
+        } else {
+            0.0
+        };
+        let pooled = (ring_from.returned - ring_at.returned * taken_by_flame).max(0.0);
+        let chamber_mass = at.cylinder.mass.max(1e-12);
+        let pool_of = |given: f64| {
+            let back = if fuelled && given < 0.0 {
+                -given * (1.0 - donor(given).1)
+            } else {
+                0.0
+            };
+            Pool::after(
+                pooled,
+                back,
+                time * inflow.out_exhaust / chamber_mass,
+                (time * inflow.out_intake + given.max(0.0)) / chamber_mass,
+            )
+        };
         let top_volume = self.rings.top_volume(bore);
         let end_volume = geometry.safe_volume(end);
         let through = passed.top.mass;
@@ -622,6 +711,11 @@ impl GasCylinder {
         next.second_burned = (ring_from.second_burned + passed.top.burned - passed.second.burned)
             .clamp(0.0, next.second_mass.max(0.0));
         next.flame = ring_from.flame + burnt;
+        let pool = pool_of(given);
+        next.returned = pool
+            .left
+            .min(chamber.mass * (1.0 - chamber.burned_fraction))
+            .max(0.0);
         // The crevices' walls take whatever the gas in them does not keep of
         // what it was brought.
         let taken = enthalpy - passed.second.enthalpy;
@@ -640,6 +734,13 @@ impl GasCylinder {
             work,
             blow_by: passed.second.mass,
             blow_by_energy: passed.second.enthalpy,
+            unburnt_exhausted: pool.exhausted,
+            unburnt_blown: if fuelled {
+                passed.second.mass - passed.second.burned
+            } else {
+                0.0
+            },
+            crevice_heat: taken - kept,
         }
     }
 
@@ -695,6 +796,9 @@ impl GasCylinder {
         self.tally.heat += full.heat;
         self.tally.wall_heat += full.wall_heat;
         self.tally.blow_by += full.blow_by;
+        self.tally.unburnt_exhausted += full.unburnt_exhausted;
+        self.tally.unburnt_blown += full.unburnt_blown;
+        self.tally.crevice_heat += full.crevice_heat;
         self.totals.blow_by += full.blow_by;
         self.totals.blow_by_energy += full.blow_by_energy;
         self.totals.work += full.work;
@@ -741,6 +845,8 @@ impl GasCylinder {
                 self.state.latch.fuel_mass = self.model.trapped_fuel_mass(mass, x);
             }
             self.ring.flame = 0.0;
+            // What is still unburnt is part of the new charge.
+            self.ring.returned = 0.0;
             self.state.knock_integral = 0.0;
             let mut done = self.tally;
             done.imep = done.work / self.model.geometry.displacement();

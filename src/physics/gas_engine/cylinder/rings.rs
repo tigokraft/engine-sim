@@ -131,6 +131,10 @@ pub struct RingGas {
     /// Fraction of the charge the flame has gone through since intake valve
     /// close, the Wiebe's own [-].
     pub flame: f64,
+    /// Unburnt charge in the chamber that came back out of the crevices and
+    /// the flame has not taken [kg]. A label on part of the chamber's gas, not
+    /// gas of its own.
+    pub returned: f64,
 }
 
 /// The crankcase behind the second ring: its pressure and temperature.
@@ -189,6 +193,7 @@ impl RingGas {
             second_burned: x * second_mass,
             temperature,
             flame: 0.0,
+            returned: 0.0,
         }
     }
 
