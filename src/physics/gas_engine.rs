@@ -32,6 +32,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+use crate::physics::cam::Switching;
 use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::{DuctError, End, Gas};
@@ -239,9 +240,12 @@ pub struct GasEngine {
     ticks: u64,
     max_step: f64,
     cycles: u64,
-    /// The lobe centres the cams are turning to and how fast they may [rad,
-    /// rad/s]; `None` without cam phasing.
+    /// The low lobes' centres the cams are turning to and how fast they may
+    /// [rad, rad/s]; `None` without cam phasing.
     phasing: Option<([f64; 2], f64)>,
+    /// The block's cam switch and its command; each cylinder keeps the lobes
+    /// it stands on itself. `None` without one.
+    switching: Option<Switching>,
     /// Each exhaust valve's jet, whether it is open, and whether the flow
     /// sounds.
     jets: Vec<ValveNoise>,
@@ -304,7 +308,13 @@ impl GasEngine {
             .firing
             .cylinders
             .iter()
-            .map(|c| GasCylinder::new(block.model, block.environment, c.firing_offset))
+            .map(|c| {
+                let mut cylinder =
+                    GasCylinder::new(block.model, block.environment, c.firing_offset);
+                // The block's valves may already stand on the high lobes.
+                cylinder.on_high = block.switching.map_or([false; 2], |s| s.on_high);
+                cylinder
+            })
             .collect();
         // The supply's face is not a mouth: it is booked but not sounded.
         let intake_mouths = Mouths::new(&intake.mouths, sample_rate);
@@ -331,6 +341,7 @@ impl GasEngine {
             max_step: f64::INFINITY,
             cycles: 0,
             phasing: None,
+            switching: None,
             jets,
             open: vec![false; block.firing.len()],
             noise: false,
@@ -348,21 +359,29 @@ impl GasEngine {
     }
 
     /// Takes what the control unit and the thermal model now say: spark timing,
-    /// mixture, fuel cuts, throttle, boost, cam timing and every wall
-    /// temperature. A charge already trapped burns as it was latched. `block` must be the engine this
-    /// was built from.
+    /// mixture, fuel cuts, throttle, boost, cam timing and switching, and every
+    /// wall temperature. A charge already trapped burns as it was latched.
+    /// `block` must be the engine this was built from.
     pub fn update(&mut self, block: &EngineBlock) {
+        self.switching = block.switching;
         // Where the block's cams stand is where these turn to, a step at a
-        // time: taken at once, an open valve's lift would jump.
+        // time: taken at once, an open valve's lift would jump. The block may
+        // stand on other lobes than a cylinder, so it is the low lobes'
+        // centres that are taken.
         self.phasing = block.cam.as_ref().map(|cam| {
             let valves = block.model.valves;
-            let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
+            let offsets = block.switching.map_or([0.0; 2], |s| s.offsets(s.on_high));
+            let centres = [
+                valves.intake_centreline() - offsets[0],
+                valves.exhaust_centreline() - offsets[1],
+            ];
             (centres, cam.slew())
         });
         for (i, cylinder) in self.cylinders.iter_mut().enumerate() {
             let mixture = cylinder.model().gas;
             let mut model = block.model;
-            if self.phasing.is_some() {
+            // Cams that move are each cylinder's own.
+            if self.phasing.is_some() || self.switching.is_some() {
                 model.valves = cylinder.model().valves;
             }
             model.gas = mixture;
@@ -581,12 +600,21 @@ impl GasEngine {
     fn couple(&mut self, h: f64) -> Result<(), DuctError> {
         let omega = (self.omega + 0.5 * self.alpha * h).max(0.0);
 
-        if let Some((target, slew)) = self.phasing {
+        if let Some(switching) = &self.switching {
+            for cylinder in &mut self.cylinders {
+                cylinder.switch_cams(switching);
+            }
+        }
+
+        if let Some((low, slew)) = self.phasing {
             // Never half as fast as the crank, which only matters far below
             // any speed with the oil pressure to turn a cam.
             let most = (slew * h).min(0.5 * omega * h);
             for cylinder in &mut self.cylinders {
-                cylinder.turn_cams(target, most);
+                let offsets = self
+                    .switching
+                    .map_or([0.0; 2], |s| s.offsets(cylinder.on_high()));
+                cylinder.turn_cams([low[0] + offsets[0], low[1] + offsets[1]], most);
             }
         }
 

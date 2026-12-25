@@ -727,3 +727,188 @@ fn an_earlier_intake_closing_fills_a_slow_s65_more_and_a_fast_one_less() {
         assert!(sign * (early / late - 1.0) > 0.01, "{rpm}");
     }
 }
+
+/// The S65 with a cam switch of these high lobes, each `open_deg`,
+/// `duration_deg`, `lift`.
+fn switched(mut preset: EnginePreset, engage: f64, lobes: [[f64; 3]; 2]) -> EnginePreset {
+    let [intake, exhaust] = lobes.map(|[open, duration, lift]| {
+        format!("{{ open_deg = {open}, duration_deg = {duration}, lift = {lift} }}")
+    });
+    preset.cam_switch = Some(
+        toml::from_str(&format!(
+            "engage_rpm = {engage}\nrelease_rpm = {}\n\
+             intake_high = {intake}\nexhaust_high = {exhaust}\n",
+            engage - 400.0
+        ))
+        .unwrap(),
+    );
+    preset
+}
+
+/// High lobes that are the S65's own lobes again are the same engine to the
+/// last bit, through the change of lobe itself.
+#[test]
+fn a_switch_between_equal_lobes_changes_nothing() {
+    let same = [[707.0, 256.0, 0.0113], [477.0, 256.0, 0.011]];
+    for phased in [false, true] {
+        let run_with = |fitted: bool| {
+            let mut preset = s65();
+            if !phased {
+                preset.cam_phasing = None;
+            }
+            if fitted {
+                preset = switched(preset, 2500.0, same);
+            }
+            // Built before the control unit has run, so on the low lobes.
+            let mut block = preset.block(Environment::default());
+            let mut engine = engine(&block, RATE, 3000.0);
+            for _ in 0..240 {
+                block.update(1.0 / 240.0, 3000.0);
+            }
+            engine.update(&block);
+            run(&mut engine, 3);
+            for cylinder in engine.cylinders() {
+                assert_eq!(cylinder.on_high(), [fitted; 2]);
+            }
+            (engine.torque_trace().to_vec(), trapped(&engine))
+        };
+        let (with, without) = (run_with(true), run_with(false));
+        let torque = |t: &[f64]| t.iter().sum::<f64>() / t.len() as f64;
+        println!(
+            "phasing {phased}: {} and {} Nm, {:?} and {:?} kg",
+            torque(&with.0),
+            torque(&without.0),
+            with.1,
+            without.1
+        );
+        assert_eq!(with, without);
+    }
+}
+
+/// Over the switch and back, with and without phasers turning the cams at the
+/// same time: every cylinder closes one charge a cycle, stands on the commanded
+/// lobes within a cycle, and keeps each high lobe at its ground-in angle to
+/// where the low one is wanted.
+#[test]
+fn the_coupled_engine_switches_lobes_and_keeps_one_charge_a_cycle() {
+    // Seven degrees later than the low intake's centre, ten further before TDC
+    // than the low exhaust's.
+    let high = [[697.0, 290.0, 0.012], [455.0, 280.0, 0.012]];
+    let offsets = [7.0, 10.0];
+    for phased in [false, true] {
+        let mut preset = switched(s65(), 6000.0, high);
+        preset.cam_phasing = phased.then(|| {
+            toml::from_str(
+                "intake_range_deg = [72.0, 130.0]\n\
+                 exhaust_range_deg = [81.0, 129.0]\n\
+                 slew_deg_per_s = 200.0\n\
+                 rpm = [5000.0, 6500.0]\n\
+                 load = [0.5]\n\
+                 intake_deg = [[95.0, 105.0]]\n\
+                 exhaust_deg = [[105.0, 100.0]]\n",
+            )
+            .unwrap()
+        });
+        let mut block = warmed(&preset, 5000.0);
+        let mut engine = engine(&block, RATE, 5000.0);
+        run(&mut engine, 2);
+        let (intake, exhaust) = engine.mouths();
+        let (mut intake, mut exhaust) = (vec![0.0; intake], vec![0.0; exhaust]);
+        let mut closed: Vec<u64> = engine.cylinders().iter().map(|c| c.closed()).collect();
+        let mut last = vec![None; closed.len()];
+        let mut turned = 0.0;
+        // Up, a step along the map with it, then down.
+        for (rpm, on_high) in [(6500.0, true), (5000.0, false)] {
+            for _ in 0..600 {
+                block.update(1.0 / 240.0, rpm);
+            }
+            assert_eq!(block.switching.unwrap().on_high, [on_high; 2]);
+            engine.set_rpm(rpm);
+            engine.update(&block);
+            let (from, start) = (engine.cycles(), turned);
+            while engine.cycles() < from + 6 {
+                engine.next_sample(&mut intake, &mut exhaust).unwrap();
+                turned += rpm * 6.0 / RATE;
+                for (i, cylinder) in engine.cylinders().iter().enumerate() {
+                    if turned - start > 720.0 {
+                        assert_eq!(cylinder.on_high(), [on_high; 2], "cylinder {i}");
+                    }
+                    let done = cylinder.closed() - closed[i];
+                    if done == 0 {
+                        continue;
+                    }
+                    closed[i] += done;
+                    assert_eq!(done, 1);
+                    if let Some(at) = last[i] {
+                        // The high lobe closes 24 degrees after the low one,
+                        // and the phaser turns less than that a cycle.
+                        let apart: f64 = turned - at;
+                        assert!((apart - 720.0).abs() < 60.0, "cylinder {i}: {apart} deg");
+                    }
+                    last[i] = Some(turned);
+                }
+            }
+            // A cylinder that has stopped closing has no gap to show it.
+            for (i, at) in last.iter().enumerate() {
+                assert!(turned - at.unwrap() < 780.0, "cylinder {i}");
+            }
+            let low = match (phased, on_high) {
+                (false, _) => [115.0, 115.0],
+                (true, true) => [105.0, 100.0],
+                (true, false) => [95.0, 105.0],
+            };
+            for cylinder in engine.cylinders() {
+                let valves = cylinder.model().valves;
+                let at = [valves.intake_centreline(), valves.exhaust_centreline()];
+                for side in 0..2 {
+                    let ground = if on_high { offsets[side] } else { 0.0 };
+                    let off = at[side] - deg(low[side]) - deg(ground);
+                    assert!(off.abs() < 1e-9, "side {side}: {off} rad");
+                }
+            }
+            // An engine built now stands on the block's lobes.
+            let built = GasEngine::new(&block, RATE, Grid::default()).unwrap();
+            for cylinder in built.cylinders() {
+                assert_eq!(cylinder.on_high(), [on_high; 2]);
+                assert_eq!(cylinder.model().valves, block.model.valves);
+            }
+        }
+    }
+}
+
+/// Short, low lobes fill a slow engine better and long, tall ones a fast one:
+/// the reason to carry both.
+#[test]
+fn the_low_lobe_fills_a_slow_s65_more_and_the_high_lobe_a_fast_one() {
+    // Both pairs on 115 degrees either side of TDC.
+    let high = [[690.0, 290.0, 0.012], [460.0, 290.0, 0.012]];
+    let at = |rpm: f64, on_high: bool| {
+        let mut preset = s65();
+        preset.cam_phasing = None;
+        for (event, open) in [
+            (&mut preset.model.valves.intake, 5.0),
+            (&mut preset.model.valves.exhaust, 495.0),
+        ] {
+            event.open_angle = deg(open);
+            event.duration = deg(220.0);
+            event.max_lift = 0.008;
+        }
+        // Engaged below the speed run at, or above it.
+        let engage = if on_high { 1000.0 } else { 20_000.0 };
+        let block = warmed(&switched(preset, engage, high), rpm);
+        let mut engine = engine(&block, RATE, rpm);
+        run(&mut engine, 12);
+        for cylinder in engine.cylinders() {
+            assert_eq!(cylinder.on_high(), [on_high; 2]);
+        }
+        let filled = trapped(&engine);
+        filled.iter().sum::<f64>() / filled.len() as f64
+    };
+    let both = [2000.0, 8000.0].map(|rpm| {
+        let (low, high) = (at(rpm, false), at(rpm, true));
+        println!("{rpm}: low lobe {low:.6e} kg, high lobe {high:.6e} kg");
+        (low, high)
+    });
+    assert!(both[0].0 / both[0].1 - 1.0 > 0.01, "2000: {both:?}");
+    assert!(both[1].1 / both[1].0 - 1.0 > 0.01, "8000: {both:?}");
+}

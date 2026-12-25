@@ -46,7 +46,7 @@ pub mod rings;
 use std::f64::consts::PI;
 
 use crate::environment::Environment;
-use crate::physics::cam;
+use crate::physics::cam::{self, Switching};
 use crate::physics::cylinder::{wrap_cycle, CylinderState};
 use crate::physics::gas_mixture::GasMixture;
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
@@ -236,6 +236,8 @@ struct Chamber {
 #[derive(Debug, Clone, Copy)]
 pub struct GasCylinder {
     model: CylinderModel,
+    /// The lobes the valves of `model` stand on, intake and exhaust.
+    pub(super) on_high: [bool; 2],
     env: Environment,
     /// Crank angle by which this cylinder runs behind the crank [rad].
     offset: f64,
@@ -263,6 +265,7 @@ impl GasCylinder {
             model.geometry.safe_volume(state.cylinder.theta) / model.geometry.safe_volume(0.0);
         let mut cylinder = Self {
             model,
+            on_high: [false; 2],
             env,
             offset,
             state,
@@ -289,6 +292,18 @@ impl GasCylinder {
     /// trapped does not change, and neither does the gas in the crevices.
     pub fn set_model(&mut self, model: CylinderModel) {
         (self.model, self.rings) = chamber_of(model);
+    }
+
+    /// Moves each side to the lobe `switching` commands, if the crank lets
+    /// its pin slide: see [`Switching::change`].
+    pub fn switch_cams(&mut self, switching: &Switching) {
+        let theta = self.state.cylinder.theta;
+        switching.change(&mut self.model.valves, &mut self.on_high, theta);
+    }
+
+    /// Whether this cylinder's intake and exhaust stand on their high lobes.
+    pub fn on_high(&self) -> [bool; 2] {
+        self.on_high
     }
 
     /// Turns the cams by at most `most` radians towards the lobe centres of
