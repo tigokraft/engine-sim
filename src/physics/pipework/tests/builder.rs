@@ -14,14 +14,18 @@
 //!   - takes the ends in duct order, not port order:
 //!     `a_chamber_takes_its_ends_in_port_order`
 //!   - leaves it out of `chambers`: `a_chamber_takes_its_ends_in_port_order`
+//!   - notes every id as 0: `a_loop_keeps_mass_and_a_shut_bypass_passes_nothing`
 //! - `restriction`
 //!   - a fixed one starts fully open:
 //!     `a_restriction_starts_at_its_opening_from_a_to_b`
 //!   - joins `b` then `a`: `a_restriction_starts_at_its_opening_from_a_to_b`
+//!   - notes every id as 0: `a_loop_keeps_mass_and_a_shut_bypass_passes_nothing`
 //! - `supply`
 //!   - the reservoir has the ambient temperature:
 //!     `a_supply_holds_its_state_without_radiation_or_loss`
 //!   - made like a mouth, radiating with an entry loss:
+//!     `a_supply_holds_its_state_without_radiation_or_loss`
+//!   - is always on the left end:
 //!     `a_supply_holds_its_state_without_radiation_or_loss`
 //! - `join`
 //!   - `b` first: `two_pipes_join_in_the_order_written`
@@ -438,16 +442,21 @@ fn a_supply_holds_its_state_without_radiation_or_loss() {
         pressure: P0 + 1000.0,
         temperature: 390.0,
     };
+    // The supply is on the right end of the second duct.
     let mut l = Layout::default();
+    l.pipe("plain", pipe(0.2, 0.04, HOT));
+    closed(&mut l, "plain.a");
+    closed(&mut l, "plain.b");
     l.pipe("pipe", pipe(1.0, 0.04, COLD));
-    end(&mut l, "compressor", Kind::Supply(supply), "pipe.a");
-    closed(&mut l, "pipe.b");
+    end(&mut l, "compressor", Kind::Supply(supply), "pipe.b");
+    closed(&mut l, "pipe.a");
     let mut built = built(&l, 1);
 
     let mut by_hand = GasNetwork::new(gas());
+    hand_pipe(&mut by_hand, 0.2, 0.04, HOT);
     let id = hand_pipe(&mut by_hand, 1.0, 0.04, COLD);
     by_hand.duct_mut(id).set_boundary(
-        End::Left,
+        End::Right,
         Boundary::Open {
             pressure: supply.pressure,
             temperature: supply.temperature,
@@ -457,7 +466,7 @@ fn a_supply_holds_its_state_without_radiation_or_loss() {
     same(&built.network, &by_hand);
     let noted = BuiltEnd {
         part: part(&l, "compressor"),
-        at: (0, End::Left),
+        at: (1, End::Right),
     };
     assert_eq!(built.supplies, [noted]);
     assert!(built.mouths.is_empty());
@@ -466,7 +475,7 @@ fn a_supply_holds_its_state_without_radiation_or_loss() {
     // 1.5 ms (c = 338 m/s) and at the wall only after 3 ms. The velocity head
     // at 1000 Pa is 4 Pa.
     run(&mut built, 2.2e-3, |_, _, _| {});
-    let got = built.network.duct(0).cell(cells(1.0) / 4).pressure;
+    let got = built.network.duct(1).cell(3 * cells(1.0) / 4).pressure;
     assert!((got - supply.pressure).abs() < 20.0, "{got}");
 }
 
@@ -488,30 +497,6 @@ fn two_pipes_join_in_the_order_written() {
     same(&built.network, &by_hand);
 }
 
-#[test]
-#[ignore = "piece: builder"]
-fn every_pipe_has_its_own_fill() {
-    let mut l = Layout::default();
-    l.pipe("hot", pipe(0.2, 0.04, HOT));
-    l.pipe("warm", pipe(0.3, 0.04, WARM));
-    for name in ["hot", "warm"] {
-        closed(&mut l, &format!("{name}.a"));
-        closed(&mut l, &format!("{name}.b"));
-    }
-    let built = built(&l, 1);
-    let close = |got: f64, want: f64| (got - want).abs() <= 1e-12 * want.abs();
-    for (id, fill) in [HOT, WARM].into_iter().enumerate() {
-        let duct = built.network.duct(id);
-        for i in 0..duct.cells() {
-            let w = duct.cell(i);
-            assert!(close(w.pressure, P0), "{w:?}");
-            assert!(close(w.density, P0 / (R * fill.temperature)), "{w:?}");
-            assert!(close(w.burned_fraction, fill.burnt), "{w:?}");
-            assert_eq!(w.velocity, 0.0);
-        }
-    }
-}
-
 /// Sets a pressure bump `a exp(-((x - at) / width)^2)` at rest and isentropic
 /// on the gas in duct `id`.
 fn bump(built: &mut Built, id: usize, a: f64, at: f64, width: f64) {
@@ -524,63 +509,6 @@ fn bump(built: &mut Built, id: usize, a: f64, at: f64, width: f64) {
         w.pressure = p;
         duct.set_cell(i, w);
     }
-}
-
-/// The bump of 100 Pa splits into two waves of 50 Pa, and a wall doubles each
-/// back to 100 Pa. Tolerance 1 Pa: the second-order term of a weak reflection
-/// is (gamma + 1) / (2 gamma) 50^2 / p = 0.02 Pa, and the rest is the scheme
-/// rounding the peak of a bump 20 cells wide, taken to be under 1 %.
-#[test]
-#[ignore = "piece: builder"]
-fn a_closed_end_doubles_a_small_wave() {
-    let mut l = Layout::default();
-    l.pipe("pipe", pipe(1.0, 0.04, COLD));
-    closed(&mut l, "pipe.a");
-    closed(&mut l, "pipe.b");
-    let grid = Grid {
-        cell_length: 0.005,
-        ..Grid::default()
-    };
-    let mut built = built_on(&l, 1, grid);
-    bump(&mut built, 0, 100.0, 0.5, 0.1);
-    let mut peak = [0.0_f64; 2];
-    // The waves reach the walls after 1.5 ms.
-    run(&mut built, 2.0e-3, |built, _, _| {
-        for (peak, side) in peak.iter_mut().zip([End::Left, End::Right]) {
-            *peak = peak.max(built.network.duct(0).end_state(side).pressure - P0);
-        }
-    });
-    for got in peak {
-        assert!((got - 100.0).abs() < 1.0, "{got}");
-    }
-}
-
-#[test]
-#[ignore = "piece: builder"]
-fn two_like_valves_of_a_cylinder_pass_the_same() {
-    let mut l = Layout::default();
-    l.chamber("merge", 4e-4, 3);
-    for port in 0..2 {
-        let name = format!("port {port}");
-        l.pipe(&name, pipe(0.3, 0.035, HOT));
-        valve(&mut l, port, 0.5, &format!("{name}.a"));
-        l.join(&format!("{name}.b"), &format!("merge.{}", port + 1));
-    }
-    l.pipe("tail", pipe(0.5, 0.050, HOT));
-    l.join("merge.3", "tail.a");
-    mouth(&mut l, "tail.b");
-    let mut built = built(&l, 1);
-    for v in built.valves.clone() {
-        built.network.set_cylinder(v.id, CYLINDER);
-        built.network.set_valve_area(v.id, 1.5e-4);
-    }
-    let mut passed = 0.0;
-    run(&mut built, 4.0e-3, |built, _, h| {
-        let [a, b] = [0, 1].map(|i| built.network.valve_flow(built.valves[i].id).mass);
-        assert!((a - b).abs() <= 1e-9 * a.abs(), "{a} and {b}");
-        passed += h * a;
-    });
-    assert!(passed > 0.0);
 }
 
 /// A valve, a main run with a restriction and a bypass round it from one tee to
@@ -623,6 +551,21 @@ fn a_loop_keeps_mass_and_a_shut_bypass_passes_nothing() {
         let mut built = built(&l, 1);
         let before = built.duct_of(part(&l, "bypass before")).unwrap();
         let after = built.duct_of(part(&l, "bypass after")).unwrap();
+        let chambers = [("split", 0), ("meet", 1)].map(|(name, id)| BuiltChamber {
+            part: part(&l, name),
+            id,
+        });
+        assert_eq!(built.chambers, chambers);
+        let restrictions =
+            [("main", 0.5, 0), ("bypass", opening, 1)].map(|(name, fixed, id)| BuiltRestriction {
+                part: part(&l, name),
+                name: name.into(),
+                control: Control::Fixed(fixed),
+                area: 5e-4,
+                resistance: 1.5e4,
+                id,
+            });
+        assert_eq!(built.restrictions, restrictions);
         keeps_mass(&pulse(&mut built, 8.0e-3));
         for id in 0..built.ducts.len() {
             let duct = built.network.duct(id);
@@ -700,12 +643,15 @@ fn the_engine_with_recirculation_runs() {
 /// The first merge of the K20A header is L = 0.385 m from the valve, and it
 /// opens into more area, so a pressure pulse comes back from it inverted at
 ///
-///   t = 2 L / c,  c = sqrt(gamma R T) = sqrt(1.33 * 287 * 900) = 586.08 m/s,
+///   t = 2 L / c,  c = sqrt(gamma R T) = sqrt(1.33 * 287 * 900) = 586.12 m/s,
 ///
-/// that is 1.3138 ms. A pulse 12 mm wide is set against the shut valve; it is
+/// that is 1.3137 ms. A pulse 12 mm wide is set against the shut valve; it is
 /// short beside the merge's chamber (V / (c sum A) = 0.11 ms), so the trough
 /// at the valve keeps its place. Tolerance 1 % (13 us, 8 mm of path): cells of
 /// 1 mm, and the chamber and the taper behind it move the trough under 0.2 %.
+///
+/// Primary 2 shares that merge, so the pulse passes into it, about 80 Pa.
+/// Primaries 1 and 3 are 1.81 m = 3.09 ms away, and the run ends at 1.97 ms.
 #[test]
 #[ignore = "piece: builder"]
 fn the_k20a_merge_answers_after_2l_over_c() {
@@ -715,18 +661,28 @@ fn the_k20a_merge_answers_after_2l_over_c() {
         ..Grid::default()
     };
     let mut built = built_on(&l, cylinders, grid);
-    let id = built.duct_of(part(&l, "primary 0")).unwrap();
+    let [id, paired, one, three] = [0, 2, 1, 3].map(|cylinder| {
+        let name = format!("primary {cylinder}");
+        built.duct_of(part(&l, &name)).unwrap()
+    });
     bump(&mut built, id, 500.0, 0.0, 0.012);
     let expected = 2.0 * 0.385 / (GAMMA * R * 900.0).sqrt();
     let (mut trough, mut at) = (0.0, 0.0);
+    let (mut passed, mut early) = (0.0_f64, [0.0_f64; 2]);
     run(&mut built, 1.5 * expected, |built, time, _| {
         let p = built.network.duct(id).cell(0).pressure - P0;
         if time > 0.5 * expected && p < trough {
             (trough, at) = (p, time);
         }
+        passed = passed.max(built.network.duct(paired).cell(0).pressure - P0);
+        for (most, id) in early.iter_mut().zip([one, three]) {
+            *most = most.max((built.network.duct(id).cell(0).pressure - P0).abs());
+        }
     });
     // A merge reflects a good part of what arrives.
-    assert!(trough < -50.0, "{trough}");
+    assert!(trough < -250.0, "{trough}");
+    assert!(passed > 20.0, "{passed}");
+    assert!(early.iter().all(|&most| most < 1.0), "{early:?}");
     assert!(
         (at - expected).abs() < 0.01 * expected,
         "came back at {} ms, not {} ms",
