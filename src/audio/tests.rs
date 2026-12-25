@@ -876,3 +876,20 @@ fn turbos_whistle_still_lags_the_two_are_distinguishable_in_an_order_analysis() 
         "roots whine must have audible energy immediately during transient: got {roots_early_energy}"
     );
 }
+
+#[test]
+fn a_diesel_has_no_knock_voice() {
+    let mut block = crate::bench::EnginePreset::turbo_diesel_four().block(Environment::default());
+    let mut source = SnapshotSource::new(&block);
+    let dt = 1.0 / 240.0;
+    let mut highest = 0.0_f64;
+    for _ in 0..720 {
+        block.update(dt, 2_000.0);
+        highest = highest.max(block.master.knock_integral);
+        let heard = source.sample(&block, 2_000.0, dt, EngineControls::wide_open());
+        assert_eq!(heard.knock_intensity, 0.0);
+    }
+    // Its autoignition takes the integral past what a spark engine's voice
+    // starts at.
+    assert!(highest > 1.0, "the integral only reached {highest}");
+}

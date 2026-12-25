@@ -439,7 +439,13 @@ impl SnapshotSource {
         let turbo_wastegate_open_fraction =
             turbo.map_or(0.0, |hardware| hardware.wastegate_open_fraction());
 
-        let knock_intensity = (block.master.knock_integral - 1.0).max(0.0) as f32;
+        // Only a spark engine knocks: a diesel's charge is meant to light
+        // itself, and the integral passing one there is its combustion starting.
+        let knock_intensity = if block.model.combustion.is_spark_ignited() {
+            (block.master.knock_integral - 1.0).max(0.0) as f32
+        } else {
+            0.0
+        };
         let bore = block.model.geometry.bore as f32;
         let peak_cylinder_pressure = if controls.spark_cut {
             0.0
