@@ -420,6 +420,20 @@ impl Elements {
             .push(Separation::entry(id, duct, end, sample_rate, seed));
     }
 
+    /// Gives every bend's flow its noise at `sample_rate`, each from its own
+    /// seed, counted up from `seed`.
+    pub(crate) fn add_bend_noise(&mut self, sample_rate: f64, seed: u32) {
+        let sites = self.bends.iter().flat_map(|bends| {
+            let duct = bends.duct();
+            bends.middles().iter().map(move |&site| (duct, site))
+        });
+        for (i, (duct, (cell, loss))) in sites.enumerate() {
+            let seed = seed ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
+            self.separations
+                .push(Separation::bend(duct, cell, loss, sample_rate, seed));
+        }
+    }
+
     pub(crate) fn set_flow_noise(&mut self, on: bool) {
         self.quiet = !on;
     }

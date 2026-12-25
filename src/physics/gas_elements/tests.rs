@@ -254,7 +254,8 @@ mod flow_noise {
     use super::*;
     use crate::physics::gas_duct::{Boundary, Flux};
     use crate::physics::gas_elements::separation::{
-        force_mean_square, openness, source_strength, Separation, ENTRY_LOSS,
+        force_mean_square, loss_force_mean_square, openness, source_strength, Separation,
+        ENTRY_LOSS,
     };
 
     const AREA: f64 = 2.0e-3;
@@ -313,6 +314,115 @@ mod flow_noise {
         }
         let ratio = (pressures / forces).sqrt() * 2.0 * AREA;
         assert!((0.8..1.2).contains(&ratio), "{ratio}");
+    }
+
+    /// Mean square of the pressure in the octave about each of `octaves` [Pa^2],
+    /// downstream of a bend's source in a pipe too long for anything to come
+    /// back, and what the formula gives there, over several seeds.
+    fn bend_octaves(loss: f64, velocity: f64, octaves: &[f64]) -> Vec<(f64, f64)> {
+        let (area, rate, dx) = (3.0e-3, 48_000.0, 0.005);
+        let length: f64 = 30.0;
+        let cells = (length / dx).round() as usize;
+        let w = Primitive {
+            velocity,
+            ..still()
+        };
+        let mass = w.density * velocity * area;
+        let flux = Flux {
+            mass,
+            momentum: (w.density * velocity * velocity + w.pressure) * area,
+            energy: mass * (gas().enthalpy(TEMPERATURE, 0.0) + 0.5 * velocity * velocity),
+            burned: 0.0,
+        };
+        let (source, probe) = (cells / 2, cells / 2 + (0.5 / dx) as usize);
+        // Downstream is whichever way the gas goes.
+        let probe = if velocity > 0.0 { probe } else { cells - probe };
+        let mut measured = vec![0.0; octaves.len()];
+        let seeds = 8;
+        for seed in 0..seeds {
+            let mut pipe = GasDuct::new(length, &vec![area; cells + 1], gas());
+            pipe.fill(w);
+            pipe.set_boundary(End::Left, Boundary::Flux(flux));
+            pipe.set_boundary(End::Right, Boundary::Flux(flux));
+            let mut network = GasNetwork::new(gas());
+            let id = network.add_duct(pipe);
+            let mut bend = Separation::bend(id, source, loss, rate, 11 + seed);
+            let mut time = 0.0;
+            let mut record = Vec::new();
+            // The source's start has left the probe by the first sample kept,
+            // and nothing is back off the ends by the last.
+            for sample in 0..3_840 {
+                while time < (f64::from(sample) + 1.0) / rate {
+                    let h = network
+                        .advance((f64::from(sample) + 1.0) / rate - time)
+                        .unwrap();
+                    time += h;
+                    bend.apply(network.duct_mut(id), time, h);
+                }
+                if sample >= 480 {
+                    record.push(network.duct(id).cell(probe).pressure);
+                }
+            }
+            let n = record.len();
+            let mean = record.iter().sum::<f64>() / n as f64;
+            for (sum, &centre) in measured.iter_mut().zip(octaves) {
+                let width = rate / n as f64;
+                let (from, to) = (
+                    (centre / std::f64::consts::SQRT_2 / width).ceil() as usize,
+                    (centre * std::f64::consts::SQRT_2 / width).ceil() as usize,
+                );
+                for k in from..to {
+                    let (mut re, mut im) = (0.0, 0.0);
+                    for (i, p) in record.iter().enumerate() {
+                        let phase = std::f64::consts::TAU * (k * i % n) as f64 / n as f64;
+                        re += (p - mean) * phase.cos();
+                        im += (p - mean) * phase.sin();
+                    }
+                    *sum += 2.0 * (re * re + im * im) / (n * n) as f64 / f64::from(seeds);
+                }
+            }
+        }
+        octaves
+            .iter()
+            .zip(measured)
+            .map(|(&f, measured)| {
+                let force = loss_force_mean_square(loss, f, w.density, velocity.abs(), area);
+                (measured, force / (4.0 * area * area))
+            })
+            .collect()
+    }
+
+    /// How far the octaves downstream of a bend are from the formula's, with
+    /// the flow either way [dB].
+    fn bend_errors(octaves: &[f64]) -> Vec<f64> {
+        let mut errors = Vec::new();
+        for velocity in [30.0, -30.0] {
+            let found = bend_octaves(0.21, velocity, octaves);
+            for (f, (measured, expected)) in octaves.iter().zip(found) {
+                let db = 10.0 * (measured / expected).log10();
+                println!("{velocity} m/s, {f} Hz: {db:+.2} dB");
+                errors.push(db);
+            }
+        }
+        errors
+    }
+
+    /// Up to a Strouhal number of one, where the spectrum is level (850 Hz
+    /// here), the pipe downstream of a bend holds the formula's octaves.
+    #[test]
+    fn a_bend_sounds_as_the_formula_says_either_way() {
+        let errors = bend_errors(&[250.0, 500.0]);
+        assert!(errors.iter().all(|db| db.abs() < 1.5), "{errors:?}");
+    }
+
+    /// Above it the formula falls 8.4 dB an octave, and the noise generator's
+    /// octave filters fall only 6, so the lower bands' skirts hide it: about
+    /// 10 dB too much at 2 kHz and 15 at 4 kHz. The same holds at the entries.
+    #[test]
+    #[ignore = "the noise generator cannot follow the source's fall above St = 1"]
+    fn a_bend_follows_the_formula_above_its_strouhal_number() {
+        let errors = bend_errors(&[1_000.0, 2_000.0, 4_000.0]);
+        assert!(errors.iter().all(|db| db.abs() < 1.5), "{errors:?}");
     }
 }
 

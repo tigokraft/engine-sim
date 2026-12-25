@@ -77,7 +77,7 @@ pub(crate) struct ValveNoise {
 }
 
 /// Gives the flow in `ducts` its noise at `sample_rate`: separating where it
-/// enters each port, and each of `valves` valves' jets, which are returned for
+/// enters each port and where it runs round each bend, and each of `valves` valves' jets, which are returned for
 /// their valves' owner to drive.
 pub(crate) fn add_noise(
     ducts: &mut ExhaustDucts,
@@ -88,6 +88,7 @@ pub(crate) fn add_noise(
         let seed = 0x3C6E_F372 ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
         ducts.network.add_entry_noise(port, sample_rate, seed);
     }
+    ducts.network.add_bend_noise(sample_rate, 0xBB67_AE85);
     (0..valves)
         .map(|i| ValveNoise {
             noise: JetNoise::new(
