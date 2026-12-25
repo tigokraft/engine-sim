@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::car_body::CarBody;
 use crate::audio::listening::Listening;
 use crate::audio::{
     AperturePositions, BlowOffVoicing, CentrifugalVoicing, ImpulsiveSpec, Induction,
@@ -32,13 +33,12 @@ use crate::physics::intake::{
 };
 use crate::physics::plumbing::{
     Collector, Crossover, ExhaustSystem, IntakeSystem, Muffler, MufflerGeometry, MufflerTube,
-    PipeSection, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
+    PipeSection, Section, Shape, Silencer, ThrottleLayout, TurbineGeometry, TurbineScrolls,
 };
 use crate::physics::thermodynamics::{
     CylinderModel, DieselCombustion, HeatRelease, ValveEvent, ValveTrain, WiebeProfile, DIESEL_LHV,
     FASTEST_RAMP,
 };
-use crate::audio::car_body::CarBody;
 use crate::physics::turbine::{BearingType, WastegateFitment};
 use crate::physics::vehicle::{Clutch, Gearbox, RoadLoad};
 
@@ -343,24 +343,144 @@ pub struct FiringConfig {
     pub banks: Vec<u8>,
 }
 
+/// A pipe: `length` and `diameter` for one straight tube, or `sections`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PipeConfig {
-    pub length: f64,
-    pub diameter: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter: Option<f64>,
     pub temperature: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SectionConfig>,
+}
+
+/// One stretch of a pipe; see [`Section`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum SectionConfig {
+    Straight {
+        length: f64,
+        diameter: f64,
+    },
+    Cone {
+        length: f64,
+        diameter_in: f64,
+        diameter_out: f64,
+    },
+    Bend {
+        diameter: f64,
+        /// Of the centreline [m].
+        radius: f64,
+        angle_deg: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plane_deg: Option<f64>,
+    },
+}
+
+impl SectionConfig {
+    fn from_section(section: &Section) -> Self {
+        match *section {
+            Section::Straight { length, diameter } => Self::Straight { length, diameter },
+            Section::Cone {
+                length,
+                inlet,
+                outlet,
+            } => Self::Cone {
+                length,
+                diameter_in: inlet,
+                diameter_out: outlet,
+            },
+            Section::Bend {
+                diameter,
+                radius,
+                angle_deg,
+                plane_deg,
+            } => Self::Bend {
+                diameter,
+                radius,
+                angle_deg,
+                plane_deg,
+            },
+        }
+    }
+
+    fn to_section(self) -> Section {
+        match self {
+            Self::Straight { length, diameter } => Section::Straight { length, diameter },
+            Self::Cone {
+                length,
+                diameter_in,
+                diameter_out,
+            } => Section::Cone {
+                length,
+                inlet: diameter_in,
+                outlet: diameter_out,
+            },
+            Self::Bend {
+                diameter,
+                radius,
+                angle_deg,
+                plane_deg,
+            } => Section::Bend {
+                diameter,
+                radius,
+                angle_deg,
+                plane_deg,
+            },
+        }
+    }
 }
 
 impl PipeConfig {
     pub fn from_section(p: &PipeSection) -> Self {
+        let (length, diameter, sections) = match p.shape {
+            Shape::Straight => (Some(p.length), Some(p.diameter()), Vec::new()),
+            Shape::Sections(list) => (
+                None,
+                None,
+                list.iter().map(SectionConfig::from_section).collect(),
+            ),
+        };
         Self {
-            length: p.length,
-            diameter: p.diameter(),
+            length,
+            diameter,
             temperature: p.wall_temperature,
+            sections,
         }
     }
 
+    /// The pipe, or what is wrong with it.
+    pub fn try_section(&self) -> Result<PipeSection, String> {
+        match (self.length, self.diameter, self.sections.is_empty()) {
+            (Some(length), Some(diameter), true) => {
+                for (name, value) in [("length", length), ("diameter", diameter)] {
+                    if !(value > 0.0 && value.is_finite()) {
+                        return Err(format!("{name} must be above zero, not {value}"));
+                    }
+                }
+                Ok(PipeSection::from_diameter(
+                    length,
+                    diameter,
+                    self.temperature,
+                ))
+            }
+            (None, None, false) => PipeSection::from_sections(
+                self.sections.iter().map(|s| s.to_section()).collect(),
+                self.temperature,
+            ),
+            _ => Err("give either length and diameter, or sections".to_string()),
+        }
+    }
+
+    /// The pipe of a config that [`EngineConfig::from_toml`] has checked.
+    ///
+    /// # Panics
+    ///
+    /// If it is not a pipe.
     pub fn to_section(&self) -> PipeSection {
-        PipeSection::from_diameter(self.length, self.diameter, self.temperature)
+        self.try_section()
+            .unwrap_or_else(|why| panic!("invalid pipe: {why}"))
     }
 }
 
@@ -493,6 +613,20 @@ pub struct ExhaustConfig {
 impl ExhaustConfig {
     /// What the file's types cannot rule out.
     fn check(&self) -> Result<(), String> {
+        let primaries = self
+            .primaries
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("exhaust.primaries[{}]", i + 1), p));
+        let secondary = self
+            .secondary
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("exhaust.secondary[{}]", i + 1), p));
+        let tail = std::iter::once(("exhaust.tailpipe".to_string(), &self.tailpipe));
+        for (name, pipe) in primaries.chain(secondary).chain(tail) {
+            pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
+        }
         let after = match self.crossover {
             CrossoverConfig::XPipe {
                 after_silencers, ..
@@ -551,6 +685,20 @@ pub struct IntakeConfig {
     pub tube: Option<PipeConfig>,
     #[serde(default)]
     pub trumpet_flanged: bool,
+}
+
+impl IntakeConfig {
+    /// Intake pipes are one straight tube each.
+    fn check(&self) -> Result<(), String> {
+        let others = [&self.airbox, &self.snorkel, &self.filter_box, &self.tube];
+        let mut pipes = self.runners.iter().chain(others.into_iter().flatten());
+        if pipes.any(|p| !p.sections.is_empty() || p.length.is_none() || p.diameter.is_none()) {
+            return Err(
+                "every intake pipe takes a length and a diameter, not sections".to_string(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1521,11 +1669,7 @@ impl EngineConfig {
             })
             .collect();
 
-        let tailpipe = PipeSection::from_diameter(
-            self.exhaust.tailpipe.length,
-            self.exhaust.tailpipe.diameter,
-            self.exhaust.tailpipe.temperature,
-        );
+        let tailpipe = self.exhaust.tailpipe.to_section();
 
         let turbine = self.exhaust.turbine.as_ref().map(|t| TurbineGeometry {
             housing_ar: t.housing_ar,
@@ -1745,6 +1889,7 @@ impl EnginePreset {
         config
             .exhaust
             .check()
+            .and_then(|()| config.intake.check())
             .map_err(<toml::de::Error as serde::de::Error>::custom)?;
         if config.intake.filter_box.is_some() != config.intake.tube.is_some() {
             return Err(serde::de::Error::custom(

@@ -886,3 +886,148 @@ mod coupling {
         }
     }
 }
+
+mod sections {
+    use super::*;
+
+    fn straight(length: f64, diameter: f64) -> Section {
+        Section::Straight { length, diameter }
+    }
+
+    fn pipe(sections: Vec<Section>) -> PipeSection {
+        PipeSection::from_sections(sections, 700.0).expect("a pipe")
+    }
+
+    /// Every duct's cells as `(length, area)`, after three cylinders' blowdowns,
+    /// and the gas in them.
+    fn blown(exhaust: &ExhaustSystem) -> (Vec<(f64, f64)>, Vec<f64>) {
+        let mut ducts = build(exhaust, &BANKS, GAS, AMBIENT, COARSE, false);
+        for cylinder in 0..3 {
+            blow(&mut ducts, &[cylinder]);
+            run(&mut ducts, 0.003);
+        }
+        let mut shape = Vec::new();
+        let mut gas = Vec::new();
+        for info in &ducts.ducts {
+            let duct = ducts.network.duct(info.duct);
+            for i in 0..duct.cells() {
+                shape.push((duct.dx(), duct.cell_area(i)));
+                gas.push(duct.cell(i).pressure);
+            }
+        }
+        (shape, gas)
+    }
+
+    fn with_pipes(primary: PipeSection, tail: PipeSection) -> ExhaustSystem {
+        let mut exhaust = twin_bank();
+        exhaust.primaries = vec![primary; 4];
+        exhaust.tailpipe = tail;
+        exhaust
+    }
+
+    fn assert_same(a: &ExhaustSystem, b: &ExhaustSystem) {
+        let ((shape_a, gas_a), (shape_b, gas_b)) = (blown(a), blown(b));
+        assert_eq!(shape_a.len(), shape_b.len(), "cells");
+        for (a, b) in shape_a.iter().zip(&shape_b) {
+            assert!((a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12 * a.1);
+        }
+        for (a, b) in gas_a.iter().zip(&gas_b) {
+            assert!((a - b).abs() < 1e-6 * a, "{a} against {b}");
+        }
+    }
+
+    #[test]
+    fn many_straight_sections_are_one_straight_pipe() {
+        let one = |length| PipeSection::from_diameter(length, 0.040, 700.0);
+        let many = |parts: &[f64]| {
+            pipe(
+                parts
+                    .iter()
+                    .map(|&length| straight(length, 0.040))
+                    .collect(),
+            )
+        };
+        assert_same(
+            &with_pipes(one(0.52), one(1.0)),
+            &with_pipes(many(&[0.1, 0.13, 0.07, 0.22]), many(&[0.3, 0.3, 0.3, 0.1])),
+        );
+    }
+
+    #[test]
+    fn a_bend_of_no_angle_is_a_straight_pipe() {
+        let one = |length| PipeSection::from_diameter(length, 0.040, 700.0);
+        let bend = Section::Bend {
+            diameter: 0.040,
+            radius: 0.08,
+            angle_deg: 0.0,
+            plane_deg: None,
+        };
+        let with_bend = |a, b| pipe(vec![straight(a, 0.040), bend, straight(b, 0.040)]);
+        let bent = with_pipes(with_bend(0.2, 0.32), with_bend(0.5, 0.5));
+        assert!(bent.tailpipe.bends().is_empty());
+        assert_same(&with_pipes(one(0.52), one(1.0)), &bent);
+    }
+
+    #[test]
+    fn a_cone_runs_linearly_in_bore_and_keeps_its_volume() {
+        let cone = pipe(vec![
+            straight(0.1, 0.040),
+            Section::Cone {
+                length: 0.2,
+                inlet: 0.040,
+                outlet: 0.060,
+            },
+            straight(0.1, 0.060),
+        ]);
+        let areas = cone.face_areas(8);
+        let bore = |i: usize| 2.0 * (areas[i] / std::f64::consts::PI).sqrt();
+        for (i, expected) in [0.040, 0.040, 0.040, 0.045, 0.050, 0.055, 0.060]
+            .into_iter()
+            .enumerate()
+        {
+            assert!((bore(i) - expected).abs() < 1e-12, "face {i}: {}", bore(i));
+        }
+        let volume = std::f64::consts::PI
+            * (0.1 * 0.02 * 0.02
+                + 0.1 * 0.03 * 0.03
+                + 0.2 / 3.0 * (0.02 * 0.02 + 0.02 * 0.03 + 0.03 * 0.03));
+        assert!((cone.volume() - volume).abs() < 1e-12);
+        assert!((cone.length - 0.4).abs() < 1e-12);
+        check_balance(&with_pipes(cone, cone), &BANKS, false);
+    }
+
+    #[test]
+    fn a_bend_is_as_long_as_its_arc() {
+        let bend = Section::Bend {
+            diameter: 0.05,
+            radius: 0.1,
+            angle_deg: 90.0,
+            plane_deg: Some(30.0),
+        };
+        assert!((bend.length() - 0.1 * std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+    }
+
+    #[test]
+    fn impossible_pipes_are_refused_by_section() {
+        let bend = |radius, angle_deg| Section::Bend {
+            diameter: 0.040,
+            radius,
+            angle_deg,
+            plane_deg: None,
+        };
+        let good = straight(0.2, 0.040);
+        for (sections, word) in [
+            (vec![good, straight(0.2, 0.045)], "section 2: starts at"),
+            (vec![good, straight(0.0, 0.040)], "section 2: length"),
+            (vec![straight(0.2, -0.040)], "section 1: diameter"),
+            (vec![good, bend(0.019, 45.0)], "section 2: bend radius"),
+            (vec![good, bend(0.1, -10.0)], "section 2: angle_deg"),
+            (vec![bend(0.1, 0.0)], "no length"),
+            (Vec::new(), "no length"),
+        ] {
+            let why = PipeSection::from_sections(sections, 700.0).unwrap_err();
+            assert!(why.contains(word), "{why}");
+        }
+        assert!(PipeSection::from_sections(vec![good, bend(0.020, 45.0)], 700.0).is_ok());
+    }
+}

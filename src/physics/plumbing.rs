@@ -51,7 +51,11 @@ impl Default for MufflerGeometry {
     }
 }
 
-/// A contiguous cylindrical pipe section [SI].
+mod shape;
+
+pub use shape::{bend_loss, BendSpan, Section, Shape};
+
+/// A pipe [SI]: one straight cylinder, or a list of sections (see [`Shape`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PipeSection {
     /// Centerline length of the pipe section [m].
@@ -60,6 +64,8 @@ pub struct PipeSection {
     pub area: f64,
     /// Wall temperature for viscothermal boundary condition [K].
     pub wall_temperature: f64,
+    /// What it is made of.
+    pub shape: Shape,
 }
 
 impl PipeSection {
@@ -69,6 +75,7 @@ impl PipeSection {
             length,
             area,
             wall_temperature,
+            shape: Shape::Straight,
         }
     }
 
@@ -79,6 +86,7 @@ impl PipeSection {
             length,
             area: PI * radius * radius,
             wall_temperature,
+            shape: Shape::Straight,
         }
     }
 

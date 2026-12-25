@@ -168,11 +168,38 @@ impl Builder {
         station: Station,
         temperature: f64,
     ) -> usize {
-        let cells = ((length / self.grid.cell_length).round() as usize).max(2);
+        let cells = self.cells(length);
         let areas: Vec<f64> = (0..=cells)
             .map(|i| from + (to - from) * i as f64 / cells as f64)
             .collect();
-        let mut duct = GasDuct::new(length, &areas, self.gas);
+        self.filled(
+            length,
+            &areas,
+            bore(0.5 * (from + to)),
+            station,
+            temperature,
+        )
+    }
+
+    fn cells(&self, length: f64) -> usize {
+        ((length / self.grid.cell_length).round() as usize).max(2)
+    }
+
+    /// A duct of the shape of a pipe's sections, all of them in one.
+    fn shaped(&mut self, pipe: &PipeSection, station: Station, temperature: f64) -> usize {
+        let areas = pipe.face_areas(self.cells(pipe.length));
+        self.filled(pipe.length, &areas, pipe.diameter(), station, temperature)
+    }
+
+    fn filled(
+        &mut self,
+        length: f64,
+        areas: &[f64],
+        diameter: f64,
+        station: Station,
+        temperature: f64,
+    ) -> usize {
+        let mut duct = GasDuct::new(length, areas, self.gas);
         duct.set_cfl(self.grid.cfl);
         duct.fill(Primitive {
             density: self.gas.density(self.ambient.pressure, temperature, 1.0),
@@ -184,7 +211,7 @@ impl Builder {
         self.ducts.push(DuctInfo {
             duct: id,
             station,
-            diameter: bore(0.5 * (from + to)),
+            diameter,
             share: 1.0 / self.banks as f64,
         });
         id
@@ -234,6 +261,20 @@ impl Builder {
         temperature: f64,
     ) -> usize {
         self.append(pending, length, area, area, station, temperature)
+    }
+
+    /// [`append`](Self::append) for a pipe given by its sections.
+    fn run(
+        &mut self,
+        pending: &mut Pending,
+        pipe: &PipeSection,
+        station: Station,
+        temperature: f64,
+    ) -> usize {
+        let id = self.shaped(pipe, station, temperature);
+        self.connect(pending, (id, End::Left));
+        *pending = Pending::end((id, End::Right));
+        id
     }
 
     /// Hangs a side branch off the chain: the next duct joins it in a chamber
@@ -442,13 +483,7 @@ pub fn build(
         } else {
             exhaust.primaries[cylinder % exhaust.primaries.len()]
         };
-        let id = b.duct(
-            spec.length,
-            spec.area,
-            spec.area,
-            Station::Primary(cylinder),
-            spec.wall_temperature,
-        );
+        let id = b.shaped(&spec, Station::Primary(cylinder), spec.wall_temperature);
         valves[cylinder] = b.network.add_valve((id, End::Left));
         primaries[cylinder] = id;
         heads[bank].push(((id, End::Right), spec));
@@ -467,7 +502,7 @@ pub fn build(
             if head.is_empty() {
                 return None;
             }
-            let area: f64 = head.iter().map(|(_, p)| p.area).sum();
+            let area: f64 = head.iter().map(|(_, p)| p.outlet_area()).sum();
             let primary_bore = bore(area / head.len() as f64);
             let mut pending = Pending {
                 ports: head.iter().map(|(port, _)| *port).collect(),
@@ -515,10 +550,9 @@ pub fn build(
             );
         }
         for section in &exhaust.secondary {
-            b.pipe(
+            b.run(
                 pending,
-                section.length,
-                section.area,
+                section,
                 Station::Collector,
                 section.wall_temperature,
             );
@@ -548,7 +582,7 @@ pub fn build(
         for silencer in after {
             b.silencer(pending, silencer, outlet, cool);
         }
-        let id = b.pipe(pending, tail.length, tail.area, Station::Tail, cool);
+        let id = b.run(pending, &tail, Station::Tail, cool);
         for info in &mut b.ducts[first..] {
             info.share = 1.0 / mouths as f64;
         }

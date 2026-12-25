@@ -184,3 +184,50 @@ fn a_filter_box_and_tube_round_trip_and_go_together() {
         assert!(error.to_string().contains("go together"), "{error}");
     }
 }
+
+/// A pipe in sections keeps them through its file, and a bad one is refused by
+/// the pipe's and the section's name.
+#[test]
+fn a_pipe_in_sections_round_trips_or_is_refused() {
+    let mut preset = EnginePreset::cross_plane_v8();
+    let sections = vec![
+        Section::Straight {
+            length: 0.2,
+            diameter: 0.044,
+        },
+        Section::Bend {
+            diameter: 0.044,
+            radius: 0.08,
+            angle_deg: 60.0,
+            plane_deg: Some(90.0),
+        },
+        Section::Cone {
+            length: 0.1,
+            inlet: 0.044,
+            outlet: 0.050,
+        },
+    ];
+    preset.exhaust.primaries[2] = PipeSection::from_sections(sections, 850.0).unwrap();
+    let file = preset.to_toml().unwrap();
+    let loaded = EnginePreset::from_toml(&file).unwrap();
+    assert_eq!(loaded.exhaust.primaries, preset.exhaust.primaries);
+
+    for (from, to, words) in [
+        (
+            "radius = 0.08",
+            "radius = 0.01",
+            ["exhaust.primaries[3]", "section 2"],
+        ),
+        (
+            "diameter_in = 0.044",
+            "diameter_in = 0.046",
+            ["exhaust.primaries[3]", "section 3"],
+        ),
+    ] {
+        assert!(file.contains(from), "{file}");
+        let error = EnginePreset::from_toml(&file.replace(from, to)).unwrap_err();
+        for word in words {
+            assert!(error.to_string().contains(word), "{error}");
+        }
+    }
+}
