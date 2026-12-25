@@ -2253,28 +2253,55 @@ fn last_five_seconds(driveline: &mut Driveline, block: &mut EngineBlock, seconds
     rpms
 }
 
-#[test]
-fn a_warm_engine_idles_on_its_target() {
-    // A big plenum and individual bodies: the two air paths that hunted.
-    for preset in [
+/// A big plenum and individual bodies: the two air paths that hunted.
+fn hunters() -> [EnginePreset; 2] {
+    [
         EnginePreset::cross_plane_v8(),
         EnginePreset::ferrari_458_gt3(),
-    ] {
+    ]
+}
+
+/// With every cycle the mean one, what swing is left is the governor's own.
+#[test]
+fn a_warm_engine_governor_does_not_hunt() {
+    for preset in hunters() {
         let mut block = preset.block(Environment::default());
+        block.scatter.off = true;
         let mut driveline = Driveline::new(&preset);
         let rpms = last_five_seconds(&mut driveline, &mut block, 30.0);
-        let mean = rpms.iter().sum::<f64>() / rpms.len() as f64;
         let low = rpms.iter().cloned().fold(f64::MAX, f64::min);
         let high = rpms.iter().cloned().fold(f64::MIN, f64::max);
+        assert!(
+            high - low < 0.03 * preset.idle,
+            "{} hunts between {low:.0} and {high:.0}",
+            preset.name
+        );
+    }
+}
+
+/// The scatter is random, so the spread is taken over fifty seconds and its
+/// tails left out: one window's extremes are the luck of the draw.
+#[test]
+fn a_warm_engine_idles_on_its_target() {
+    for preset in hunters() {
+        let mut block = preset.block(Environment::default());
+        let mut driveline = Driveline::new(&preset);
+        last_five_seconds(&mut driveline, &mut block, 10.0);
+        let mut rpms: Vec<f64> = (0..10)
+            .flat_map(|_| last_five_seconds(&mut driveline, &mut block, 5.0))
+            .collect();
+        let mean = rpms.iter().sum::<f64>() / rpms.len() as f64;
         assert!(
             (mean / preset.idle - 1.0).abs() < 0.05,
             "{} idles at {mean:.0} against {:.0}",
             preset.name,
             preset.idle
         );
+        rpms.sort_by(f64::total_cmp);
+        let (low, high) = (rpms[rpms.len() / 20], rpms[rpms.len() * 19 / 20]);
         assert!(
             high - low < 0.10 * preset.idle,
-            "{} hunts between {low:.0} and {high:.0}",
+            "{} spreads from {low:.0} to {high:.0}",
             preset.name
         );
     }
