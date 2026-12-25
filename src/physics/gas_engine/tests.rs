@@ -931,3 +931,75 @@ fn the_low_lobe_fills_a_slow_s65_more_and_the_high_lobe_a_fast_one() {
     assert!(both[0].0 / both[0].1 - 1.0 > 0.01, "2000: {both:?}");
     assert!(both[1].1 / both[1].0 - 1.0 > 0.01, "8000: {both:?}");
 }
+
+/// The work of the gas on the crank since `engine` was built, from the
+/// cylinders' own books and their volumes now [J].
+fn crank_work(block: &EngineBlock, engine: &GasEngine) -> f64 {
+    let volumes: f64 = engine
+        .cylinders()
+        .iter()
+        .map(|c| c.model().geometry.safe_volume(c.state().cylinder.theta))
+        .sum();
+    engine.balance().work - block.crankcase_pressure * volumes
+}
+
+#[test]
+fn a_free_crank_keeps_its_books() {
+    let block = warmed(&s65(), 4000.0);
+    let mut engine = engine(&block, RATE, 4000.0);
+    engine.set_free(0.35);
+    engine.set_resisting_torque(300.0);
+    let (angle, work) = (engine.angle(), crank_work(&block, &engine));
+    let kinetic = |engine: &GasEngine| 0.5 * 0.35 * (engine.rpm() * PI / 30.0).powi(2);
+    let start = kinetic(&engine);
+    run(&mut engine, 20);
+    let totals = engine.crank_totals();
+    let gas = crank_work(&block, &engine) - work;
+    let resisted = 300.0 * (engine.angle() - angle);
+    let gained = kinetic(&engine) - start;
+    println!(
+        "gas {gas:.6e} J, resisted {resisted:.6e} J, gained {gained:.6e} J, {} rpm",
+        engine.rpm()
+    );
+    // Full load makes some 400 Nm, so the crank has gained speed.
+    assert!(gas > 5e4 && gained > 1e3, "the crank did not turn itself");
+    assert!((gas - resisted - gained).abs() < 1e-6 * gas);
+    assert!((totals.gas_work - gas).abs() < 1e-6 * gas);
+    assert!((totals.resisted_work - resisted).abs() < 1e-6 * gas);
+    assert!((totals.kinetic_energy - kinetic(&engine)).abs() < 1e-6 * gas);
+}
+
+#[test]
+fn a_free_crank_with_no_work_coasts_down() {
+    let mut engine = engine(&warmed(&s65(), 4000.0), RATE, 100.0 * 30.0 / PI);
+    engine.set_free(0.35);
+    engine.set_resisting_torque(35.0);
+    for _ in 0..100 {
+        engine.drive(0.1, 0.0);
+    }
+    // w^2 = 100^2 - 2 * 35 Nm * 10 rad / 0.35 = 8000.
+    assert!((engine.rpm() * PI / 30.0 - 8000.0_f64.sqrt()).abs() < 1e-9);
+}
+
+#[test]
+fn a_very_heavy_free_crank_runs_as_a_held_one() {
+    let block = warmed(&s65(), 2000.0);
+    let mut held = engine(&block, RATE, 2000.0);
+    let mut free = engine(&block, RATE, 2000.0);
+    free.set_free(1e9);
+    free.set_resisting_torque(100.0);
+    run(&mut held, 5);
+    run(&mut free, 5);
+    // A few kJ against 2e13 J of kinetic energy: 1e-10 of the speed.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b.abs().max(1.0);
+    assert!(near(free.rpm(), 2000.0) && near(free.time(), held.time()));
+    assert!(free
+        .torque_trace()
+        .iter()
+        .zip(held.torque_trace())
+        .all(|(&a, &b)| near(a, b)));
+    assert!(trapped(&free)
+        .into_iter()
+        .zip(trapped(&held))
+        .all(|(a, b)| near(a, b)));
+}
