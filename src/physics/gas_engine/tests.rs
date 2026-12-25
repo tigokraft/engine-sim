@@ -931,3 +931,26 @@ fn the_low_lobe_fills_a_slow_s65_more_and_the_high_lobe_a_fast_one() {
     assert!(both[0].0 / both[0].1 - 1.0 > 0.01, "2000: {both:?}");
     assert!(both[1].1 / both[1].0 - 1.0 > 0.01, "8000: {both:?}");
 }
+
+/// An S65 on fuel of 40 octane knocks in every cylinder every cycle, its
+/// integral past one for many steps of each: over two engine cycles that is two
+/// counts a cylinder. A diesel's integral passes one too, and counts nothing.
+#[test]
+fn a_cylinder_counts_one_knock_a_cycle_and_a_diesel_none() {
+    let diesel = EnginePreset::from_file("engines/turbodiesel_i4.toml").unwrap();
+    for (preset, rpm, each) in [(s65(), 4000.0, 2), (diesel, 2000.0, 0)] {
+        let mut block = warmed(&preset, rpm);
+        block.model.knock.octane_number = 40.0;
+        let mut engine = engine(&block, 8_000.0, rpm);
+        let counts = |engine: &GasEngine| -> Vec<u64> {
+            engine.cylinders().iter().map(|c| c.knocks()).collect()
+        };
+        run(&mut engine, 2);
+        let before = counts(&engine);
+        run(&mut engine, 4);
+        for (cylinder, before) in engine.cylinders().iter().zip(before) {
+            assert_eq!(cylinder.knocks() - before, each, "{}", preset.name);
+            assert_eq!(cylinder.knock_intensity() > 0.0, each > 0);
+        }
+    }
+}
