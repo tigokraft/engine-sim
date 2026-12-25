@@ -195,9 +195,12 @@ pub struct EnginePreset {
     pub clutch: Clutch,
 }
 
+/// An engine file and the built-in engine of the same name.
+type CatalogueEntry = (&'static str, fn() -> EnginePreset);
+
 /// The catalogue's engine files, in order, each with the built-in engine that
 /// stands in where the file cannot be read.
-const CATALOGUE: [(&str, fn() -> EnginePreset); 17] = [
+const CATALOGUE: [CatalogueEntry; 17] = [
     ("engines/inline_4.toml", EnginePreset::inline_four),
     ("engines/cross_plane_v8.toml", EnginePreset::cross_plane_v8),
     (
