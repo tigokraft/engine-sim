@@ -1,4 +1,4 @@
-engine = "engines/bmw_s65.toml"
+engine = "../engines/bmw_s65.toml"
 exhaust = "stock"
 cell_mm = 20.0
 listen = "beside"

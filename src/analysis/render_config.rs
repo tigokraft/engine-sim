@@ -5,6 +5,7 @@
 //! [`SegmentConfig`] legs to drive the engine through.
 
 use std::fs;
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -46,6 +47,9 @@ pub enum SegmentConfig {
 }
 
 /// A deterministic offline render definition loaded from TOML.
+///
+/// A relative path in it, the engine's or an environment file's, starts at the
+/// folder the config is in.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderConfig {
@@ -74,8 +78,18 @@ impl RenderConfig {
         let at = path.display();
         let text = fs::read_to_string(&path)
             .map_err(|why| format!("render '{name}': cannot read {at}: {why}"))?;
-        let config: Self =
-            toml::from_str(&text).map_err(|why| format!("render '{name}' ({at}): {why}"))?;
+        let why = |why: toml::de::Error| format!("render '{name}' ({at}): {why}");
+        let mut table: toml::Table = toml::from_str(&text).map_err(why)?;
+        let beside = path.parent().unwrap_or_else(|| Path::new(""));
+        for key in ["engine", "environment"] {
+            if let Some(toml::Value::String(value)) = table.get_mut(key) {
+                // A short environment name is looked up, not a path.
+                if !value.is_empty() && (key == "engine" || value.ends_with(".toml")) {
+                    *value = beside.join(&*value).display().to_string();
+                }
+            }
+        }
+        let config: Self = table.try_into().map_err(why)?;
         let err = |field: &str, reason: String| format!("render '{name}' ({at}): {field} {reason}");
 
         if config.engine.trim().is_empty() {
@@ -184,6 +198,45 @@ mod tests {
         path
     }
 
+    fn assert_shipped(path: &str, file: &str) {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        assert_eq!(
+            fs::canonicalize(path).unwrap(),
+            fs::canonicalize(shipped).unwrap(),
+        );
+    }
+
+    #[test]
+    fn paths_in_a_config_start_at_its_folder() {
+        let folder = std::env::temp_dir().join(format!(
+            "engine_sim_render_config_folder_{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("environments/grass.toml");
+        fs::copy(shipped, folder.join("lawn.toml")).unwrap();
+        let path = folder.join("render.toml");
+        fs::write(
+            &path,
+            r#"
+engine = "mine.toml"
+environment = "lawn.toml"
+
+[[segments]]
+type = "hold"
+seconds = 1.0
+rpm = 2000.0
+throttle = 0.5
+"#,
+        )
+        .unwrap();
+        let config = RenderConfig::load(path.to_str().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(Path::new(&config.engine), folder.join("mine.toml"));
+        let environment = config.environment.unwrap();
+        assert_eq!(Path::new(environment.as_str()), folder.join("lawn.toml"));
+    }
+
     #[test]
     fn shipped_configs_load_and_convert_to_scripts() {
         let names = RenderConfig::available();
@@ -191,7 +244,7 @@ mod tests {
         assert!(names.iter().any(|n| n == "held_speed"));
 
         let pull = RenderConfig::load("full_throttle_pull").expect("load full_throttle_pull");
-        assert_eq!(pull.engine, "engines/bmw_s65.toml");
+        assert_shipped(&pull.engine, "engines/bmw_s65.toml");
         assert_eq!(pull.exhaust, ExhaustChoice::Stock);
         assert_eq!(pull.cell_mm, 20.0);
         assert_eq!(pull.listen, Some(ListeningPosition::Beside));
@@ -210,7 +263,7 @@ mod tests {
         assert!((mid_controls.throttle - 1.0).abs() < 1e-9);
 
         let held = RenderConfig::load("held_speed").expect("load held_speed");
-        assert_eq!(held.engine, "engines/inline_4.toml");
+        assert_shipped(&held.engine, "engines/inline_4.toml");
         assert_eq!(held.out.as_deref(), Some("held_speed.wav"));
         let held_script = held.to_script("held_speed");
         assert_eq!(held_script.name, "held_speed");
