@@ -9,13 +9,16 @@
 //! no limiter and no lift. The exhaust is the gas solver's, as
 //! `engine_audio --gas` renders it, with the preset's induction.
 //!
+//! - `--config FILE` — render config name under `renders/` or direct `.toml` path
 //! - `--straight` — silencers and catalysts replaced by plain pipe
 //! - `--seconds S` — length of the ramp (default 8)
 //! - `--from RPM` — speed the pull starts at (default 2000)
 //! - `--to RPM` — speed it ends at (default the engine's redline)
 //! - `--cell-mm L` — cell length of the gas solver, 5 to 100 (default 20)
 //! - `--out FILE` — the WAV written (default `pull.wav`)
-//! - `--listen NAME|x,y,z`, `--env NAME` — where it is heard from, and in what
+//! - `--stems DIR` — write per-source stems and `pre_nonlinear_mix.wav` into
+//!   `DIR`, at the level of the file
+//! - `--listen NAME|x,y,z`, `--env NAME|FILE` — where it is heard from, and in what
 //! - `--gain-db DB` — level of the file, -80 to 40, against the synth's normal
 //!   master gain
 //!
@@ -36,16 +39,17 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use rust_engine_sim::analysis::render::{set_level, RenderPlan};
+use rust_engine_sim::analysis::render::RenderPlan;
+use rust_engine_sim::analysis::render_config::{ExhaustChoice, RenderConfig};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
-use rust_engine_sim::audio::listening::Listening;
+use rust_engine_sim::audio::listening::{AcousticEnvironment, ListeningPosition};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::pipework::build::Grid;
 
-const USAGE: &str = "pull <engine file> [--straight] [--seconds S] [--from RPM] [--to RPM] \
-                     [--cell-mm L] [--out FILE] [--listen NAME|x,y,z] [--env NAME] \
-                     [--gain-db DB]";
+const USAGE: &str = "pull [<engine file>] [--config FILE] [--straight] [--seconds S] \
+                     [--from RPM] [--to RPM] [--cell-mm L] [--out FILE] [--stems DIR] \
+                     [--listen NAME|x,y,z] [--env NAME|FILE] [--gain-db DB]";
 /// Seconds held at the start speed before the ramp, and at the end speed after.
 const HOLD: (f64, f64) = (0.5, 0.3);
 /// Share of the normal master gain the pull is rendered at, and multiplied back
@@ -77,69 +81,149 @@ fn number(
 }
 
 fn main() -> Result<()> {
-    let mut engine: Option<String> = None;
-    let mut case = Case::Shipped;
-    let mut seconds = 8.0;
-    let mut from = 2000.0;
-    let mut to: Option<f64> = None;
-    let mut cell_mm = 20.0;
-    let mut out = String::from("pull.wav");
-    let mut listening = Listening::default();
+    let mut cli_engine: Option<String> = None;
+    let mut cli_config: Option<String> = None;
+    let mut cli_straight = false;
+    let mut cli_seconds: Option<f64> = None;
+    let mut cli_from: Option<f64> = None;
+    let mut cli_to: Option<f64> = None;
+    let mut cli_cell_mm: Option<f64> = None;
+    let mut cli_out: Option<String> = None;
+    let mut cli_stems: Option<String> = None;
+    let mut cli_listen: Option<ListeningPosition> = None;
+    let mut cli_env: Option<AcousticEnvironment> = None;
     let mut gain_db: Option<f64> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--straight" => case = Case::Bare,
-            "--seconds" => seconds = number(&mut args, "--seconds", 0.5..=600.0)?,
-            "--from" => from = number(&mut args, "--from", 100.0..=25_000.0)?,
-            "--to" => to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
-            "--cell-mm" => cell_mm = number(&mut args, "--cell-mm", 5.0..=100.0)?,
+            "--config" => cli_config = Some(args.next().context("--config needs a file")?),
+            "--straight" => cli_straight = true,
+            "--seconds" => cli_seconds = Some(number(&mut args, "--seconds", 0.5..=600.0)?),
+            "--from" => cli_from = Some(number(&mut args, "--from", 100.0..=25_000.0)?),
+            "--to" => cli_to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
+            "--cell-mm" => cli_cell_mm = Some(number(&mut args, "--cell-mm", 5.0..=100.0)?),
+            "--out" => cli_out = Some(args.next().context("--out needs a file")?),
+            "--stems" => cli_stems = Some(args.next().context("--stems needs a directory")?),
             "--gain-db" => gain_db = Some(number(&mut args, "--gain-db", -80.0..=40.0)?),
-            "--out" => out = args.next().context("--out needs a file")?,
             "--listen" => {
-                listening.position = args.next().context("--listen needs a value")?.parse()?
+                cli_listen = Some(args.next().context("--listen needs a value")?.parse()?)
             }
-            "--env" => {
-                listening.environment = args.next().context("--env needs a value")?.parse()?
-            }
+            "--env" => cli_env = Some(args.next().context("--env needs a value")?.parse()?),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(());
             }
-            other if engine.is_none() && !other.starts_with('-') => engine = Some(arg),
+            other if cli_engine.is_none() && !other.starts_with('-') => cli_engine = Some(arg),
             other => bail!("unknown argument '{other}'\nusage: {USAGE}"),
         }
     }
-    let engine = engine.ok_or_else(|| anyhow!("usage: {USAGE}"))?;
+
+    let config = match &cli_config {
+        Some(cfg) => {
+            if cli_seconds.is_some() || cli_from.is_some() || cli_to.is_some() {
+                bail!("--seconds, --from, and --to conflict with --config segments");
+            }
+            Some(RenderConfig::load(cfg).map_err(|e| anyhow!("{e}"))?)
+        }
+        None => None,
+    };
+
+    let engine = cli_engine
+        .or_else(|| config.as_ref().map(|c| c.engine.clone()))
+        .ok_or_else(|| anyhow!("usage: {USAGE}"))?;
 
     let mut preset = EnginePreset::from_file(&engine)
         .map_err(|e| anyhow!("{e}"))
         .with_context(|| format!("reading {engine}"))?;
-    strip(&mut preset, case)?;
-    preset.listening = listening;
-    listening.listener(&preset.aperture_positions)?;
-    let to = to.unwrap_or(preset.redline);
-    if to <= from {
-        bail!("a pull goes up: --to {to} is not above --from {from}");
-    }
 
-    let script = RenderScript::new(
-        "pull",
-        "one full-throttle pull",
-        vec![
-            Segment::hold(HOLD.0, from, 1.0),
-            Segment::ramp(seconds, (from, to), (1.0, 1.0)),
-            Segment::hold(HOLD.1, to, 1.0),
-        ],
-    );
+    let case = if cli_straight {
+        Case::Bare
+    } else if let Some(cfg) = &config {
+        match cfg.exhaust {
+            ExhaustChoice::Straight => Case::Bare,
+            ExhaustChoice::Stock => Case::Shipped,
+        }
+    } else {
+        Case::Shipped
+    };
+    strip(&mut preset, case)?;
+
+    let mut listening = preset.listening.clone();
+    if let Some(cfg) = &config {
+        if let Some(pos) = cfg.listen {
+            listening.position = pos;
+        }
+        if let Some(env) = &cfg.environment {
+            listening.environment = env.clone();
+        }
+    }
+    if let Some(pos) = cli_listen {
+        listening.position = pos;
+    }
+    if let Some(env) = cli_env {
+        listening.environment = env;
+    }
+    preset.listening = listening.clone();
+    listening.listener(&preset.aperture_positions)?;
+
+    let cell_mm = cli_cell_mm
+        .or_else(|| config.as_ref().map(|c| c.cell_mm))
+        .unwrap_or(20.0);
+    let out = cli_out
+        .or_else(|| config.as_ref().and_then(|c| c.out.clone()))
+        .unwrap_or_else(|| String::from("pull.wav"));
+    let stems_dir = cli_stems.or_else(|| {
+        if config.as_ref().is_some_and(|c| c.stems) {
+            let path = Path::new(&out);
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("pull");
+            let dir = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => {
+                    parent.join(format!("{stem}_stems"))
+                }
+                _ => std::path::PathBuf::from(format!("{stem}_stems")),
+            };
+            Some(dir.display().to_string())
+        } else {
+            None
+        }
+    });
+
+    let (script, speed_line) = if let Some(cfg) = &config {
+        let name = cli_config.as_deref().unwrap_or("pull");
+        let script = cfg.to_script(name);
+        let line = format!("duration          {:.2} s", script.seconds());
+        (script, line)
+    } else {
+        let seconds = cli_seconds.unwrap_or(8.0);
+        let from = cli_from.unwrap_or(2000.0);
+        let to = cli_to.unwrap_or(preset.redline);
+        if to <= from {
+            bail!("a pull goes up: --to {to} is not above --from {from}");
+        }
+        let script = RenderScript::new(
+            "pull",
+            "one full-throttle pull",
+            vec![
+                Segment::hold(HOLD.0, from, 1.0),
+                Segment::ramp(seconds, (from, to), (1.0, 1.0)),
+                Segment::hold(HOLD.1, to, 1.0),
+            ],
+        );
+        (
+            script,
+            format!("speed             {from:.0} to {to:.0} rpm"),
+        )
+    };
+
     let plan = RenderPlan::new(&preset, &script)
         .with_induction(preset.induction)
         .with_gain(RENDER_GAIN)
         .with_gas_exhaust(Grid {
             cell_length: cell_mm * 1e-3,
             ..Grid::default()
-        });
+        })
+        .with_stems(stems_dir.is_some());
     let exhaust = if case == Case::Shipped {
         "shipped"
     } else {
@@ -147,16 +231,20 @@ fn main() -> Result<()> {
     };
     println!("engine            {}", preset.name);
     println!("exhaust           {exhaust}");
-    println!("speed             {from:.0} to {to:.0} rpm");
+    println!("{speed_line}");
 
     let started = Instant::now();
-    let mut render = plan.render();
+    let mut render = plan
+        .render()
+        .with_context(|| format!("rendering {engine}"))?;
     let took = started.elapsed().as_secs_f64();
-    for sample in &mut render.samples {
-        *sample *= RENDER_GAIN.recip() as f32;
-    }
-    let applied = set_level(&mut render.samples, gain_db);
+    let applied = render.level(RENDER_GAIN, gain_db);
     render.write_wav(Path::new(&out))?;
+    if let Some(dir) = &stems_dir {
+        render.write_stems(Path::new(dir))?;
+        let files = render.stems.len() + usize::from(!render.pre_nonlinear_mix.is_empty());
+        println!("stems             {dir} ({files} files)");
+    }
     let report = render.continuity();
 
     println!("file              {out}");

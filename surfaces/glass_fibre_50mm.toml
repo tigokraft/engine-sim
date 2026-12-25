@@ -1,0 +1,4 @@
+# Random-incidence octave-band absorption coefficients at 125, 250, 500, 1000, 2000, 4000 Hz.
+# 50 mm of 48 kg/m^3 glass fibre board (Owens Corning 703) on a hard wall.
+# Source: https://www.sengpielaudio.com/calculator-RT60Coeff.htm
+absorption = [0.22, 0.82, 0.99, 0.99, 0.99, 0.99]

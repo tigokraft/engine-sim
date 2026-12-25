@@ -1,0 +1,12 @@
+# A chassis dynamometer cell, 7 x 14 x 4.5 m.
+kind = "box"
+lo = [-3.5, -8.0, 0.0]
+hi = [3.5, 6.0, 4.5]
+
+[faces]
+neg_x = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+pos_x = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+neg_y = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+pos_y = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+floor = "concrete"
+ceiling = "glass_fibre_50mm"

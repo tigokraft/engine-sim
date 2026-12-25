@@ -418,10 +418,12 @@ fn muffled_and_straight_pipe_renders_differ_for_every_silenced_preset() {
 
         let muffled = RenderPlan::new(&preset, &script)
             .without_car_body()
-            .render();
+            .render()
+            .unwrap();
         let unbaffled = RenderPlan::new(&straight, &script)
             .without_car_body()
-            .render();
+            .render()
+            .unwrap();
 
         assert_ne!(
             muffled.samples, unbaffled.samples,
@@ -460,7 +462,8 @@ fn the_four_port_profiles_are_distinguishable_in_the_octave_band_table() {
         );
         let render = RenderPlan::new(&preset, &script)
             .without_car_body()
-            .render();
+            .render()
+            .unwrap();
         renders.push((name, render.mono()));
     }
 

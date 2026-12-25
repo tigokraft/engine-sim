@@ -128,15 +128,9 @@ fn main() -> Result<()> {
         cfg.backfire_level *= backfire_mul;
 
         let mut synth = EngineSynth::new(cfg);
-        synth
-            .propagation_mut()
-            .tailpipe_paths
-            .iter_mut()
-            .for_each(|p| {
-                p.ground_reflection = ground;
-            });
-        synth.propagation_mut().intake_path.ground_reflection = ground;
-        synth.propagation_mut().block_path.ground_reflection = ground;
+        for source in &mut synth.propagation_mut().sources {
+            source.path.ground_reflection = ground;
+        }
         synth.set_snapshot(&snap);
 
         let frames = 48_000;

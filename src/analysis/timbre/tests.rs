@@ -43,7 +43,7 @@ fn the_reference_loop_matches_a_render_to_itself_at_another_level() {
 
     let preset = EnginePreset::inline_four();
     let script = script::calibration_sweep(&preset);
-    let render = RenderPlan::new(&preset, &script).render();
+    let render = RenderPlan::new(&preset, &script).render().unwrap();
 
     let dir = std::env::temp_dir().join("engine-sim-reference-loop");
     let _ = std::fs::create_dir_all(&dir);
@@ -220,7 +220,7 @@ fn the_declared_primary_length_still_reaches_the_sound() {
             "a steady hold, isolating primary length from everything a full sweep also moves",
             vec![script::Segment::hold(3.0, 4_000.0, 1.0)],
         );
-        let render = RenderPlan::new(&preset, &script).render();
+        let render = RenderPlan::new(&preset, &script).render().unwrap();
         let mono = render.mono();
         let mut stft = Stft::new(8_192, render.sample_rate);
         let mut power = vec![0.0f64; 8_192 / 2 + 1];

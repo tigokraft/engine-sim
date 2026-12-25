@@ -86,13 +86,14 @@
 //! the same allocation-free xorshift the noise layers use — so the output stays
 //! deterministic for a given seed and independent of the device's buffer size.
 
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::audio::filters::{
     Biquad, BiquadCoeffs, DcBlocker, ModalBank, Noise, OnePole, OversampledClipper, Smoothed,
 };
-use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_force::{crossover_hz, read_spline, spline, Crossover, LowBand};
+use crate::audio::gas_live::{GasTap, Slot, MAX_BANKS};
 use crate::audio::gas_path::{EnginePath, GasPath, IntakePath, BLOCK_PASCALS, PASCALS_PER_UNIT};
 use crate::audio::impacts::{
     drive_points, Casting, CastingRadiator, ValveImpacts, ValveSize, BORE_CENTRE,
@@ -100,16 +101,18 @@ use crate::audio::impacts::{
 };
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
-use crate::audio::propagation::{Aperture, AperturePositions, PropagationModel};
-use crate::audio::wall_noise;
-use crate::physics::gas_exhaust::walls::WallGroup;
+use crate::audio::propagation::{
+    Aperture, AperturePositions, PropagationModel, PropagationSource, SourceOverride,
+};
 use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
+use crate::audio::wall_noise;
 use crate::audio::waveguide::{ExhaustNetwork, ExhaustTemperatures, InjectionNode};
 use crate::physics::burn;
 use crate::physics::cylinder::{CylinderGeometry, CYCLE_ANGLE};
 use crate::physics::engine_block::bank_angle;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
+use crate::physics::gas_exhaust::walls::WallGroup;
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 
 pub use crate::physics::engine_block::CYCLE_TABLE;
@@ -1043,11 +1046,19 @@ pub struct SynthConfig {
     pub aperture_positions: AperturePositions,
     /// Where the listener stands and what surrounds them.
     pub listening: Listening,
+    /// Optional per-source geometry overrides keyed by propagation source name.
+    pub sources: BTreeMap<String, SourceOverride>,
     /// Whether the car's body stands around the engine, between its sources and
     /// the listener. The body belongs to the scene, not the engine, so it is
     /// off here and everything that renders for a listener switches it on;
     /// without it the level heard is the source's own.
     pub car_around_engine: bool,
+    /// Collapses the block, mechanical-voice, starter and induction-hardware
+    /// sources into a single `"engine"` source at the block's centre, to reduce
+    /// live-mode CPU cost. Tailpipes, intake mouths and walls stay separate.
+    /// An override of a collapsed source then has nothing to move.
+    /// Defaults to `false` so offline renders keep all individual sources.
+    pub group_sources: bool,
 }
 
 impl Default for SynthConfig {
@@ -1145,7 +1156,9 @@ impl SynthConfig {
                 AperturePositions::front_engine_single()
             },
             listening: Listening::default(),
+            sources: BTreeMap::new(),
             car_around_engine: false,
+            group_sources: false,
         }
     }
 
@@ -2055,6 +2068,17 @@ impl ImpulsiveSource {
     }
 }
 
+/// Individual outputs of [`MechanicalVoice`], already scaled by click/rumble mix gains.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MechanicalParts {
+    pub piston_slap: f32,
+    pub injector: f32,
+    pub timing_chain: f32,
+    pub gear_whine: f32,
+    pub accessory: f32,
+    pub rumble: f32,
+}
+
 /// The racket an engine makes that has nothing to do with combustion.
 ///
 /// # Why this layer exists
@@ -2230,8 +2254,10 @@ impl MechanicalVoice {
         }
     }
 
+    /// Advances the mechanical rig by one sample and returns each sub-voice
+    /// already scaled by its click/rumble mix gain.
     #[inline(always)]
-    fn process(&mut self, noise: &mut Noise) -> f32 {
+    pub fn process_split(&mut self, noise: &mut Noise) -> MechanicalParts {
         let click_gain = self.click_gain.next_value();
         let rumble_gain = self.rumble_gain.next_value();
         let event_hz = self.event_hz.next_value();
@@ -2244,30 +2270,55 @@ impl MechanicalVoice {
             }
         }
 
-        let mut clicks = 0.0f32;
-        if let Some(s) = &mut self.piston_slap {
-            clicks += s.process(noise);
-        }
-        if let Some(s) = &mut self.injector {
-            clicks += s.process(noise);
-        }
-        if let Some(s) = &mut self.timing_chain {
-            clicks += s.process(noise);
-        }
-        if let Some(s) = &mut self.gear_whine {
-            clicks += s.process(noise);
-        }
-        if let Some(s) = &mut self.accessory {
-            clicks += s.process(noise);
-        }
+        let cg = click_gain * 0.35;
+        let piston_slap = self
+            .piston_slap
+            .as_mut()
+            .map_or(0.0, |s| s.process(noise) * cg);
+        let injector = self
+            .injector
+            .as_mut()
+            .map_or(0.0, |s| s.process(noise) * cg);
+        let timing_chain = self
+            .timing_chain
+            .as_mut()
+            .map_or(0.0, |s| s.process(noise) * cg);
+        let gear_whine = self
+            .gear_whine
+            .as_mut()
+            .map_or(0.0, |s| s.process(noise) * cg);
+        let accessory = self
+            .accessory
+            .as_mut()
+            .map_or(0.0, |s| s.process(noise) * cg);
 
         let rumble = self
             .rumble_b
             .process(self.rumble_a.process(noise.next_bipolar()))
             * MECHANICAL_RUMBLE_MAKEUP
-            * rumble_gain;
+            * rumble_gain
+            * 0.65;
 
-        clicks * click_gain * 0.35 + rumble * 0.65
+        MechanicalParts {
+            piston_slap,
+            injector,
+            timing_chain,
+            gear_whine,
+            accessory,
+            rumble,
+        }
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn process(&mut self, noise: &mut Noise) -> f32 {
+        let parts = self.process_split(noise);
+        parts.piston_slap
+            + parts.injector
+            + parts.timing_chain
+            + parts.gear_whine
+            + parts.accessory
+            + parts.rumble
     }
 
     fn reset(&mut self) {
@@ -3398,6 +3449,10 @@ pub struct EngineSynth {
     starter: StarterVoice,
     knock: KnockVoice,
     propagation: PropagationModel,
+    source_map: SourceMap,
+    source_inputs: Vec<f32>,
+    /// Per-source stereo scratch filled by `step_sources` when capturing stems.
+    stem_frame: Vec<(f32, f32)>,
     tailpipe_pressures: Vec<f32>,
     /// The solved exhaust's walls, one each; empty without the gas solver.
     wall_pressures: Vec<f32>,
@@ -3474,6 +3529,13 @@ pub struct EngineSynth {
     clipper: [OversampledClipper; 2],
     /// The block as a radiating body: modes of the casting, pan and bore walls.
     structure: StructuralPath,
+    /// Identical linear banks so each separated mechanical/starter voice can
+    /// radiate through its own source slot without losing superposition.
+    structure_injector: StructuralPath,
+    structure_timing_chain: StructuralPath,
+    structure_gear_whine: StructuralPath,
+    structure_accessory: StructuralPath,
+    structure_starter: StructuralPath,
     /// The cylinder the knock voice was last struck in.
     knocking: usize,
     /// What each cylinder's burn phasing this cycle adds to the pressure
@@ -3489,6 +3551,28 @@ pub struct EngineSynth {
     low_band: LowBand,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
+}
+
+/// Indices into [`PropagationModel::sources`] for every named voice slot.
+#[derive(Debug, Clone)]
+struct SourceMap {
+    tailpipe_count: usize,
+    intake_count: usize,
+    /// Where the shaken block radiates from.
+    core_structure: usize,
+    /// Where the valve seatings, gas pressure and knock radiate from.
+    struck: usize,
+    injector: Option<usize>,
+    timing_chain: Option<usize>,
+    gear_whine: Option<usize>,
+    accessory: Option<usize>,
+    starter: usize,
+    turbo: Option<usize>,
+    roots: Option<usize>,
+    centrifugal: Option<usize>,
+    blow_off: Option<usize>,
+    wastegate: Option<usize>,
+    wall_start: usize,
 }
 
 /// Where each cylinder's open trumpet is [m], about the intake position.
@@ -3635,7 +3719,7 @@ impl EngineSynth {
             &AperturePositions::front_engine_single().tailpipes
         };
 
-        let tailpipes = tailpipe_positions
+        let tailpipes: Vec<Aperture> = tailpipe_positions
             .iter()
             .map(|&pos| {
                 Aperture::new(
@@ -3656,15 +3740,28 @@ impl EngineSynth {
             [0.0, 1.0, 0.0],
         );
 
-        let block_aperture = Aperture::new(
-            [
-                config.aperture_positions.block[0] as f32,
-                config.aperture_positions.block[1] as f32,
-                config.aperture_positions.block[2] as f32,
-            ],
-            block_area,
-            [0.0, 0.0, 1.0],
-        );
+        let block = config.aperture_positions.block;
+        let intake = config.aperture_positions.intake;
+        let bore_spacing = config.structure.bore_spacing.max(0.05);
+        let bank_count = config.bank_count.max(1);
+        let cyls_per_bank = config.cylinders.len().div_ceil(bank_count).max(1);
+        let engine_length = cyls_per_bank as f64 * bore_spacing;
+        let hy = 0.5 * engine_length;
+        let hx = if bank_count > 1 {
+            bore_spacing
+        } else {
+            0.5 * bore_spacing
+        }; // [est]
+        let head_z = block[2] + 0.22; // [est]
+        let front_y = block[1] + hy;
+        let rear_y = block[1] - hy;
+        let block_ap = |pos: [f64; 3], facing: [f32; 3]| {
+            Aperture::new(
+                [pos[0] as f32, pos[1] as f32, pos[2] as f32],
+                block_area,
+                facing,
+            )
+        };
 
         let intake_aperture = match intake_mouths.first() {
             Some(&first) => first,
@@ -3680,15 +3777,215 @@ impl EngineSynth {
             .aperture_positions
             .car_body()
             .filter(|_| config.car_around_engine && config.listening.behind_body());
-        let propagation =
-            PropagationModel::new(listener, tailpipes, intake_aperture, block_aperture, fs)
-                .with_intake_mouths(other_mouths)
-                .with_body(body)
-                .with_environment(config.listening.environment);
+        let tailpipe_count = tailpipes.len();
+        let intake_count = 1 + other_mouths.len();
+        let mut sources: Vec<PropagationSource> = tailpipes
+            .into_iter()
+            .enumerate()
+            .map(|(i, ap)| PropagationSource::new(format!("tailpipe_{i}"), ap, fs, true))
+            .collect();
+        let mut push_source = |name: String, ap: Aperture, exterior: bool| {
+            let idx = sources.len();
+            sources.push(PropagationSource::new(name, ap, fs, exterior));
+            idx
+        };
+        push_source("intake_0".to_string(), intake_aperture, false);
+        for (i, ap) in other_mouths.into_iter().enumerate() {
+            push_source(format!("intake_{}", i + 1), ap, false);
+        }
+        let (
+            core_structure,
+            struck,
+            injector,
+            timing_chain,
+            gear_whine,
+            accessory,
+            starter,
+            turbo,
+            roots,
+            centrifugal,
+            blow_off,
+            wastegate,
+        ) = if config.group_sources {
+            let engine_idx = push_source(
+                "engine".to_string(),
+                block_ap(block, [0.0, 0.0, 1.0]),
+                false,
+            );
+            (
+                engine_idx,
+                engine_idx,
+                config.mechanical.injector.is_some().then_some(engine_idx),
+                config
+                    .mechanical
+                    .timing_chain
+                    .is_some()
+                    .then_some(engine_idx),
+                config.mechanical.gear_whine.is_some().then_some(engine_idx),
+                config.mechanical.accessory.is_some().then_some(engine_idx),
+                engine_idx,
+                config.turbo.is_some().then_some(engine_idx),
+                config.roots.is_some().then_some(engine_idx),
+                config.centrifugal.is_some().then_some(engine_idx),
+                config.blow_off.is_some().then_some(engine_idx),
+                config.wastegate.is_some().then_some(engine_idx),
+            )
+        } else {
+            // One source each, at the block's centre. Splitting one signal over
+            // separated positions changes the level with frequency.
+            let core_structure = push_source(
+                "core_structure".to_string(),
+                block_ap(block, [0.0, 0.0, 1.0]),
+                false,
+            );
+            let struck = push_source(
+                "struck".to_string(),
+                block_ap(block, [0.0, 0.0, 1.0]),
+                false,
+            );
+            // [est] injector mounted above the head cover.
+            let injector = config.mechanical.injector.is_some().then(|| {
+                push_source(
+                    "injector".to_string(),
+                    block_ap([block[0], block[1], head_z + 0.05], [0.0, 0.0, 1.0]),
+                    false,
+                )
+            });
+            let timing_chain = config.mechanical.timing_chain.is_some().then(|| {
+                push_source(
+                    "timing_chain".to_string(),
+                    block_ap([block[0], front_y, block[2] + 0.05], [0.0, 1.0, 0.0]),
+                    false,
+                )
+            });
+            let gear_whine = config.mechanical.gear_whine.is_some().then(|| {
+                push_source(
+                    "gear_whine".to_string(),
+                    block_ap([block[0], front_y, block[2]], [0.0, 1.0, 0.0]),
+                    false,
+                )
+            });
+            // [est] accessory drive on the right front corner.
+            let accessory = config.mechanical.accessory.is_some().then(|| {
+                push_source(
+                    "accessory".to_string(),
+                    block_ap([block[0] + hx, front_y, block[2] + 0.05], [1.0, 0.0, 0.0]),
+                    false,
+                )
+            });
+            // [est] starter tucked along the lower left rear of the block.
+            let starter = push_source(
+                "starter".to_string(),
+                block_ap(
+                    [block[0] - hx, rear_y, (block[2] - 0.08).max(0.15)],
+                    [-1.0, 0.0, 0.0],
+                ),
+                false,
+            );
+            // [est] turbocharger housing outboard of the right bank.
+            let turbo = config.turbo.is_some().then(|| {
+                push_source(
+                    "turbo".to_string(),
+                    block_ap(
+                        [block[0] + hx + 0.12, block[1], block[2] + 0.05],
+                        [1.0, 0.0, 0.0],
+                    ),
+                    false,
+                )
+            });
+            // [est] roots blower seated above the head cover.
+            let roots = config.roots.is_some().then(|| {
+                push_source(
+                    "roots".to_string(),
+                    block_ap([block[0], block[1], head_z + 0.12], [0.0, 0.0, 1.0]),
+                    false,
+                )
+            });
+            // [est] centrifugal blower ahead of the right front corner.
+            let centrifugal = config.centrifugal.is_some().then(|| {
+                push_source(
+                    "centrifugal".to_string(),
+                    block_ap(
+                        [block[0] + hx + 0.08, front_y, block[2] + 0.10],
+                        [0.0, 1.0, 0.0],
+                    ),
+                    false,
+                )
+            });
+            // [est] blow-off valve midway along the charge pipe from right bank to intake.
+            let blow_off = config.blow_off.is_some().then(|| {
+                push_source(
+                    "blow_off".to_string(),
+                    block_ap(
+                        [
+                            0.5 * (block[0] + hx + intake[0]),
+                            0.5 * (block[1] + intake[1]),
+                            0.5 * (block[2] + intake[2]),
+                        ],
+                        [0.0, 1.0, 0.0],
+                    ),
+                    false,
+                )
+            });
+            // [est] wastegate co-located with the turbocharger housing.
+            let wastegate = config.wastegate.is_some().then(|| {
+                push_source(
+                    "wastegate".to_string(),
+                    block_ap(
+                        [block[0] + hx + 0.12, block[1], block[2] + 0.05],
+                        [1.0, 0.0, 0.0],
+                    ),
+                    false,
+                )
+            });
+            (
+                core_structure,
+                struck,
+                injector,
+                timing_chain,
+                gear_whine,
+                accessory,
+                starter,
+                turbo,
+                roots,
+                centrifugal,
+                blow_off,
+                wastegate,
+            )
+        };
+        let wall_start = sources.len();
+        let source_map = SourceMap {
+            tailpipe_count,
+            intake_count,
+            core_structure,
+            struck,
+            injector,
+            timing_chain,
+            gear_whine,
+            accessory,
+            starter,
+            turbo,
+            roots,
+            centrifugal,
+            blow_off,
+            wastegate,
+            wall_start,
+        };
+        let source_inputs = vec![0.0; sources.len()];
+        let stem_frame = vec![(0.0, 0.0); sources.len() + 1];
+        for source in &mut sources {
+            if let Some(ov) = config.sources.get(&source.name) {
+                ov.apply_to(&mut source.path.aperture);
+            }
+        }
+        let propagation = PropagationModel::from_sources(listener, sources, fs)
+            .with_body(body)
+            .with_environment(config.listening.environment.clone());
 
         let banks: Vec<usize> = config.cylinders.iter().map(|t| t.bank).collect();
         let casting = Casting::of(&config.structure, config.bank_count);
         let crossover = crossover_hz(&casting);
+        let structure_modes = config.structure.modes();
 
         let mut synth = Self {
             network,
@@ -3729,18 +4026,15 @@ impl EngineSynth {
                     config.mechanical.intake_valve.map(|_| intake),
                     config.mechanical.exhaust_valve.map(|_| exhaust),
                 ];
-                sizes
-                    .iter()
-                    .any(Option::is_some)
-                    .then(|| {
-                        let ramps = [
-                            config.mechanical.intake_valve,
-                            config.mechanical.exhaust_valve,
-                        ]
-                        .map(|v| v.map_or(0.0, |v| v.level));
-                        ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases)
-                            .with_ramp_rates(ramps)
-                    })
+                sizes.iter().any(Option::is_some).then(|| {
+                    let ramps = [
+                        config.mechanical.intake_valve,
+                        config.mechanical.exhaust_valve,
+                    ]
+                    .map(|v| v.map_or(0.0, |v| v.level));
+                    ValveImpacts::new(fs, sizes, snapshot.valve_closing_phase, &phases)
+                        .with_ramp_rates(ramps)
+                })
             },
             casting: CastingRadiator::new(fs, &casting, &drive_points(&banks)),
             head_forces: vec![0.0; config.cylinders.len() * POINTS_PER_CYLINDER],
@@ -3748,6 +4042,9 @@ impl EngineSynth {
             starter: StarterVoice::new(fs),
             knock: KnockVoice::new(fs),
             propagation,
+            source_map,
+            source_inputs,
+            stem_frame,
             tailpipe_pressures: vec![0.0; config.bank_count],
             wall_pressures: Vec::new(),
             gas: None,
@@ -3782,7 +4079,12 @@ impl EngineSynth {
             // actually lives. The block's own bending mode fills it in — and it
             // is filled in by being *radiated*, from a body the combustion is
             // hammering, rather than by an equaliser sitting on the exhaust.
-            structure: StructuralPath::new(fs, &config.structure.modes()),
+            structure: StructuralPath::new(fs, &structure_modes),
+            structure_injector: StructuralPath::new(fs, &structure_modes),
+            structure_timing_chain: StructuralPath::new(fs, &structure_modes),
+            structure_gear_whine: StructuralPath::new(fs, &structure_modes),
+            structure_accessory: StructuralPath::new(fs, &structure_modes),
+            structure_starter: StructuralPath::new(fs, &structure_modes),
             knocking: 0,
             burn_change: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             gas_pressure: vec![0.0; config.cylinders.len()],
@@ -3944,10 +4246,17 @@ impl EngineSynth {
         self.starter.reset();
         self.knock.reset();
         self.propagation.reset();
+        self.source_inputs.fill(0.0);
+        self.stem_frame.fill((0.0, 0.0));
         self.tailpipe_pressures.fill(0.0);
         self.wall_pressures.fill(0.0);
         self.dc = [DcBlocker::default(); 2];
         self.structure.reset();
+        self.structure_injector.reset();
+        self.structure_timing_chain.reset();
+        self.structure_gear_whine.reset();
+        self.structure_accessory.reset();
+        self.structure_starter.reset();
         self.phase_fixed = 0;
         self.crank_omega_delta = 0.0;
         self.control_countdown = 0;
@@ -4511,9 +4820,9 @@ impl EngineSynth {
         shake
     }
 
-    /// Produces one stereo frame.
+    /// Produces one stereo frame, returning `((output_l, output_r), (pre_l, pre_r))`.
     #[inline(always)]
-    fn tick(&mut self) -> (f32, f32) {
+    fn tick_inner(&mut self, capture_stems: bool) -> ((f32, f32), (f32, f32)) {
         let cycle_hz = self.cycle_hz.next_value();
         let before = self.phase_fixed;
         let turning = self.advance_crank(cycle_hz);
@@ -4590,17 +4899,15 @@ impl EngineSynth {
             Some(voicing) => self.wastegate.process(&mut self.noise) * voicing.level,
             None => 0.0,
         };
-        // Reciprocating inertia, the mechanical rig and the starter all
-        // arrive at the block as one force, because the block cannot tell them
-        // apart: a skirt landing on a bore, a flame front arriving at the
-        // piston crown and a piston reversing at the top of its stroke are all
-        // metal being hit or hauled to a stop, and all of them reach the
-        // listener only by shaking the casing. Summing them before the bank
-        // rather than after is not an optimisation — it is the statement that
-        // there is one structure, not four.
-        let drive = shaking_drive(shake)
-            + self.mechanical.process(&mut self.noise) * self.config.mechanical_level as f32
-            + self.starter.process(&mut self.noise) * self.config.starter_level as f32;
+        let struct_gain = self.config.structure_level as f32 * self.block_gain;
+        let mech_level = self.config.mechanical_level as f32;
+        let parts = self.mechanical.process_split(&mut self.noise);
+        let starter_raw = self.starter.process(&mut self.noise) * self.config.starter_level as f32;
+        // Reciprocating inertia, piston slap, and FMEP rumble stay summed on
+        // the core structural bank; the remaining impulsive rig voices and the
+        // starter each pass through an identical linear bank so they can occupy
+        // their own source slots with exact linear superposition.
+        let core_drive = shaking_drive(shake) + (parts.piston_slap + parts.rumble) * mech_level;
         // Valve seatings and the gas pressure come out in pascals: seatings and
         // the head's answer to the gas above the crossover from the casting,
         // the gas below it from the low band.
@@ -4630,21 +4937,26 @@ impl EngineSynth {
         let struck = (self
             .casting
             .process(&self.head_forces, &self.head_pressures)
-            + self.low_band.process(
-                self.gas_pressure
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &gas)| if i == self.knocking { gas + knock } else { gas }),
-            ))
+            + self
+                .low_band
+                .process(self.gas_pressure.iter().enumerate().map(|(i, &gas)| {
+                    if i == self.knocking {
+                        gas + knock
+                    } else {
+                        gas
+                    }
+                })))
             * casing
             / PASCALS_PER_UNIT;
-        let block_rad = struck
-            + turbo
-            + roots
-            + centrifugal
-            + blow_off
-            + wastegate
-            + self.structure.process(drive) * self.config.structure_level as f32 * self.block_gain;
+        let core_structure = if self.config.group_sources {
+            let drive = core_drive
+                + (parts.injector + parts.timing_chain + parts.gear_whine + parts.accessory)
+                    * mech_level
+                + starter_raw;
+            self.structure.process(drive) * struct_gain
+        } else {
+            self.structure.process(core_drive) * struct_gain
+        };
         let solved = self.engine_path.as_ref().is_some_and(|p| p.mouths().0 > 0);
         if let Some(intake) = &mut self.gas_intake {
             intake.step(cycle_hz, &mut self.intake_mouths);
@@ -4660,12 +4972,79 @@ impl EngineSynth {
             }
         }
 
-        let (left, right) = self.propagation.step_all(
-            &self.tailpipe_pressures,
-            &self.intake_mouths,
-            block_rad,
-            &self.wall_pressures,
-        );
+        self.source_inputs.fill(0.0);
+        let num_paths = self.source_map.tailpipe_count.max(1);
+        for i in 0..self.source_map.tailpipe_count {
+            let mut sample = 0.0f32;
+            for (bank_idx, &p) in self.tailpipe_pressures.iter().enumerate() {
+                if bank_idx % num_paths == i {
+                    sample += p;
+                }
+            }
+            self.source_inputs[i] = sample;
+        }
+        for m in 0..self.source_map.intake_count {
+            self.source_inputs[self.source_map.tailpipe_count + m] =
+                self.intake_mouths.get(m).copied().unwrap_or(0.0);
+        }
+        if self.config.group_sources {
+            // Grouped, every one of these is the same `engine` source.
+            self.source_inputs[self.source_map.struck] +=
+                struck + core_structure + turbo + roots + centrifugal + blow_off + wastegate;
+        } else {
+            self.source_inputs[self.source_map.core_structure] = core_structure;
+            self.source_inputs[self.source_map.struck] = struck;
+            if let Some(idx) = self.source_map.injector {
+                self.source_inputs[idx] =
+                    self.structure_injector.process(parts.injector * mech_level) * struct_gain;
+            }
+            if let Some(idx) = self.source_map.timing_chain {
+                self.source_inputs[idx] = self
+                    .structure_timing_chain
+                    .process(parts.timing_chain * mech_level)
+                    * struct_gain;
+            }
+            if let Some(idx) = self.source_map.gear_whine {
+                self.source_inputs[idx] = self
+                    .structure_gear_whine
+                    .process(parts.gear_whine * mech_level)
+                    * struct_gain;
+            }
+            if let Some(idx) = self.source_map.accessory {
+                self.source_inputs[idx] = self
+                    .structure_accessory
+                    .process(parts.accessory * mech_level)
+                    * struct_gain;
+            }
+            self.source_inputs[self.source_map.starter] =
+                self.structure_starter.process(starter_raw) * struct_gain;
+            if let Some(idx) = self.source_map.turbo {
+                self.source_inputs[idx] = turbo;
+            }
+            if let Some(idx) = self.source_map.roots {
+                self.source_inputs[idx] = roots;
+            }
+            if let Some(idx) = self.source_map.centrifugal {
+                self.source_inputs[idx] = centrifugal;
+            }
+            if let Some(idx) = self.source_map.blow_off {
+                self.source_inputs[idx] = blow_off;
+            }
+            if let Some(idx) = self.source_map.wastegate {
+                self.source_inputs[idx] = wastegate;
+            }
+        }
+        for (i, &wall) in self.wall_pressures.iter().enumerate() {
+            if let Some(slot) = self.source_inputs.get_mut(self.source_map.wall_start + i) {
+                *slot = wall;
+            }
+        }
+        let (left, right) = if capture_stems {
+            self.propagation
+                .step_sources(&self.source_inputs, Some(&mut self.stem_frame))
+        } else {
+            self.propagation.step_sources(&self.source_inputs, None)
+        };
 
         let gain = self.config.master_gain as f32 * self.fade_in.next_value();
         let mut out = [left, right];
@@ -4674,7 +5053,7 @@ impl EngineSynth {
             // costs headroom in the clipper without being audible at all.
             *sample = self.clipper[i].process(self.dc[i].process(*sample) * gain);
         }
-        (out[0], out[1])
+        ((out[0], out[1]), (left, right))
     }
 
     /// One sample of the waveguide exhaust, into `tailpipe_pressures`.
@@ -4782,13 +5161,101 @@ impl EngineSynth {
             positions.tailpipes.clone()
         };
         let floor = positions.car_body().unwrap_or_default().ground_clearance;
+        let fs = self.config.sample_rate;
         let walls = wall_noise::places(groups, &tailpipes, positions.block, f64::from(floor))
             .into_iter()
+            .enumerate()
             // Small against every wavelength, like the block.
-            .map(|at| Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]))
+            .map(|(i, at)| {
+                let name = format!("wall_{i}");
+                let mut aperture = Aperture::new(at.map(|x| x as f32), 1.0e-6, [0.0, 0.0, -1.0]);
+                if let Some(ov) = self.config.sources.get(&name) {
+                    ov.apply_to(&mut aperture);
+                }
+                PropagationSource::new(name, aperture, fs, false)
+            })
             .collect();
         self.wall_pressures = vec![0.0; groups.len()];
-        self.propagation = self.propagation.clone().with_walls(walls);
+        self.propagation
+            .sources
+            .truncate(self.source_map.wall_start);
+        self.propagation = self.propagation.clone().add_sources(walls);
+        self.source_inputs
+            .resize(self.propagation.sources.len(), 0.0);
+        self.stem_frame
+            .resize(self.propagation.sources.len() + 1, (0.0, 0.0));
+    }
+
+    /// What [`Self::validate_sources`] refuses, found before the synth that
+    /// plays the sources is built.
+    pub fn check_sources(config: &SynthConfig) -> Result<(), String> {
+        let Some(mut probe) = Self::probe_sources(config)? else {
+            return Ok(());
+        };
+        probe.config.listening = config.listening.clone();
+        probe.check_inside()
+    }
+
+    /// Refuses a `[sources.<name>]` no source of this engine answers to, or one
+    /// that describes no geometry, wherever it is listened to. Live play groups
+    /// sources away ([`SynthConfig::group_sources`]), so the names are those of
+    /// the ungrouped synth. The `wall_N` sources appear only with a solved
+    /// exhaust: [`Self::validate_sources`] checks those once it is fitted.
+    pub fn check_source_names(config: &SynthConfig) -> Result<(), String> {
+        Self::probe_sources(config).map(|_| ())
+    }
+
+    /// The ungrouped synth `config`'s source names are checked against, built
+    /// only where it has a `[sources]` table.
+    fn probe_sources(config: &SynthConfig) -> Result<Option<Self>, String> {
+        if config.sources.is_empty() {
+            return Ok(None);
+        }
+        let mut probe = config.clone();
+        probe.group_sources = false;
+        probe.listening = Listening::default();
+        let synth = Self::new(probe);
+        let wall = |name: &str| {
+            name.strip_prefix("wall_")
+                .is_some_and(|n| n.parse::<usize>().is_ok())
+        };
+        for (name, ov) in &config.sources {
+            if !wall(name) && synth.propagation.source_index(name).is_none() {
+                return Err(format!("sources.{name}: unknown source on this engine"));
+            }
+            ov.validate(name)?;
+        }
+        Ok(Some(synth))
+    }
+
+    /// Refuses a source outside the walls of a room. A cabin has its sources
+    /// outside it, and open air has no walls.
+    fn check_inside(&self) -> Result<(), String> {
+        let environment = &self.config.listening.environment;
+        let Some(room) = environment.room().filter(|_| !environment.is_cabin()) else {
+            return Ok(());
+        };
+        for source in &self.propagation.sources {
+            let [x, y, z] = source.path.aperture.position;
+            if !room.contains([x, y, z]) {
+                return Err(format!(
+                    "sources.{}: ({x:.2}, {y:.2}, {z:.2}) m is outside the walls of {environment}",
+                    source.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates all configured `[sources.<name>]` overrides against active propagation sources.
+    pub fn validate_sources(&self) -> Result<(), String> {
+        for (name, ov) in &self.config.sources {
+            if !self.propagation.sources.iter().any(|s| s.name == *name) {
+                return Err(format!("sources.{name}: unknown source on this engine"));
+            }
+            ov.validate(name)?;
+        }
+        self.check_inside()
     }
 
     /// Each cylinder's gas pressure now driving the block [Pa].
@@ -4837,6 +5304,21 @@ impl EngineSynth {
             .or_else(|| self.engine_path.as_ref().and_then(EnginePath::failure))
     }
 
+    /// Names of every radiating source in stem order, followed by
+    /// `"surroundings"` when an environment adds soft ground or a room.
+    pub fn source_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .propagation
+            .sources
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        if self.propagation.has_surroundings() {
+            names.push("surroundings");
+        }
+        names
+    }
+
     /// Fills an interleaved output buffer.
     ///
     /// Every sample of `output` is written on every call, including when the
@@ -4844,6 +5326,28 @@ impl EngineSynth {
     /// would leave the device playing whatever was in the buffer before, which
     /// is the classic source of a periodic tick at the callback rate.
     pub fn render(&mut self, output: &mut [f32], channels: usize) {
+        self.render_frames(output, channels, None);
+    }
+
+    /// Fills an interleaved output buffer while capturing per-source stereo
+    /// stems (aligned with [`Self::source_names`]) and the summed stereo bus
+    /// before DC blocking, master gain, and clipping.
+    pub fn render_with_stems(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+        stems: &mut [Vec<f32>],
+        pre_nonlinear: &mut Vec<f32>,
+    ) {
+        self.render_frames(output, channels, Some((stems, pre_nonlinear)));
+    }
+
+    fn render_frames(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+        mut capture: Option<(&mut [Vec<f32>], &mut Vec<f32>)>,
+    ) {
         let channels = channels.max(1);
         let frames = output.len() / channels;
         let mut done = 0;
@@ -4858,8 +5362,17 @@ impl EngineSynth {
             }
             let block = self.control_countdown.min(frames - done);
 
+            let capture_stems = capture.is_some();
             for frame in 0..block {
-                let (left, right) = self.tick();
+                let ((left, right), (pre_l, pre_r)) = self.tick_inner(capture_stems);
+                if let Some((stems, pre_nonlinear)) = &mut capture {
+                    for (stem, &(sl, sr)) in stems.iter_mut().zip(self.stem_frame.iter()) {
+                        stem.push(sl);
+                        stem.push(sr);
+                    }
+                    pre_nonlinear.push(pre_l);
+                    pre_nonlinear.push(pre_r);
+                }
                 let base = (done + frame) * channels;
                 let slice = &mut output[base..base + channels];
                 match channels {

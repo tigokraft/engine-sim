@@ -1,0 +1,3 @@
+# Random-incidence octave-band absorption coefficients at 125, 250, 500, 1000, 2000, 4000 Hz.
+# Source: https://www.sengpielaudio.com/calculator-RT60Coeff.htm
+absorption = [0.02, 0.06, 0.14, 0.37, 0.60, 0.65]

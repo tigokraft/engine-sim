@@ -508,8 +508,7 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
         let (mut re, mut im) = (0.0, 0.0);
         for (i, cyl) in block.firing.cylinders.iter().enumerate() {
             let bank = (cyl.bank as usize) % block.exhaust_banks.len();
-            let excess =
-                block.cylinder_evo_pressure(i) - block.exhaust_banks[bank].port_pressure();
+            let excess = block.cylinder_evo_pressure(i) - block.exhaust_banks[bank].port_pressure();
             let phase = n * cyl.firing_offset;
             re += excess * phase.cos();
             im += excess * phase.sin();
@@ -526,7 +525,10 @@ fn a_dead_cylinder_lopes_at_the_cycle_rate() {
     for half_orders in 1..=7 {
         let n = 0.5 * half_orders as f64;
         let (dead, healthy) = (order(&dead_block, n), order(&healthy_block, n));
-        assert!(dead > healthy, "order {n} did not rise: {dead} vs {healthy}");
+        assert!(
+            dead > healthy,
+            "order {n} did not rise: {dead} vs {healthy}"
+        );
     }
     assert!(
         dead_cycle_energy > 3.0 * healthy_cycle_energy,
@@ -3179,7 +3181,13 @@ fn turbo_surge_flutter_rate_matches_the_measured_period_not_a_constant() {
         for cycle in 0..8 {
             for tick in 0..ticks_per_cycle {
                 let surging = tick == 0 && cycle > 0;
-                voice.tune(100_000.0, 7, 12_000.0, surging, if surging { 0.5 } else { 0.0 });
+                voice.tune(
+                    100_000.0,
+                    7,
+                    12_000.0,
+                    surging,
+                    if surging { 0.5 } else { 0.0 },
+                );
             }
         }
         voice.flutter_hz.target()
@@ -3308,5 +3316,69 @@ fn every_open_trumpet_has_its_own_place() {
         }
     }
     let synth = EngineSynth::new(config);
-    assert_eq!(synth.propagation.other_intake_paths.len(), 7);
+    assert_eq!(
+        synth
+            .propagation
+            .sources
+            .iter()
+            .filter(|s| s.name.starts_with("intake_"))
+            .count(),
+        8
+    );
+}
+
+/// A block signal shared out over separated positions loses or gains level with
+/// frequency, so each comes from one point: the block's.
+#[test]
+fn each_block_signal_is_one_source_at_the_block() {
+    let cfg = SynthConfig::cross_plane_v8(FS);
+    let block = cfg.aperture_positions.block.map(|x| x as f32);
+    let synth = EngineSynth::new(cfg);
+    for name in ["core_structure", "struck"] {
+        let idx = synth.propagation.source_index(name).expect(name);
+        let aperture = synth.propagation.sources[idx].path.aperture;
+        assert_eq!(aperture.position, block, "{name}");
+        assert_eq!(aperture.facing, [0.0, 0.0, 1.0], "{name}");
+    }
+    for name in synth.source_names() {
+        assert!(
+            !["head_cover", "block_", "sump", "front_cover"]
+                .iter()
+                .any(|part| name.starts_with(part)),
+            "{name} carries a part of a split block signal"
+        );
+    }
+}
+
+#[test]
+fn a_source_override_moves_its_source_and_an_unknown_name_is_refused() {
+    let mut cfg = SynthConfig::cross_plane_v8(FS);
+    cfg.sources.insert(
+        "timing_chain".to_string(),
+        SourceOverride {
+            position: Some([0.1, 1.5, 0.7]),
+            facing: Some([0.0, 1.0, 0.0]),
+            area: Some(0.01),
+        },
+    );
+    let synth = EngineSynth::new(cfg);
+    assert!(synth.validate_sources().is_ok());
+    let idx = synth.propagation.source_index("timing_chain").unwrap();
+    assert_eq!(
+        synth.propagation.sources[idx].path.aperture.position,
+        [0.1, 1.5, 0.7]
+    );
+
+    let mut bad_cfg = SynthConfig::cross_plane_v8(FS);
+    bad_cfg.sources.insert(
+        "not_a_real_source".to_string(),
+        SourceOverride {
+            position: Some([0.0, 0.0, 0.5]),
+            facing: None,
+            area: None,
+        },
+    );
+    let bad_synth = EngineSynth::new(bad_cfg);
+    let err = bad_synth.validate_sources().unwrap_err();
+    assert!(err.contains("not_a_real_source"), "{err}");
 }

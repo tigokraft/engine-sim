@@ -130,6 +130,7 @@ fn run_live(preset: EnginePreset, seconds: f64, gain: f64) -> Result<()> {
     config.master_gain *= gain;
     config.listening = preset.listening;
     config.car_around_engine = true;
+    config.group_sources = true;
 
     let mut audio = EngineAudio::start(config).context("could not open the audio device")?;
     let info = audio.info().clone();
@@ -261,14 +262,15 @@ fn main() -> Result<()> {
 
     let mut preset = match &named {
         None => demo_preset(),
-        Some(name) if name.ends_with(".toml") => EnginePreset::from_file(name)
-            .map_err(|error| anyhow::anyhow!("{name}: {error}"))?,
+        Some(name) if name.ends_with(".toml") => {
+            EnginePreset::from_file(name).map_err(|error| anyhow::anyhow!("{name}: {error}"))?
+        }
         Some(name) => EnginePreset::catalogue()
             .into_iter()
             .find(|p| p.name.eq_ignore_ascii_case(name))
             .with_context(|| format!("no preset '{name}'"))?,
     };
-    preset.listening = listening;
+    preset.listening = listening.clone();
     let listener = listening.listener(&preset.aperture_positions)?;
     let [x, y, z] = listener.position;
     println!(
@@ -300,7 +302,7 @@ fn main() -> Result<()> {
                     ..Grid::default()
                 });
             }
-            let render = plan.render();
+            let render = plan.render()?;
             let report = render.continuity();
 
             render.write_wav(Path::new(&path))?;

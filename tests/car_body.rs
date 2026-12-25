@@ -8,7 +8,9 @@ use std::f64::consts::TAU;
 
 use rust_engine_sim::audio::car_body::{CarBody, DIFFRACTION_CENTRES_HZ};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, ListeningPosition};
-use rust_engine_sim::audio::{Aperture, AperturePath, Listener, PropagationModel};
+use rust_engine_sim::audio::{
+    Aperture, AperturePath, Listener, PropagationModel, PropagationSource,
+};
 use rust_engine_sim::bench::EnginePreset;
 
 const RATE: f32 = 48_000.0;
@@ -209,16 +211,21 @@ fn a_free_line_of_sight_is_unchanged_sample_for_sample() {
 #[test]
 fn rendering_round_the_body_allocates_nothing() {
     let car = Car::s65();
-    for environment in [AcousticEnvironment::Asphalt, AcousticEnvironment::Garage] {
-        let mut model = PropagationModel::new(
-            Listener::new([1.5, 3.0, 1.2]),
-            car.tailpipes.clone(),
-            car.intake,
-            car.block,
-            RATE,
-        )
-        .with_body(Some(car.body))
-        .with_environment(environment);
+    let asphalt = AcousticEnvironment::load("asphalt").unwrap();
+    let garage = AcousticEnvironment::load("garage").unwrap();
+    for environment in [asphalt, garage] {
+        let mut sources: Vec<PropagationSource> = car
+            .tailpipes
+            .iter()
+            .enumerate()
+            .map(|(i, &ap)| PropagationSource::new(format!("tailpipe_{i}"), ap, RATE, true))
+            .collect();
+        sources.push(PropagationSource::new("intake_0", car.intake, RATE, false));
+        sources.push(PropagationSource::new("block", car.block, RATE, false));
+        let mut model =
+            PropagationModel::from_sources(Listener::new([1.5, 3.0, 1.2]), sources, RATE)
+                .with_body(Some(car.body))
+                .with_environment(environment.clone());
         // A car driving past has its paths worked out anew for every sample.
         model.set_velocity([0.0, 20.0, 0.0]);
         ALLOCATIONS.with(|n| n.set(0));
@@ -227,7 +234,7 @@ fn rendering_round_the_body_allocates_nothing() {
         for n in 0..4_800 {
             model.update_motion(1.0 / RATE);
             let x = if n == 0 { 1.0 } else { 0.0 };
-            let (l, r) = model.step(&[x, x], x, x);
+            let (l, r) = model.step_sources(&[x, x, x, x], None);
             heard += l.abs() + r.abs();
         }
         COUNTING.with(|c| c.set(false));

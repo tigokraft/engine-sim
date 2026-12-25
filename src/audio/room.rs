@@ -2,11 +2,16 @@
 //! mirror images of a source sit in them.
 //!
 //! Everything is in vehicle coordinates [m] with the car where it always is,
-//! so a room is placed around the car and not the other way round. Absorption
-//! coefficients are the random-incidence octave-band values of the table at
-//! <https://www.sengpielaudio.com/calculator-RT60Coeff.htm>. The dimensions,
-//! and which fraction of a surface is which material, are choices describing a
-//! typical example of each place, not measurements of a particular one.
+//! so a room is placed around the car and not the other way round. Surface
+//! absorption spectra are read from `surfaces/<name>.toml`, and rooms and
+//! outdoor environments from `environments/<name>.toml`.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Deserialize;
 
 /// Octave bands the surroundings are solved in.
 pub const BANDS: usize = 6;
@@ -21,20 +26,91 @@ pub const AIR_ATTENUATION_DB_PER_M: [f32; BANDS] = [0.0003, 0.0011, 0.0028, 0.00
 /// One value per octave band.
 pub type Spectrum = [f32; BANDS];
 
-const CONCRETE: Spectrum = [0.01, 0.01, 0.015, 0.02, 0.02, 0.02];
-const COARSE_BLOCK: Spectrum = [0.36, 0.44, 0.31, 0.29, 0.39, 0.25];
-const PAINTED_BLOCK: Spectrum = [0.10, 0.05, 0.06, 0.07, 0.09, 0.08];
-const BRICK: Spectrum = [0.03, 0.03, 0.03, 0.04, 0.05, 0.07];
-const WINDOW_GLASS: Spectrum = [0.35, 0.25, 0.18, 0.12, 0.07, 0.04];
-/// 50 mm of 48 kg/m^3 glass fibre board (Owens Corning 703) on a hard wall.
-const GLASS_FIBRE_50MM: Spectrum = [0.22, 0.82, 0.99, 0.99, 0.99, 0.99];
-const CARPET_ON_CONCRETE: Spectrum = [0.02, 0.06, 0.14, 0.37, 0.60, 0.65];
-const CARPET_ON_FOAM: Spectrum = [0.08, 0.24, 0.57, 0.69, 0.71, 0.73];
-const FABRIC_SEATS: Spectrum = [0.49, 0.66, 0.80, 0.88, 0.82, 0.70];
-const PLYWOOD_PANEL: Spectrum = [0.28, 0.22, 0.17, 0.09, 0.10, 0.11];
+/// Resolves a data file by direct `.toml` path, local `<dir>/<name>.toml`, or
+/// the crate's shipped `<dir>/<name>.toml`.
+///
+/// Says so, once per file, when the local one stands in for a shipped one. Data
+/// files are loaded while a synth is set up, never from the audio callback.
+pub(crate) fn resolve_data_file(dir: &str, name: &str) -> PathBuf {
+    if name.ends_with(".toml") {
+        return PathBuf::from(name);
+    }
+    let local = Path::new(dir).join(format!("{name}.toml"));
+    if local.exists() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join(&local);
+        // In the repository itself the two are one file.
+        let replaces = matches!(
+            (local.canonicalize(), shipped.canonicalize()),
+            (Ok(a), Ok(b)) if a != b
+        );
+        static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        if replaces && TOLD.lock().is_ok_and(|mut told| told.insert(local.clone())) {
+            eprintln!("{} replaces the shipped file", local.display());
+        }
+        local
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(local)
+    }
+}
 
-/// Area-weighted mean of the materials covering one surface.
-fn mix(parts: &[(f32, Spectrum)]) -> Spectrum {
+/// Sorted, deduplicated stems of `*.toml` files found in local `<dir>` and
+/// the crate's shipped `<dir>`.
+pub(crate) fn list_data_names(dir: &str) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for root in [
+        PathBuf::from(dir),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
+    ] {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    names.insert(stem.to_string());
+                }
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SurfaceFile {
+    absorption: Vec<f64>,
+}
+
+/// Loads a surface's random-incidence octave-band absorption spectrum from
+/// `surfaces/<name>.toml` or a direct `.toml` path.
+pub fn load_surface(name: &str) -> Result<Spectrum, String> {
+    let path = resolve_data_file("surfaces", name);
+    let at = path.display();
+    let text = fs::read_to_string(&path)
+        .map_err(|why| format!("surface '{name}': cannot read {at}: {why}"))?;
+    let file: SurfaceFile =
+        toml::from_str(&text).map_err(|why| format!("surface '{name}' ({at}): {why}"))?;
+    if file.absorption.len() != BANDS {
+        return Err(format!(
+            "surface '{name}' ({at}): absorption has {} entries, expected {BANDS} (125 to 4000 Hz)",
+            file.absorption.len()
+        ));
+    }
+    let mut out = [0.0f32; BANDS];
+    for (i, (&value, slot)) in file.absorption.iter().zip(&mut out).enumerate() {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(format!(
+                "surface '{name}' ({at}): absorption[{i}] is {value}, outside 0 to 1"
+            ));
+        }
+        *slot = value as f32;
+    }
+    Ok(out)
+}
+
+/// Area-weighted mean of the surfaces covering one face, preserving slice order.
+pub(crate) fn mix_surfaces(parts: &[(f32, Spectrum)]) -> Spectrum {
     std::array::from_fn(|band| parts.iter().map(|(share, a)| share * a[band]).sum())
 }
 
@@ -52,78 +128,6 @@ pub struct Room {
 }
 
 impl Room {
-    /// A single storey of an underground car park, 20 x 30 x 2.5 m: concrete
-    /// slabs above and below, unpainted blockwork round the sides.
-    pub fn garage() -> Self {
-        Self {
-            lo: [-10.0, -15.0, 0.0],
-            hi: [10.0, 15.0, 2.5],
-            faces: [
-                Some(COARSE_BLOCK),
-                Some(COARSE_BLOCK),
-                Some(COARSE_BLOCK),
-                Some(COARSE_BLOCK),
-                Some(CONCRETE),
-                Some(CONCRETE),
-            ],
-        }
-    }
-
-    /// A chassis dynamometer cell, 7 x 14 x 4.5 m: concrete floor, ceiling
-    /// lined with glass fibre board, walls 60 % lined and 40 % painted block.
-    pub fn dyno_cell() -> Self {
-        let wall = mix(&[(0.6, GLASS_FIBRE_50MM), (0.4, PAINTED_BLOCK)]);
-        Self {
-            lo: [-3.5, -8.0, 0.0],
-            hi: [3.5, 6.0, 4.5],
-            faces: [
-                Some(wall),
-                Some(wall),
-                Some(wall),
-                Some(wall),
-                Some(CONCRETE),
-                Some(GLASS_FIBRE_50MM),
-            ],
-        }
-    }
-
-    /// Two facades 20 m apart over an asphalt road, open above and along the
-    /// street. Each facade is 70 % unglazed brick and 30 % window.
-    ///
-    /// The facades have no stated height because no path can tell: a specular
-    /// path never climbs higher than the higher of its two ends, so buildings
-    /// taller than the listener and the car reflect all of them.
-    pub fn street() -> Self {
-        let facade = mix(&[(0.7, BRICK), (0.3, WINDOW_GLASS)]);
-        Self {
-            lo: [-10.0, f32::NEG_INFINITY, 0.0],
-            hi: [10.0, f32::INFINITY, f32::INFINITY],
-            faces: [Some(facade), Some(facade), None, None, Some(CONCRETE), None],
-        }
-    }
-
-    /// The passenger compartment of a compact car, 1.45 x 2.0 x 1.2 m.
-    ///
-    /// The shares of glass, trim, carpet and seat on each side are estimates.
-    pub fn cabin() -> Self {
-        let side = mix(&[(0.5, WINDOW_GLASS), (0.5, PLYWOOD_PANEL)]);
-        let front = mix(&[(0.5, WINDOW_GLASS), (0.5, PLYWOOD_PANEL)]);
-        let back = mix(&[(0.7, FABRIC_SEATS), (0.3, WINDOW_GLASS)]);
-        let floor = mix(&[(0.5, CARPET_ON_CONCRETE), (0.5, FABRIC_SEATS)]);
-        Self {
-            lo: [-0.725, -1.4, 0.25],
-            hi: [0.725, 0.6, 1.45],
-            faces: [
-                Some(side),
-                Some(side),
-                Some(back),
-                Some(front),
-                Some(floor),
-                Some(CARPET_ON_FOAM),
-            ],
-        }
-    }
-
     /// Whether `p` is strictly inside every wall there is.
     pub fn contains(&self, p: [f32; 3]) -> bool {
         (0..3).all(|axis| p[axis] > self.lo[axis] && p[axis] < self.hi[axis])
@@ -294,27 +298,6 @@ pub struct Body {
 }
 
 impl Body {
-    /// A compact saloon with its windows closed.
-    pub fn car() -> Self {
-        // 0.7 mm double-skinned door and 4 mm side window.
-        let side = [(0.6, 11.0), (0.4, 10.0)];
-        Self {
-            faces: [
-                side,
-                side,
-                // Rear bulkhead with seat back; 3.5 mm rear window.
-                [(0.5, 9.0), (0.5, 8.75)],
-                // 1 mm firewall with damping mat; 5 mm laminated windscreen.
-                [(0.5, 12.0), (0.5, 12.5)],
-                // 0.8 mm floor pan with carpet and mat.
-                [(0.5, 10.0), (0.5, 10.0)],
-                // 0.7 mm roof skin with headliner.
-                [(0.5, 9.0), (0.5, 9.0)],
-            ],
-            leak: 1.0e-4,
-        }
-    }
-
     /// Share of the incident power one face lets through at `frequency`.
     ///
     /// Each panel follows the field-incidence mass law,
@@ -437,7 +420,11 @@ mod tests {
 
     #[test]
     fn a_panel_loses_six_decibels_an_octave_between_its_limits() {
-        let body = Body::car();
+        let body = crate::audio::listening::AcousticEnvironment::load("cabin")
+            .expect("cabin env loads")
+            .cabin_body()
+            .expect("cabin has body")
+            .clone();
         let floor = 4;
         // 10 kg/m^2 and no leak to speak of: the mass law by itself.
         let sealed = Body {
@@ -460,11 +447,42 @@ mod tests {
 
     #[test]
     fn a_street_returns_nothing_from_the_sky_or_along_its_length() {
-        let images = Room::street().images([0.0, 0.0, 0.5], [0.0, 1.0, 0.0], [5.0, 0.0, 1.2], 90.0);
+        let street =
+            crate::audio::listening::AcousticEnvironment::load("street").expect("street env loads");
+        let room = street.room().expect("street is a room");
+        let images = room.images([0.0, 0.0, 0.5], [0.0, 1.0, 0.0], [5.0, 0.0, 1.2], 90.0);
         assert!(images.len() > 6);
         for image in images {
             assert_eq!(image.bounces[2] + image.bounces[3] + image.bounces[5], 0);
             assert!(image.bounces[4] <= 1);
         }
+    }
+
+    #[test]
+    fn surface_loader_validates_fields_and_bounds() {
+        let dir = std::env::temp_dir().join(format!("engine_sim_surface_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+
+        let bad_range = dir.join("bad_range.toml");
+        fs::write(&bad_range, "absorption = [0.1, 0.2, 1.5, 0.2, 0.2, 0.2]\n").unwrap();
+        let err = load_surface(bad_range.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("absorption[2]"), "{err}");
+        assert!(err.contains("bad_range.toml"), "{err}");
+
+        let unknown = dir.join("unknown.toml");
+        fs::write(
+            &unknown,
+            "absorption = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1]\nextra = 1\n",
+        )
+        .unwrap();
+        let err = load_surface(unknown.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("extra"), "{err}");
+
+        let short = dir.join("short.toml");
+        fs::write(&short, "absorption = [0.1, 0.2]\n").unwrap();
+        let err = load_surface(short.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("absorption"), "{err}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

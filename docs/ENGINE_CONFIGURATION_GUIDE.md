@@ -20,6 +20,10 @@ Every engine is defined as a standalone, human-readable `.toml` file located in 
    - [Forced Induction (`[induction]`)](#forced-induction-induction)
    - [Mechanical Noise Sources (`[mechanical]`)](#mechanical-noise-sources-mechanical)
    - [3D Acoustic Apertures (`[acoustics]`)](#3d-acoustic-apertures-acoustics)
+   - [Sound Source Overrides (`[sources]`)](#sound-source-overrides-sources)
+   - [Surface Files (`surfaces/<name>.toml`)](#surface-files-surfacesnametoml)
+   - [Environment Files (`environments/<name>.toml`)](#environment-files-environmentsnametoml)
+   - [Render Files (`renders/<name>.toml`)](#render-files-rendersnametoml)
 4. [Acoustic Tuning & Physics Handbook](#4-acoustic-tuning--physics-handbook)
    - [Header Runner Resonance Tuning](#header-runner-resonance-tuning)
    - [Muffler & Silencer Selection](#muffler--silencer-selection)
@@ -670,6 +674,209 @@ block  = [0.0, 0.80, 0.48]
 - `tailpipes`: Array of $[X, Y, Z]$ points for each exhaust tip. Dual exhaust configurations specify two apertures, creating wide stereo imaging when listener moves around the car.
 - `intake`: $[X, Y, Z]$ position of the intake snorkel or velocity stacks under the hood.
 - `block`: $[X, Y, Z]$ acoustic center of the engine block vibrating radiating casing noise.
+
+---
+
+### Sound Source Overrides (`[sources]`)
+
+Every active sound in the simulator is a named `PropagationSource` (see [SOUND_SOURCES.md](SOUND_SOURCES.md) for the full list of names). By default, tailpipes and the intake stand where `[acoustics]` puts them, the two block signals (`core_structure`, `struck`) at the block centre, and the other sources at positions estimated from the engine geometry.
+
+Use `[sources.<name>]` to override any subset of those fields for a specific source:
+
+```toml
+[sources.intake_0]
+position = [0.0, 1.35, 0.72]   # [x, y, z] in metres (optional)
+facing   = [0.0, 1.0, 0.0]     # [x, y, z] direction vector (optional)
+area     = 0.008               # Radiating area in m^2 (optional)
+
+[sources.timing_chain]
+position = [0.0, 1.05, 0.45]
+facing   = [0.0, 1.0, 0.0]
+```
+
+- `position`: Optional `[x, y, z]` coordinates in metres (vehicle coordinate frame: $+X$ right, $+Y$ front, $+Z$ up).
+- `facing`: Optional `[x, y, z]` unit or direction vector along which the source radiates.
+- `area`: Optional radiating aperture area in $\text{m}^2$.
+
+**Validation:** Non-finite values (`NaN`, `inf`, `-inf`), zero-length `facing` vectors, and `area <= 0` are rejected at load time. A name the engine has no source for is an error that names the source: loading the engine file fails, naming the file too, and live play reports it and runs silent. The `wall_N` sources exist only with a solved exhaust, so their numbers are checked by offline renders only. In a room other than the cabin, a source outside the walls is an error. Live play groups many sources into `engine` (see [SOUND_SOURCES.md](SOUND_SOURCES.md)), and an override of one of those does not move anything there.
+
+---
+
+### Surface Files (`surfaces/<name>.toml`)
+
+Acoustic boundary materials live in standalone TOML files named `surfaces/<name>.toml`. Each file specifies random-incidence octave-band absorption coefficients across six standard bands (125, 250, 500, 1000, 2000, 4000 Hz).
+
+```toml
+# Random-incidence octave-band absorption coefficients at 125, 250, 500, 1000, 2000, 4000 Hz.
+# Source: https://www.sengpielaudio.com/calculator-RT60Coeff.htm
+absorption = [0.01, 0.01, 0.015, 0.02, 0.02, 0.02]
+```
+
+- `absorption`: Array of exactly 6 finite floats in `0.0..=1.0`, ordered for **125, 250, 500, 1000, 2000, 4000 Hz**.
+- **Strict schema:** Surface files use `deny_unknown_fields`; any unrecognized key fails at load time.
+- **Source comments:** Keep a `# Source: ...` comment above `absorption` citing where the published coefficients came from.
+- **Lookup order:** When a surface name or path is referenced by an environment file, the loader resolves it in order:
+  1. Direct `.toml` path (if the string ends with `.toml`).
+  2. Local `surfaces/<name>.toml` (relative to the current working directory).
+  3. Shipped `surfaces/<name>.toml` bundled with the repository.
+- **Local replacements:** A local file that takes the place of a shipped one (surface, environment or render config) is named in one line on standard error.
+
+---
+
+### Environment Files (`environments/<name>.toml`)
+
+Listening environments live in standalone TOML files named `environments/<name>.toml`. Every file uses `kind = "open"` (free field over a ground plane) or `kind = "box"` (rectangular enclosure with optional open ends or cabin transmission).
+
+#### Open Ground (`kind = "open"`)
+
+```toml
+# Effective flow resistivity of grass-covered ground [Pa s/m^2], in the middle
+# of the 150 000 to 300 000 measured by Embleton, Piercy and Daigle (1983).
+kind = "open"
+
+[ground]
+type = "porous"
+flow_resistivity = 200000.0
+```
+
+- `[ground].type`: Either `"rigid"` (fully reflective hard plane) or `"porous"` (finite-impedance ground).
+- `[ground].flow_resistivity`: Required when `type = "porous"`, in $\text{Pa}\cdot\text{s/m}^2$ (must be `> 0.0`).
+
+#### Box Enclosure (`kind = "box"`)
+
+A box environment is defined by opposite corners `lo = [x, y, z]` and `hi = [x, y, z]` in metres. Open axes may use `-inf` and `inf`.
+
+Each face under `[faces]` (`neg_x`, `pos_x`, `neg_y`, `pos_y`, `floor`, `ceiling`) accepts one of three forms:
+- `"open"`: Free-field opening with no reflecting wall.
+- `"<surface>"`: Single surface covering 100% of the face (resolved via the surface lookup order above).
+- `[{ surface = "<surface>", share = <float> }, ...]`: Ordered array of surface shares summing to `1.0`.
+
+```toml
+# A chassis dynamometer cell, 7 x 14 x 4.5 m.
+kind = "box"
+lo = [-3.5, -8.0, 0.0]
+hi = [3.5, 6.0, 4.5]
+
+[faces]
+neg_x = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+pos_x = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+neg_y = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+pos_y = [{ surface = "glass_fibre_50mm", share = 0.6 }, { surface = "painted_block", share = 0.4 }]
+floor = "concrete"
+ceiling = "glass_fibre_50mm"
+```
+
+#### Open-Ended Box Example (`tunnel.toml`)
+
+Use `-inf` and `inf` bounds paired with `"open"` on the corresponding faces to model a tunnel or overhang:
+
+```toml
+# Concrete road tunnel: 9 m wide, 5 m tall, open at both ends.
+kind = "box"
+lo = [-4.5, -inf, 0.0]
+hi = [4.5, inf, 5.0]
+
+[faces]
+neg_x = "concrete"
+pos_x = "concrete"
+neg_y = "open"
+pos_y = "open"
+floor = "concrete"
+ceiling = "concrete"
+```
+
+#### Cabin Enclosure (`[cabin]` and `[cabin.faces]`)
+
+Interior boxes add an optional `[cabin]` section to model acoustic transmission through body panels and seals:
+
+```toml
+# The passenger compartment of a compact car, 1.45 x 2.0 x 1.2 m.
+# Surface shares and panel surface masses [kg/m^2] are estimates (steel 7850 kg/m^3, glass 2500 kg/m^3).
+kind = "box"
+lo = [-0.725, -1.4, 0.25]
+hi = [0.725, 0.6, 1.45]
+
+[faces]
+neg_x = [{ surface = "window_glass", share = 0.5 }, { surface = "plywood_panel", share = 0.5 }]
+pos_x = [{ surface = "window_glass", share = 0.5 }, { surface = "plywood_panel", share = 0.5 }]
+neg_y = [{ surface = "fabric_seats", share = 0.7 }, { surface = "window_glass", share = 0.3 }]
+pos_y = [{ surface = "window_glass", share = 0.5 }, { surface = "plywood_panel", share = 0.5 }]
+floor = [{ surface = "carpet_on_concrete", share = 0.5 }, { surface = "fabric_seats", share = 0.5 }]
+ceiling = "carpet_on_foam"
+
+[cabin]
+leak = 1.0e-4
+
+[cabin.faces]
+neg_x = [[0.6, 11.0], [0.4, 10.0]]
+pos_x = [[0.6, 11.0], [0.4, 10.0]]
+neg_y = [[0.5, 9.0], [0.5, 8.75]]
+pos_y = [[0.5, 12.0], [0.5, 12.5]]
+floor = [[0.5, 10.0], [0.5, 10.0]]
+ceiling = [[0.5, 9.0], [0.5, 9.0]]
+```
+
+- `[cabin].leak`: Fractional acoustic leak through seals and apertures.
+- `[cabin.faces]`: Per-face mass-law panel definitions with exactly two panels per face, formatted as `[[share_0, surface_mass_0], [share_1, surface_mass_1]]` (masses in $\text{kg/m}^2$).
+
+#### Validation & Selection
+
+- **Validation:** Unknown fields, unknown surface names, share arrays that do not sum to `1.0` (or contain invalid shares), non-open faces whose axis has an infinite bound, and cabin boxes with open faces or infinite bounds are rejected at load time. Boxes that fail to contain the listener (or, for non-cabin boxes, fail to contain the car's `tailpipes`, `intake`, and `block`) are rejected when resolving a `Listening` position.
+- **Default environment:** Where nothing chooses an environment, asphalt is used. A local `environments/asphalt.toml` that cannot be loaded is reported and the shipped one used as that default; choosing `asphalt` by name is then an error.
+- **CLI selection:** Pass `--env NAME|FILE` to select an environment by short name or explicit `.toml` path.
+- **Engine default:** Engines can declare a default listener and environment in `[listening]`.
+- **Desktop app:** Every discovered file in `environments/` is automatically listed in the desktop app selector.
+
+---
+
+### Render Files (`renders/<name>.toml`)
+
+Offline render presets live in `renders/<name>.toml` and describe an engine, acoustic setup, and scripted timeline of RPM/throttle segments:
+
+```toml
+engine = "../engines/bmw_s65.toml"
+exhaust = "stock"
+cell_mm = 20.0
+listen = "beside"
+environment = "asphalt"
+stems = false
+out = "pull.wav"
+
+[[segments]]
+type = "hold"
+seconds = 0.5
+rpm = 2000.0
+throttle = 1.0
+
+[[segments]]
+type = "ramp"
+seconds = 8.0
+rpm = [2000.0, 8400.0]
+throttle = [1.0, 1.0]
+
+[[segments]]
+type = "hold"
+seconds = 0.3
+rpm = 8400.0
+throttle = 1.0
+```
+
+- `engine`: Path to the engine `.toml` file. A relative path starts at the folder the render file is in.
+- `exhaust`: `"stock"` or `"straight"`.
+- `cell_mm`: Acoustic mesh cell size in millimetres, valid range `5.0..=100.0`.
+- `listen`: Optional listener preset name.
+- `environment`: Optional environment name or `.toml` file path, a relative path starting at the render file's folder.
+- `stems`: Boolean (default `false`) controlling stem output.
+- `out`: Optional output WAV file path, relative to the current working directory.
+- `[[segments]]`: Non-empty array of timeline segments, together at most 600 s:
+  - `type = "hold"` with `seconds`, `rpm`, and `throttle`.
+  - `type = "ramp"` with `seconds`, `rpm = [from, to]`, and `throttle = [from, to]`.
+
+#### Running Renders & Stem Output
+
+- **Precedence:** When running `pull --config FILE`, settings resolve in order: **CLI flags > render file > engine `[listening]`**.
+- **Segment conflicts:** `--seconds`, `--from`, and `--to` conflict with custom `--config` segments and cannot be combined with a render file that defines its own timeline.
+- **Per-source stems (`--stems DIR`):** Writes one stereo 32-bit float WAV per active source captured *before* the DC blocker, output gain, and clipper, plus `surroundings.wav` when applicable. `pull` then brings the stems to the level of its file, so their sum differs from it only by the DC blocker, the fade-in and the output stage.
 
 ---
 
