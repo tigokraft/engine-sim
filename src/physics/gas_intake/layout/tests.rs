@@ -1,6 +1,6 @@
-//! Part, pipe and join order, and the old habits listed in `layout.rs` (intake
-//! pipes always `Taper`), are fixed only for the move and may change once the
-//! comparison is deleted.
+//! Part, pipe and join order, and the rules listed in `layout.rs` (intake
+//! pipes always `Taper`). They are part of what is built, so changing one
+//! changes results.
 //!
 //! Wrong bodies these must catch:
 //!
@@ -657,7 +657,7 @@ fn filter_box_ahead_of_the_runners_airbox() {
     v.mouth(b(14), false);
 }
 
-// `ducts`: valves and runners by the table, lists as the old builder has them.
+// `ducts`: valves and runners by the table, lists in the order of the parts.
 #[test]
 fn ducts_go_by_the_table() {
     let gas = Gas::from(Ideal {

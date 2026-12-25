@@ -1,38 +1,76 @@
-//! An [`ExhaustSystem`] written out as a [`Layout`], and the built layout as
-//! the [`ExhaustDucts`] the rest of the exhaust uses.
+//! From [`ExhaustSystem`] geometry to ducts: the system written out as a
+//! [`Layout`], and the built layout as the [`ExhaustDucts`] the rest of the
+//! exhaust uses.
 //!
-//! It must build the very network [`build::build`](super::build::build)
-//! builds, so it follows that function and `build/muffler.rs` step by step,
-//! with a layout where they have a network. The old habits below belong here,
-//! none in [`pipework`](crate::physics::pipework).
+//! Each bank runs from one valved primary per cylinder through its collector,
+//! the run to the crossover, the turbine, any secondary pipes and the silencers
+//! to a tailpipe of its own with an open end. The crossover may instead sit
+//! behind the first few silencers, as one behind the catalysts does.
 //!
-//! # From the old calls to the layout
+//! What 1D gas dynamics does not have, and what stands in for it:
+//!
+//! - **Collector**: a chamber of the primaries' combined area times one primary
+//!   bore, then a duct tapering from that area to the outlet over the taper
+//!   length. A junction holds no momentum, so no pulse is carried past its
+//!   neighbours; see [`gas_junction`](crate::physics::gas_junction).
+//! - **H-pipe**: a tee on each bank and a balance duct of
+//!   [`BALANCE_PIPE_LENGTH`] between them.
+//! - **X-pipe**: the same two tees, joined by a duct of the window's area as
+//!   long as the opening's inertia, [`window_length`], or two cells where that
+//!   is longer. Each pipe runs straight on, so a pulse crosses the less the
+//!   higher its frequency.
+//! - **180-degree bundle**: one four-way chamber at the collector outlet, which
+//!   mixes the banks completely. Banks beyond the first two have no partner in
+//!   any crossover and run straight through.
+//! - **Turbine**: two cells at the housing's throat area. It restricts and
+//!   dumps the jet but takes no work out, and its scrolls are not told apart.
+//! - **Expansion chamber**: ducts of the chamber's area between sudden steps,
+//!   stages joined by one bore of pipe.
+//! - **Helmholtz chamber**: a neck duct into a cavity duct as long as the cube
+//!   root of its volume. `q` and `resonant_mix` are not used: the damping is
+//!   whatever the gas does.
+//! - **Absorptive silencer**: its core, exchanging gas with the packed annulus
+//!   round it through a resistance; see
+//!   [`gas_elements`](crate::physics::gas_elements). The Sabine absorption
+//!   coefficient is the linear path's and is not used here.
+//! - **Bend**: the pipe is as long as its centreline, and the bend's published
+//!   loss is taken from the flow along its arc; see
+//!   [`gas_elements`](crate::physics::gas_elements).
+//! - **Catalyst**: two cones and a duct of the substrate's open area with the
+//!   channels' resistance; see [`gas_elements`](crate::physics::gas_elements).
+//!   The channels' laminar friction is the element's, so the substrate has no
+//!   pipe wall friction or cooling of its own.
+//! - **Shared muffler**, the one both banks end in: each bank's pipe runs into
+//!   a perforated, packed tube inside the shell and empties into the common
+//!   chamber; each outlet leaves the chamber through a packed tube of its own
+//!   and ends in a tailpipe. The chamber is a duct along the box, so that waves
+//!   cross it, between two junctions where the tubes open into it. What the
+//!   tubes and their packing take up is taken off the volume.
+//! - **Open end**: a radiating mouth on the ambient pressure: the air outside
+//!   lengthens the pipe and takes the sound out of it.
+//!
+//! # The layout
 //!
 //! See [`pipework::build`](crate::physics::pipework::build) for the order a
-//! layout is built in.
+//! layout is built in; the order parts and joins are written in here is part of
+//! what is built.
 //!
-//! - A new duct is a new pipe, so pipes are added in the order the old ducts
-//!   are made. A stub, neck, cavity or link duct is made before the lead pipe a
-//!   tee may need after it.
-//! - `duct(length, from, to, _, t)` is a [`Profile::Taper`], even where
-//!   `from == to`. `shaped(section, _, t)` is [`Pipe::new`] of the section.
-//!   Both are filled with `{ temperature: t, burnt: 1.0 }`, and `t` is the
-//!   pipe's wall temperature too. Its wall is its shell's. A muffler's tubes
-//!   have no shell and get no wall: the old builder gives them none, and
-//!   [`Built`] does not carry it.
-//! - `join(a, b)` is a join of the two pipe ends, in the same order, `a` first.
-//! - `add_junction(volume, ports)` is a chamber with as many ports, port `k`
-//!   joined to the `k`th end; chambers are added in the order the junctions are
-//!   made. A tee's chamber is made when the duct after it is connected: port 1
-//!   the run coming in, 2 the branch, 3 the run going on.
-//! - `add_valve` is a valve part per cylinder, in the order of `banks`: side
-//!   exhaust, port 0, share 1, its `cylinder` the cylinder's `positions` entry.
+//! - Pipes are added along the way the gas goes. A stub, neck, cavity or link
+//!   pipe comes before the lead pipe a tee may need after it.
+//! - A plain pipe is a [`Profile::Taper`], even where both areas are the same.
+//!   A pipe given by sections is [`Pipe::new`] of the section. Both start
+//!   filled with burnt gas at one temperature, which is the pipe's wall
+//!   temperature too. Its wall is its shell's. A muffler's tubes have no shell
+//!   and get no wall, and [`Built`] does not carry it.
+//! - Chambers are added as the pipes after them are connected. A tee's port 1
+//!   is the run coming in, 2 the branch, 3 the run going on.
+//! - A valve part per cylinder, in the order of `banks`: side exhaust, port 0,
+//!   share 1, its `cylinder` the cylinder's `positions` entry.
 //! - A duct end left unconnected (stub and cavity) gets a [`Kind::Closed`].
 //! - A tailpipe's right end gets a mouth: flanged as `tailpipe_flanged`, entry
 //!   loss 0, radiating. Mouths are in the order of the ways out.
-//! - `add_bend` comes from the section's shape, `add_lining` from
-//!   `packing_depth` (set only where the depth is above 0), `add_monolith` from
-//!   `channel_diameter`, which is
+//! - Bends come from the section's shape, lining from `packing_depth` (set only
+//!   where the depth is above 0), the monolith from
 //!   [`channel_diameter`](crate::physics::gas_elements::channel_diameter)`(cells_per_square_inch,
 //!   open_area_ratio)` with the ratio as written, not clamped.
 //!
@@ -71,7 +109,7 @@
 //!   `volume * (1 - 2 * 0.15) / length`, between two chambers of
 //!   `0.15 * volume`: (the inlet tubes, then the duct) and (the duct, then the
 //!   outlet tubes). `max(outlets, 1)` ways leave it. A
-//!   second `SharedMuffler` is silently ignored, as the old builder does.
+//!   second `SharedMuffler` is silently ignored.
 //! - `Straight` adds nothing. A cut-out (`open_cutout && cutout_fitted`) drops
 //!   every silencer. `after_silencers` is at most the number before the muffler.
 //! - A silencer's pipes are filled at `cool`, a stated `Silencer::Pipe`'s too;
@@ -80,8 +118,10 @@
 //!
 //! # The table
 //!
-//! [`Row::station`] is what the old call passed; the catalyst's substrate has
-//! none, being left out of [`ExhaustDucts::ducts`].
+//! [`Row::station`]: `Primary` for the primaries; `Collector` for the
+//! collector, the turbine, the secondaries and a crossover ahead of the
+//! silencers; `Tail` for the rest. The catalyst's substrate has none, being
+//! left out of [`ExhaustDucts::ducts`].
 //!
 //! [`Row::share`] is `1 / (max(banks) + 1)` unless said here: muffler inlet
 //! tubes `1 / chains`, its chamber duct 1, its outlet tubes `1 / outlets`, and
@@ -113,11 +153,11 @@
 //!   banks no longer counted.
 //! - `diameter`: the duct's bore (`None`), except packing adds `2 * depth` and
 //!   the substrate's can is `bore(face)`.
-//! - `from`: the old `Builder.at`, which only some calls set. It is 0 for the
-//!   primaries. `append` and `run` set it to where the chain has got to (at
-//!   first the longest primary) and move the chain on by the length. Stubs,
-//!   necks, cavities and link ducts are made by `duct` alone and keep the last
-//!   value set, stale as it is. The 180 degree ducts and the muffler chamber set
+//! - `from`: a running start that only some pipes set. It is 0 for the
+//!   primaries. A pipe put on a chain sets it to where the chain has got to (at
+//!   first the longest primary) and moves the chain on by its length. Stubs,
+//!   necks, cavities and link ducts are on no chain and keep the last value
+//!   set, stale as it is. The 180 degree ducts and the muffler chamber set
 //!   it to the farther of the chains; the outlet tubes keep the chamber's, and
 //!   their ways start at `at + muffler.length + tube.length`.
 

@@ -1,38 +1,75 @@
-//! An [`IntakeSystem`] written out as a [`Layout`], and the built layout as the
-//! [`IntakeDucts`] the rest of the intake uses.
+//! From [`IntakeSystem`] geometry to ducts: the system written out as a
+//! [`Layout`], and the built layout as the [`IntakeDucts`] the rest of the
+//! intake uses.
 //!
-//! It must build the very network [`build::build`](super::build::build)
-//! builds, so it follows that function step by step, with a layout where it has
-//! a network; what is fitted where is described there. The old habits below
-//! belong here, none in [`pipework`](crate::physics::pipework).
+//! One runner per cylinder runs from a valve to an open trumpet, a plenum or an
+//! airbox. Every duct lies with its left end towards the valves, so
+//! flow positive along a duct is flow towards the atmosphere.
 //!
-//! # From the old calls to the layout
+//! - **Individual bodies**: a plate near the outer end of each runner,
+//!   [`STUB_CELLS`] of pipe short of it. With no airbox each runner is its own
+//!   trumpet on open air; a snorkel without an airbox has nothing to feed and is
+//!   not built. The plenum volume belongs to a single body and is not built.
+//! - **Individual bodies behind an airbox**: the box is a duct of its own area
+//!   and length, closed at the far end, with a small chamber where each
+//!   cylinder's place along its bank lies and the inlet at the other end. A
+//!   place is the cylinder's rank by number on its bank, the first nearest the
+//!   inlet; the places are [`bore_spacing`](build) apart and centred in the box,
+//!   and the banks share them, the block recording no stagger between them. A
+//!   chamber is the slice of box one runner bore long, so that with the duct
+//!   between them the volume stays the box's. A duct at either end of the box
+//!   shorter than [`MERGE_CELLS`] is not built: its volume goes to the chamber
+//!   beside it, the duct being too short to carry a wave and its small cells
+//!   setting the substep of the whole network.
+//! - **Single body**: the runners open into the plenum, the plate follows it,
+//!   then the airbox and its inlet duct, whichever are fitted. With neither the
+//!   plate is the inlet, on a short pipe of its own bore.
+//! - **Filter box and tube**: the two go together. From the mouth the air then
+//!   passes the inlet duct, the box, the tube and the airbox, which is the
+//!   plenum: the duct along the banks behind individual bodies, the volume
+//!   upstream of a single one. Without an inlet duct the box's outer half is
+//!   the duct to the open air.
+//! - **Airbox without an inlet duct**: a box open over its whole section is a
+//!   pipe, so behind individual bodies its inlet end opens on the air, and
+//!   behind a single body it is built as the duct to the open air.
+//! - **Filter**: fitted with an airbox, the resistive sheet of
+//!   [`intake_voice`](crate::audio::intake_voice) at the box's section, on the
+//!   inlet side of the box. With a filter box it is at that box's section,
+//!   between two ducts of half its length each. All the engine's air passes it.
+//! - **Plenums**: a boosted engine's, and a single body's, have a volume and no
+//!   length, so each is one chamber that everything opens into.
+//! - **Forced induction**: nothing ahead of the compressor is built. The plate
+//!   draws from a boundary held at the compressor's outlet pressure and
+//!   temperature, so there is no mouth, and the airbox, filter box, tube and
+//!   inlet duct are all left out.
+//! - **Open end**: a mouth in the open air is as long as the pipe, looks into
+//!   the ambient pressure through its radiation load, which stands for the end
+//!   correction, and what comes in loses [`ENTRY_LOSS`] dynamic heads, or
+//!   [`FLARED_ENTRY_LOSS`] at a trumpet. A mouth inside a box is a plain join,
+//!   with neither.
+//!
+//! # The layout
 //!
 //! See [`pipework::build`](crate::physics::pipework::build) for the order a
-//! layout is built in.
+//! layout is built in; the order parts and joins are written in here is part of
+//! what is built.
 //!
-//! - `duct(length, area, ..)` is a pipe, in the order the ducts are made, and
-//!   always a [`Profile::Taper`] with both areas `area`: the old intake reads a
-//!   section's `length`, `area` and wall temperature and ignores its shape. Its
-//!   fill is `{ temperature: ambient.temperature, burnt: 0.0 }`. Its wall is
-//!   `None`: the old builder reads no section's wall, and [`Built`] does not
-//!   carry it.
+//! - Every duct is a [`Profile::Taper`] with both areas its section's `area`:
+//!   of a section only its `length`, `area` and wall temperature are read, its
+//!   shape is ignored. It starts filled with fresh gas at the ambient
+//!   temperature, and has no wall, which [`Built`] does not carry.
 //! - A duct's left end is its `a`, towards the valves.
-//! - `join(a, b)` is a join in the same order, `a` first: a filter box's and
-//!   inlet's own joins come before the join of what leads to them.
-//! - `add_junction(volume, ports)` is a chamber with as many ports, port `k`
-//!   joined to the `k`th end; chambers are added in the order the junctions are
-//!   made, so an airbox's from the far end to the inlet.
-//! - `add_restriction(a, b)` is a restriction with `a` on its `a`, added in the
-//!   order made: the runners' plates, then the filter. A plate is
+//! - A filter box's and inlet's own joins come before the join of what leads to
+//!   them.
+//! - An airbox's chambers are added from the far end to the inlet.
+//! - Restrictions are added runners' plates first, then the filter. A plate is
 //!   [`Control::Throttle`] with no resistance, its area `pi bore^2 / 4` of the
-//!   throttle's bore, not the runner's: each individual body's too. A filter is `Fixed(1.0)` at its box's
-//!   area with resistance `FILTER_MEDIUM_RAYLS / (FILTER_PLEAT_RATIO * area)`;
-//!   the box is the filter box where it and its tube are fitted, else the
-//!   airbox. A restriction the old code never sets has resistance 0.
-//! - `open(duct, flanged)` is a radiating mouth on the right end, flanged as
-//!   `trumpet_flanged`, entry loss [`FLARED_ENTRY_LOSS`] if flanged else
-//!   [`ENTRY_LOSS`].
+//!   throttle's bore, not the runner's: each individual body's too. A filter is
+//!   `Fixed(1.0)` at its box's area with resistance
+//!   `FILTER_MEDIUM_RAYLS / (FILTER_PLEAT_RATIO * area)`; the box is the filter
+//!   box where it and its tube are fitted, else the airbox.
+//! - A radiating mouth is flanged as `trumpet_flanged`, entry loss
+//!   [`FLARED_ENTRY_LOSS`] if flanged else [`ENTRY_LOSS`].
 //! - A compressor's boundary is a [`Kind::Supply`] at the ambient pressure and
 //!   temperature, on the right end.
 //! - The left end of the airbox duct at the closed end, where one is built,
@@ -47,8 +84,7 @@
 //!
 //! # The table
 //!
-//! Every pipe has its share and wall temperature, as the old `duct` calls pass
-//! them: runners and their stubs `1 / cylinders`; the airbox duct at the closed
+//! Every pipe has its share and wall temperature: runners and their stubs `1 / cylinders`; the airbox duct at the closed
 //! end 0; an airbox duct between places the share of cylinders whose place is
 //! farther from the inlet; every other duct 1. A pipe's wall temperature is its
 //! section's (the filter box's for both halves of it), or `warm`.
@@ -321,7 +357,9 @@ impl Parts {
     }
 }
 
-/// The layout of `intake`, with the arguments of the old builder.
+/// The layout of `intake` for the cylinders of `firing`, their runners taken
+/// from the geometry in cylinder order and their places along a bank
+/// `bore_spacing` metres apart. With `forced` the engine is boosted.
 pub fn layout(
     intake: &IntakeSystem,
     firing: &FiringOrder,
@@ -520,7 +558,7 @@ pub fn layout(
     )
 }
 
-/// The network of `intake`, with the arguments of the old builder:
+/// The network of `intake`, with the arguments of [`layout`] and the gas:
 /// [`layout`], built and read back by [`ducts`].
 pub fn build(
     intake: &IntakeSystem,

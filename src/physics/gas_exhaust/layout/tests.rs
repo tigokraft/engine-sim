@@ -1,7 +1,6 @@
-//! Part, pipe and join order, and the old habits listed in `layout.rs` (stale
+//! Part, pipe and join order, and the oddities listed in `layout.rs` (stale
 //! `from`, channel width from the unclamped ratio, `Silencer::Pipe` filled at
-//! `cool`), are fixed only for the move and may change once the comparison is
-//! deleted.
+//! `cool`). They are part of what is built, so changing one changes results.
 //!
 //! Wrong bodies these must catch:
 //!
@@ -170,7 +169,7 @@ fn view(e: &ExhaustSystem, banks: &[usize], positions: &[usize], open: bool) -> 
     v
 }
 
-/// A straight duct the old builder made from two areas.
+/// A straight duct between two areas.
 fn taper(length: f64, area_a: f64, area_b: f64) -> Profile {
     Profile::Taper {
         length,
