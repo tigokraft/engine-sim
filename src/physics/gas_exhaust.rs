@@ -1,7 +1,7 @@
 //! The exhaust of a whole engine as one [`GasNetwork`](super::gas_junction::GasNetwork),
 //! with every cylinder its own gas reservoir while its exhaust valve is open.
 //!
-//! [`build`] turns an [`ExhaustSystem`](super::plumbing::ExhaustSystem) into
+//! [`layout`] turns an [`ExhaustSystem`](super::plumbing::ExhaustSystem) into
 //! ducts, joints, junctions and valves. [`GasExhaust`] turns the crank and
 //! runs them: each cylinder starts at EVO from the state the cylinder solver
 //! gives ([`frame`]), its volume follows the slider-crank, its valve area the
@@ -21,7 +21,6 @@ use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::thermal::{gas_film_coefficient, EXHAUST_VISCOSITY};
 use crate::physics::thermodynamics::ValveEvent;
 
-pub mod build;
 pub mod ducts;
 pub mod frame;
 pub mod jet;

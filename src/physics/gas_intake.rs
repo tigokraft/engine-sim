@@ -2,7 +2,7 @@
 //! [`GasNetwork`](super::gas_junction::GasNetwork), with every cylinder its own
 //! gas reservoir while its intake valve is open.
 //!
-//! [`build`] turns an [`IntakeSystem`](super::plumbing::IntakeSystem) into
+//! [`layout`] turns an [`IntakeSystem`](super::plumbing::IntakeSystem) into
 //! ducts, chambers, plates, filters and valves. [`GasIntake`] turns the crank
 //! and runs them: each cylinder starts at IVO from the state the cylinder
 //! solver gives, its volume follows the slider-crank, its valve area the cam at
@@ -25,7 +25,6 @@ use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::thermal::gas_film_coefficient;
 use crate::physics::thermodynamics::ValveEvent;
 
-pub mod build;
 pub mod ducts;
 pub mod layout;
 
