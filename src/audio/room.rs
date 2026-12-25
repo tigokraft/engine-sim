@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Deserialize;
 
@@ -27,12 +28,25 @@ pub type Spectrum = [f32; BANDS];
 
 /// Resolves a data file by direct `.toml` path, local `<dir>/<name>.toml`, or
 /// the crate's shipped `<dir>/<name>.toml`.
+///
+/// Says so, once per file, when the local one stands in for a shipped one. Data
+/// files are loaded while a synth is set up, never from the audio callback.
 pub(crate) fn resolve_data_file(dir: &str, name: &str) -> PathBuf {
     if name.ends_with(".toml") {
         return PathBuf::from(name);
     }
     let local = Path::new(dir).join(format!("{name}.toml"));
     if local.exists() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join(&local);
+        // In the repository itself the two are one file.
+        let replaces = matches!(
+            (local.canonicalize(), shipped.canonicalize()),
+            (Ok(a), Ok(b)) if a != b
+        );
+        static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        if replaces && TOLD.lock().is_ok_and(|mut told| told.insert(local.clone())) {
+            eprintln!("{} replaces the shipped file", local.display());
+        }
         local
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(local)
