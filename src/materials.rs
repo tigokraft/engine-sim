@@ -177,6 +177,12 @@ mod tests {
         let text =
             fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("engines/bmw_s65.toml"))
                 .unwrap();
+        // Without the walls the file states, so that the test states its own.
+        let text: String = text
+            .lines()
+            .filter(|line| !line.starts_with("wall_"))
+            .map(|line| format!("{line}\n"))
+            .collect();
         let with = |fields: &str| {
             let tail = format!("[exhaust.tailpipe]\n{fields}\n");
             EnginePreset::from_toml(&text.replace("[exhaust.tailpipe]\n", &tail))
