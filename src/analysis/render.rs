@@ -85,6 +85,8 @@ pub struct RenderPlan<'a> {
     /// Whether the car's body stands around the engine, as a listener beside
     /// the car has it. A comparison of sources renders without.
     pub car_around_engine: bool,
+    /// Whether to capture per-source pre-nonlinear stems alongside the mix.
+    pub stems: bool,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -101,6 +103,7 @@ impl<'a> RenderPlan<'a> {
             walls: true,
             mix: (1.0, 1.0),
             car_around_engine: true,
+            stems: false,
         }
     }
 
@@ -144,6 +147,12 @@ impl<'a> RenderPlan<'a> {
     /// Renders the engine on the bench, with no car around it.
     pub fn without_car_body(mut self) -> Self {
         self.car_around_engine = false;
+        self
+    }
+
+    /// Captures per-source stereo stems and the summed pre-nonlinear bus.
+    pub fn with_stems(mut self, enabled: bool) -> Self {
+        self.stems = enabled;
         self
     }
 
@@ -213,6 +222,23 @@ impl<'a> RenderPlan<'a> {
         let mut samples = Vec::with_capacity(steps * frames_per_step * CHANNELS);
         let mut chunk = vec![0.0f32; frames_per_step * CHANNELS];
         let mut speeds = Vec::with_capacity(steps + 1);
+        let stem_names: Vec<String> = if self.stems {
+            synth
+                .source_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut stem_buffers: Vec<Vec<f32>> = (0..stem_names.len())
+            .map(|_| Vec::with_capacity(steps * frames_per_step * CHANNELS))
+            .collect();
+        let mut pre_nonlinear_mix: Vec<f32> = if self.stems {
+            Vec::with_capacity(steps * frames_per_step * CHANNELS)
+        } else {
+            Vec::new()
+        };
 
         let started = Instant::now();
         let mut synth_seconds = 0.0f64;
@@ -231,7 +257,16 @@ impl<'a> RenderPlan<'a> {
             synth.update_gas_exhaust(&block);
 
             let entered = Instant::now();
-            synth.render(&mut chunk, CHANNELS);
+            if self.stems {
+                synth.render_with_stems(
+                    &mut chunk,
+                    CHANNELS,
+                    &mut stem_buffers,
+                    &mut pre_nonlinear_mix,
+                );
+            } else {
+                synth.render(&mut chunk, CHANNELS);
+            }
             synth_seconds += entered.elapsed().as_secs_f64();
 
             samples.extend_from_slice(&chunk);
@@ -254,6 +289,8 @@ impl<'a> RenderPlan<'a> {
                 wall_seconds,
                 synth_seconds,
             },
+            stems: stem_names.into_iter().zip(stem_buffers).collect(),
+            pre_nonlinear_mix,
         }
     }
 }
@@ -311,6 +348,10 @@ pub struct Render {
     pub rpm: RpmCurve,
     /// What the render cost.
     pub cost: RenderCost,
+    /// Per-source pre-nonlinear stereo stems, empty unless `RenderPlan::stems` was set.
+    pub stems: Vec<(String, Vec<f32>)>,
+    /// Summed stereo mix before DC blocking, master gain, and clipping.
+    pub pre_nonlinear_mix: Vec<f32>,
 }
 
 impl Render {
@@ -340,6 +381,29 @@ impl Render {
             self.channels as u16,
             self.sample_rate as u32,
         )
+    }
+
+    /// Writes each captured stem and `pre_nonlinear_mix.wav` into `dir`.
+    pub fn write_stems(&self, dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("creating stem directory {}", dir.display()))?;
+        for (name, buf) in &self.stems {
+            write_wav(
+                &dir.join(format!("{name}.wav")),
+                buf,
+                CHANNELS as u16,
+                self.sample_rate as u32,
+            )?;
+        }
+        if !self.pre_nonlinear_mix.is_empty() {
+            write_wav(
+                &dir.join("pre_nonlinear_mix.wav"),
+                &self.pre_nonlinear_mix,
+                CHANNELS as u16,
+                self.sample_rate as u32,
+            )?;
+        }
+        Ok(())
     }
 
     /// Measures what distinguishes clean output from a glitchy one.
@@ -758,6 +822,8 @@ mod tests {
                 wall_seconds: 1.0,
                 synth_seconds: 0.5,
             },
+            stems: Vec::new(),
+            pre_nonlinear_mix: Vec::new(),
         };
         assert_eq!(render.mono(), vec![0.5, 0.5]);
         assert!((render.cost.synth_core_load() - 0.5).abs() < 1e-12);

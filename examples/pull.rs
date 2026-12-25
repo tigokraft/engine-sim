@@ -16,6 +16,7 @@
 //! - `--to RPM` — speed it ends at (default the engine's redline)
 //! - `--cell-mm L` — cell length of the gas solver, 5 to 100 (default 20)
 //! - `--out FILE` — the WAV written (default `pull.wav`)
+//! - `--stems DIR` — write pre-nonlinear per-source stems and `pre_nonlinear_mix.wav` into `DIR`
 //! - `--listen NAME|x,y,z`, `--env NAME|FILE` — where it is heard from, and in what
 //!
 //! The render time printed is the wall clock of the render alone, warming the
@@ -37,7 +38,7 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::gas_exhaust::build::Grid;
 
 const USAGE: &str = "pull [<engine file>] [--config FILE] [--straight] [--seconds S] \
-                     [--from RPM] [--to RPM] [--cell-mm L] [--out FILE] \
+                     [--from RPM] [--to RPM] [--cell-mm L] [--out FILE] [--stems DIR] \
                      [--listen NAME|x,y,z] [--env NAME|FILE]";
 /// Seconds held at the start speed before the ramp, and at the end speed after.
 const HOLD: (f64, f64) = (0.5, 0.3);
@@ -72,6 +73,7 @@ fn main() -> Result<()> {
     let mut cli_to: Option<f64> = None;
     let mut cli_cell_mm: Option<f64> = None;
     let mut cli_out: Option<String> = None;
+    let mut cli_stems: Option<String> = None;
     let mut cli_listen: Option<ListeningPosition> = None;
     let mut cli_env: Option<AcousticEnvironment> = None;
 
@@ -85,6 +87,7 @@ fn main() -> Result<()> {
             "--to" => cli_to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
             "--cell-mm" => cli_cell_mm = Some(number(&mut args, "--cell-mm", 5.0..=100.0)?),
             "--out" => cli_out = Some(args.next().context("--out needs a file")?),
+            "--stems" => cli_stems = Some(args.next().context("--stems needs a directory")?),
             "--listen" => {
                 cli_listen = Some(args.next().context("--listen needs a value")?.parse()?)
             }
@@ -152,6 +155,17 @@ fn main() -> Result<()> {
     let out = cli_out
         .or_else(|| config.as_ref().and_then(|c| c.out.clone()))
         .unwrap_or_else(|| String::from("pull.wav"));
+    let stems_dir = cli_stems.or_else(|| {
+        if config.as_ref().is_some_and(|c| c.stems) {
+            let stem = Path::new(&out)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("pull");
+            Some(format!("{stem}_stems"))
+        } else {
+            None
+        }
+    });
 
     let (script, speed_line) = if let Some(cfg) = &config {
         let name = cli_config.as_deref().unwrap_or("pull");
@@ -185,7 +199,8 @@ fn main() -> Result<()> {
         .with_gas_exhaust(Grid {
             cell_length: cell_mm * 1e-3,
             ..Grid::default()
-        });
+        })
+        .with_stems(stems_dir.is_some());
     let exhaust = if case == Case::Shipped {
         "shipped"
     } else {
@@ -199,6 +214,10 @@ fn main() -> Result<()> {
     let render = plan.render();
     let took = started.elapsed().as_secs_f64();
     render.write_wav(Path::new(&out))?;
+    if let Some(dir) = &stems_dir {
+        render.write_stems(Path::new(dir))?;
+        println!("stems             {dir} ({} files)", render.stems.len());
+    }
     let report = render.continuity();
 
     println!("file              {out}");
