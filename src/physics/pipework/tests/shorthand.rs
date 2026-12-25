@@ -125,12 +125,14 @@ fn a_catalyst_is_a_substrate_between_two_cones() {
         ..Wall::standard()
     });
     substrate.wall = wall;
+    // Apart from the fill's 600 K, so that the cones cannot swap the two.
+    substrate.wall_temperature = 700.0;
     let ends = l.catalyst("c", 2e-3, 0.08, 9e-3, substrate);
     assert_eq!(l.parts.len(), 3);
     let cone = |a, b| {
         Kind::Pipe(Pipe {
             wall,
-            ..Pipe::taper(0.08, a, b, 600.0, FILL)
+            ..Pipe::taper(0.08, a, b, 700.0, FILL)
         })
     };
     assert_eq!(l.parts[0].kind, cone(2e-3, 9e-3));
