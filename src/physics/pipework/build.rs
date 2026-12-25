@@ -88,6 +88,8 @@ pub struct BuiltRestriction {
     pub control: Control,
     /// Flow area fully open [m^2].
     pub area: f64,
+    /// Pressure dropped per volume flow [Pa s/m^3].
+    pub resistance: f64,
     /// The network's restriction.
     pub id: usize,
 }
