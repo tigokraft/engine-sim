@@ -17,7 +17,9 @@
 //! - `duct(length, from, to, _, t)` is a [`Profile::Taper`], even where
 //!   `from == to`. `shaped(section, _, t)` is [`Pipe::new`] of the section.
 //!   Both are filled with `{ temperature: t, burnt: 1.0 }`, and `t` is the
-//!   pipe's wall temperature too. Its wall is its shell's.
+//!   pipe's wall temperature too. Its wall is its shell's. A muffler's tubes
+//!   have no shell and get no wall: the old builder gives them none, and
+//!   [`Built`] does not carry it.
 //! - `join(a, b)` is a join of the two pipe ends, in the same order, `a` first.
 //! - `add_junction(volume, ports)` is a chamber with as many ports, port `k`
 //!   joined to the `k`th end; chambers are added in the order the junctions are
@@ -49,6 +51,9 @@
 //!   `max(taper_length, cell)`.
 //! - Tee: chamber `run * bore(run)`; where the chain already ends in more than
 //!   one end, first a pipe of length `bore(run)` and area `run`.
+//! - Crossover position, where above 0: a pipe of length `position` and area
+//!   `outlet` on every chain, ahead of the link, even where nothing is linked.
+//! - A link or a 180 degree chamber joins banks 0 and 1 only, and needs both.
 //! - H-pipe: link of `BALANCE_PIPE_LENGTH`. X-pipe: of area `window_area` or
 //!   `outlet`, length `max(window_length(area), 2 * cell)`. Each bank then has
 //!   a pipe of `bore(outlet)` beyond its tee.
