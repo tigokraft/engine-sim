@@ -158,16 +158,24 @@ fn a_side_changes_lobe_only_while_both_lobes_are_shut() {
             let theta = deg(f64::from(degree));
             let (mut valves, mut on_high) = (from, [on; 2]);
             fitted.change(&mut valves, &mut on_high, theta);
+            let target = if on { low } else { high };
             let sides = [
-                (from.intake, valves.intake, on_high[0]),
-                (from.exhaust, valves.exhaust, on_high[1]),
+                (from.intake, valves.intake, on_high[0], target.intake),
+                (from.exhaust, valves.exhaust, on_high[1], target.exhaust),
             ];
-            for (side, (before, after, now)) in sides.into_iter().enumerate() {
+            for (side, (before, after, now, wanted)) in sides.into_iter().enumerate() {
                 if now == on {
                     assert_eq!(before, after);
                 } else {
                     assert_eq!(before.lift(theta), 0.0, "{degree}");
                     assert_eq!(after.lift(theta), 0.0, "{degree}");
+                    assert!((after.duration - wanted.duration).abs() < 1e-12, "{degree}");
+                    assert!((after.max_lift - wanted.max_lift).abs() < 1e-12, "{degree}");
+                    assert!((after.open_angle - wanted.open_angle).abs() < 1e-12, "{degree}");
+                    assert_eq!(after.count, before.count);
+                    assert_eq!(after.diameter, before.diameter);
+                    assert_eq!(after.discharge_coefficient, before.discharge_coefficient);
+                    assert_eq!(after.ramp_fraction, before.ramp_fraction);
                     changed[side] += 1;
                 }
             }

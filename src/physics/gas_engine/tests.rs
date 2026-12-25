@@ -865,6 +865,17 @@ fn the_coupled_engine_switches_lobes_and_keeps_one_charge_a_cycle() {
                     let off = at[side] - deg(low[side]) - deg(ground);
                     assert!(off.abs() < 1e-9, "side {side}: {off} rad");
                 }
+                // High: 290 and 280 degrees at 0.012 m. Low: the S65's own
+                // 256 degrees at 0.0113 m intake and 0.011 m exhaust.
+                let (duration, lift) = if on_high {
+                    ([290.0, 280.0], [0.012, 0.012])
+                } else {
+                    ([256.0, 256.0], [0.0113, 0.011])
+                };
+                for (side, event) in [valves.intake, valves.exhaust].into_iter().enumerate() {
+                    assert!((event.duration - deg(duration[side])).abs() < 1e-12, "side {side}");
+                    assert!((event.max_lift - lift[side]).abs() < 1e-12, "side {side}");
+                }
             }
             // An engine built now stands on the block's lobes.
             let built = GasEngine::new(&block, RATE, Grid::default()).unwrap();
