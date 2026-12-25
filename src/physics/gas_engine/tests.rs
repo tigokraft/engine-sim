@@ -700,3 +700,30 @@ fn the_coupled_engine_turns_its_cams_to_the_blocks() {
     let [intake, exhaust] = at(&engine).map(f64::to_degrees);
     assert!((intake - 90.0).abs() < 1e-6 && (exhaust - 100.0).abs() < 1e-6);
 }
+
+/// Shutting the intake valve earlier keeps the charge a slow engine would push
+/// back out, and loses the charge a fast one is still ramming in.
+#[test]
+fn an_earlier_intake_closing_fills_a_slow_s65_more_and_a_fast_one_less() {
+    let at = |rpm: f64, centre: f64| {
+        let mut preset = s65();
+        preset.cam_phasing = None;
+        let valves = preset.model.valves;
+        let (intake, exhaust) = (deg(centre), valves.exhaust_centreline());
+        preset.model.valves =
+            valves.with_cam_timing(0.5 * (intake + exhaust), 0.5 * (exhaust - intake));
+        let mut block = preset.block(Environment::default());
+        for _ in 0..600 {
+            block.update(1.0 / 240.0, rpm);
+        }
+        let mut engine = engine(&block, RATE, rpm);
+        run(&mut engine, 12);
+        let filled = trapped(&engine);
+        filled.iter().sum::<f64>() / filled.len() as f64
+    };
+    for (rpm, sign) in [(2000.0, 1.0), (8300.0, -1.0)] {
+        let (early, late) = (at(rpm, 95.0), at(rpm, 125.0));
+        println!("{rpm}: early {early:.6e} kg, late {late:.6e} kg");
+        assert!(sign * (early / late - 1.0) > 0.01, "{rpm}");
+    }
+}

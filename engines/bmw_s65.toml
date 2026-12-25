@@ -40,8 +40,8 @@ rod_length = 0.1405      # [est]
 compression_ratio = 12.0 # [pub]
 reciprocating_mass = 0.63 # [BMW] 0.48 kg piston, pin and rings; [est] 0.15 kg of rod
 # Cams: [BMW] both 256 degrees, intake spread variable 72 to 130 degrees after
-# gas exchange TDC, exhaust 81 to 129 before it. The model has one fixed timing:
-# [est] 115 and 115, inside both ranges.
+# gas exchange TDC, exhaust 81 to 129 before it. The opening angles below are
+# where the cams stand before the control unit turns them: [est] 115 and 115.
 intake_open_deg = 707.0
 intake_duration_deg = 256.0
 intake_lift = 0.0113     # [est]
@@ -55,6 +55,39 @@ exhaust_diameter = 0.030 # [pub] 30 mm; 30.5 is also quoted
 exhaust_valves = 2       # [BMW]
 exhaust_discharge_coeff = 0.62 # [est]
 cam_aggressiveness = 0.4 # [est]
+
+# The double VANOS. Valve-to-piston clearance is not modelled, so nothing shows
+# that the engine could be run at every position here.
+#
+# Full load (load 0.7 and up) is computed, not published: for each speed the
+# positions of most brake torque that examples/cam_map.rs found on the coupled
+# engine, run on 2026-12-25 at daf160c, with spark and mixture as the control
+# unit set them. No published torque or power entered. Run it again after
+# anything that changes how the engine breathes or burns.
+#
+# Part load and idle (load 0.5 and down) are [est], not searched: both centres
+# at 115, spread wider than at full load below 8300 rpm, leaving 26 degrees of
+# overlap. A real engine parks them wider still for a stable idle, but this
+# model's S65 already hunts at 790 rpm and at 125 and 125 fell to the stall
+# speed. The row starts as high as 0.5 so that the hunting idle stays on it.
+# The exhaust gas recirculation a real calibration gets from overlap at part
+# load is left out.
+[cylinder.cam_phasing]
+intake_range_deg = [72.0, 130.0]  # [BMW] after TDC
+exhaust_range_deg = [81.0, 129.0] # [BMW] before TDC
+# [est] crank degrees per second: no figure for this engine was found; a vane
+# phaser on warm oil pressure crosses its range in a few tenths of a second.
+slew_deg_per_s = 200.0
+rpm = [1000, 2000, 3000, 3900, 5000, 6000, 7000, 8300]
+load = [0.5, 0.7]
+intake_deg = [
+    [115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0],
+    [106.8, 103.9, 95.2, 101.0, 89.4, 101.0, 106.8, 115.5],
+]
+exhaust_deg = [
+    [115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0],
+    [124.2, 124.2, 105.0, 119.4, 107.4, 109.8, 109.8, 112.2],
+]
 
 # The piston's crevices and compression rings, warm, all [est] and set before
 # the engine was run with them: typical lands and end gaps; the hot clearance is
