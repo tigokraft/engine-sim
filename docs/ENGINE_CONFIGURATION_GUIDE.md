@@ -698,7 +698,7 @@ facing   = [0.0, 1.0, 0.0]
 - `facing`: Optional `[x, y, z]` unit or direction vector along which the source radiates.
 - `area`: Optional radiating aperture area in $\text{m}^2$.
 
-**Validation:** Unknown source names, non-finite values (`NaN`, `inf`, `-inf`), zero-length `facing` vectors, and `area <= 0` are rejected at load time.
+**Validation:** Non-finite values (`NaN`, `inf`, `-inf`), zero-length `facing` vectors, and `area <= 0` are rejected at load time. Unknown source names are rejected when building the ungrouped synth (including offline renders).
 
 ---
 
@@ -716,7 +716,7 @@ absorption = [0.01, 0.01, 0.015, 0.02, 0.02, 0.02]
 - **Strict schema:** Surface files use `deny_unknown_fields`; any unrecognized key fails at load time.
 - **Source comments:** Keep a `# Source: ...` comment above `absorption` citing where the published coefficients came from.
 - **Lookup order:** When a surface name or path is referenced by an environment file, the loader resolves it in order:
-  1. Direct `.toml` path (if the string ends with `.toml` or points to an explicit file).
+  1. Direct `.toml` path (if the string ends with `.toml`).
   2. Local `surfaces/<name>.toml` (relative to the current working directory).
   3. Shipped `surfaces/<name>.toml` bundled with the repository.
 
@@ -816,11 +816,11 @@ ceiling = [[0.5, 9.0], [0.5, 9.0]]
 ```
 
 - `[cabin].leak`: Fractional acoustic leak through seals and apertures.
-- `[cabin.faces]`: Per-face mass-law panel definitions formatted as `[[share, surface_mass_kg_m2], ...]`.
+- `[cabin.faces]`: Per-face mass-law panel definitions with exactly two panels per face, formatted as `[[share_0, surface_mass_0], [share_1, surface_mass_1]]` (masses in $\text{kg/m}^2$).
 
 #### Validation & Selection
 
-- **Validation:** Unknown fields, unknown surface names, share arrays that do not sum to `1.0` (or contain invalid shares), non-open faces whose axis has an infinite bound, and boxes that fail to contain the listener (or fail to contain the car for non-cabin boxes) are rejected at load time.
+- **Validation:** Unknown fields, unknown surface names, share arrays that do not sum to `1.0` (or contain invalid shares), non-open faces whose axis has an infinite bound, and cabin boxes with open faces or infinite bounds are rejected at load time. Boxes that fail to contain the listener (or, for non-cabin boxes, fail to contain the car's `tailpipes`, `intake`, and `block`) are rejected when resolving a `Listening` position.
 - **CLI selection:** Pass `--env NAME|FILE` to select an environment by short name or explicit `.toml` path.
 - **Engine default:** Engines can declare a default listener and environment in `[listening]`.
 - **Desktop app:** Every discovered file in `environments/` is automatically listed in the desktop app selector.
