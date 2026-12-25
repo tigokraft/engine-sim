@@ -14,7 +14,7 @@
 #   [est]      estimate where no published value was found, with reason
 #
 # Key references:
-#   - LS7 specs:
+#   - LS7 specs (Summit Racing / OnAllCylinders / Hot Rod / Wikipedia):
 #     https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
 #     https://www.hotrod.com/how-to/ccrp-0807-custom-gm-ls7-engine
 #     https://en.wikipedia.org/wiki/General_Motors_LS-based_small-block_engine
@@ -30,22 +30,39 @@
 #     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
 #   - Stock LS7 intake manifold runner & plenum discussions:
 #     https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
-#     https://www.corvetteforum.com/forums/c6-scan-and-tune/4456277-msd-ls7-intake-volume-number.html
+#     https://forum.hptuners.com/showthread.php?52299-Intake-Manifold-Volume&p=388302
+#     https://www.speed-talk.com/forum/viewtopic.php?t=38667
 #     https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
 #   - C6 Z06 vehicle, drivetrain & aero specs:
 #     https://en.wikipedia.org/wiki/Chevrolet_Corvette_(C6)
 #     https://www.ultimatespecs.com/car-specs/Chevrolet/25330/Chevrolet-Corvette-C6-Z06.html
 #     https://www.encycarpedia.com/chevrolet/06-corvette-z06-coupe
-#     https://www.supercars.net/blog/2006-chevrolet-corvette-z06/
+#     https://en.wikipedia.org/wiki/Tremec_TR-6060_transmission
+#     https://en.wikipedia.org/wiki/Borg-Warner_T-56_transmission
 #     https://modifiedcorvettesonline.com/c6-06-11-z06-t56-transmission.html
 #     https://tech-racingcars.wikidot.com/aerodynamics
+#
+# Stock LS7 factory SAE certified rating (for reference; not used to tune):
+#   505 hp (377 kW) @ 6300 rpm, 470 lb-ft (637 Nm) @ 4800 rpm [GM]
+#   (Wikipedia notes 470 lb-ft; some later model-year/crate refs quote 475 lb-ft.)
+#   Approximate stock torque curve: ~385 lb-ft @ 2000, ~430 @ 3000, ~460 @ 4000,
+#   470 @ 4800 (peak), ~442 @ 6000, ~505 hp @ 6300 (peak), ~375 @ 7000 [pub].
+#
+# Stock LS7 camshaft (for reference only; replaced below by COMP 54-473-11):
+#   Duration @ 0.050 in: 210 deg intake / 230 deg exhaust, 120 deg LSA [GM]
+#   (GM Part 12638426: https://www.gmperformancemotor.com/parts/12638426.html;
+#    211 deg intake also appears in secondary write-ups).
+#   Valve lift with 1.8:1 rockers: sources differ slightly — 0.591 in
+#   (0.01501 m) both sides vs 0.593 in (0.01506 m) intake / 0.589 in
+#   (0.01496 m) exhaust. All use 1.8:1 LS7 rockers [GM].
 
 [identity]
 name = "GM LS7 (COMP 54-473-11, Straight Pipe)"
 note = "C6 Corvette Z06 7.0 L V8 with COMP Cams LSR 54-473-11 (247/263 @ 0.050), ARH Z06-06200300LSNC 2 in catless long-tube headers, 3 in X-pipe, and straight pipes to the bumper."
 
 [block]
-# 454 lb * 0.45359237 = 205.93 kg (458 lb also quoted) [GM]/[pub]
+# 454 lb (454 * 0.45359237 = 205.93 kg) dressed dry engine weight [GM]/[pub]
+# https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
 mass = 205.93
 # 4.400 in * 0.0254 = 0.11176 m [GM]
 bore_spacing = 0.11176
@@ -75,8 +92,16 @@ stroke = 0.1016
 rod_length = 0.154102
 # Stock LS7 static compression ratio 11.0:1 [GM]
 compression_ratio = 11.0
-# Piston 482 g + pin 132 g + rings 28 g [pub] + 155 g (1/3 of 464 g Ti rod) [est]
-reciprocating_mass = 0.797
+# Titanium connecting rod total: 464 g [pub]
+#   https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
+#   (That article lists the 464 g rod only, not piston, pin, or ring masses.)
+# Piston 483 g + pin 132 g + rings 28 g = 643 g [est] (builder forum scale weights,
+# not an official GM spec):
+#   https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4032957-ls7-rebuild-4.html
+#   https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/2208716-weight-of-stock-ls7-piston.html
+# Rod small-end share ~1/3 (155 g) reciprocating [est] (big/small-end split not published).
+# Total: 0.483 + 0.132 + 0.028 + 0.155 = 0.798 kg.
+reciprocating_mass = 0.798
 
 # --- Aftermarket camshaft: COMP Cams LSR Rectangular Port, Part #54-473-11 ---
 # Grind 297LRR HR14: adv 297/313 @ 0.006 in, 247/263 @ 0.050 in, lobe lift 0.367 in,
@@ -114,7 +139,11 @@ gap_discharge_coefficient = 0.65 # [est]
 
 [combustion]
 type = "Spark"
-# [pub] 24 deg BTDC idle spark timing (22-26 deg range for 246-248 deg LS7 cams)
+# [pub] Tuners commonly run ~22-26 deg BTDC idle spark timing (338-334 deg) for
+# 246-248 deg big cams in a C6 Z06 LS7 (stock is ~18-22 deg); 24 deg BTDC = 336 deg:
+# https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
+# Note: this 24 deg BTDC idle spark angle is used at every speed because the
+# config file allows only one spark_angle_deg value.
 spark_angle_deg = 336.0
 duration_deg = 52.0          # [est]
 efficiency_parameter = 5.0   # [est]
@@ -504,48 +533,68 @@ length = 0.10
 diameter = 0.0898
 
 # --- Intake: stock C6 Z06 LS7 composite cross-ram manifold, 90 mm TB, airbox ---
+# Sources:
+#   Plenum volume ~692 in^3 (692 * 0.0254^3 = 0.01134 m^3) [pub] (weak source:
+#   forum post quoting stock LS7 manifold volume, not a GM drawing):
+#     https://forum.hptuners.com/showthread.php?52299-Intake-Manifold-Volume&p=388302
+#
+#   Combined runner length (valve to plenum opening; simulator has no separate
+#   head port, so both parts must be summed):
+#     Manifold runner: ~7.0 in (0.1778 m) [corvetteforum]; 7.5 in and 8.5 in also cited
+#       https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/4192199-hpr-468-ls7-wcch-brodix-br7-heads-and-g1pro-custom-billet-intake-build-18.html
+#     Head intake port centerline (castings 12578449/12578452): 5.628 in (0.1430 m)
+#       https://www.speed-talk.com/forum/viewtopic.php?t=38667
+#     Sum: 7.0 + 5.628 = 12.628 in = 0.3208 m [est] (both parts are forum figures,
+#     not GM drawings, so total length is marked [est]).
+#
+#   Diameter check across the full 0.3208 m length:
+#     Head port mean CSA: 259 cc [GM] / 0.1430 m = 18.12 cm^2 (2.81 in^2) => D_eq = 0.04803 m
+#     Port flange / manifold CSA: 3.15 in^2 (20.32 cm^2) => D_eq = 0.05087 m [ls1tech]
+#       https://ls1tech.com/forums/generation-iv-internal-engine/767622-intake-port-area-not-volume-lsx-heads.html
+#     Length-weighted mean over 0.1430 m port + 0.1778 m manifold:
+#       3.00 in^2 (19.34 cm^2) => D_eq = 0.04962 m (rounded 0.0496 m) [est].
 [intake]
-plenum_volume = 0.01134        # [pub] 692 in^3 composite plenum
-trumpet_flanged = true         # [est]
+plenum_volume = 0.01134        # [pub] 692 in^3 stock plenum (weak forum source)
+trumpet_flanged = true         # [est] radiused bellmouths inside composite plenum
 
 [[intake.runners]]
-length = 0.178                 # [pub] ~7.0 in
-diameter = 0.05087             # [pub] equiv. diam of 3.15 in^2 port area
-temperature = 310.0            # [est]
+length = 0.3208                # [est] 0.1430 m head port + 0.1778 m manifold runner
+diameter = 0.0496              # [est] weighted mean D_eq over port + runner (3.00 in^2)
+temperature = 310.0            # [est] warm composite intake runner
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [[intake.runners]]
-length = 0.178
-diameter = 0.05087
+length = 0.3208
+diameter = 0.0496
 temperature = 310.0
 
 [intake.throttle]
@@ -624,6 +673,10 @@ cabin_front = 0.40             # [est]
 cabin_rear = -1.05             # [est]
 cabin_width = 1.42             # [est]
 
+# MM6 TREMEC TR-6060 / T-56 6-speed & 3.42 differential [GM]/[pub]:
+#   https://en.wikipedia.org/wiki/Tremec_TR-6060_transmission
+#   https://en.wikipedia.org/wiki/Borg-Warner_T-56_transmission
+#   https://modifiedcorvettesonline.com/c6-06-11-z06-t56-transmission.html
 [driveline.gearbox]
 ratios = [2.66, 1.78, 1.30, 1.00, 0.74, 0.50]
 final_drive = 3.42
