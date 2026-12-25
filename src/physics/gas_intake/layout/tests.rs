@@ -279,7 +279,6 @@ fn mouth(flanged: bool) -> Mouth {
 
 // Temporary: it needs the old builder, and goes with it.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn every_case_builds_as_the_old_builder_does() {
     let mut cases = 0;
     let mut wrong = Vec::new();
@@ -330,7 +329,6 @@ fn plenum(volume: f64) -> (f64, Vec<Spot>, Role) {
 
 // Runners taken in turn, valves by firing place, the outer pipe as the inlet.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn single_body_alone() {
     let mut i = single();
     i.runners = vec![R0, R1];
@@ -361,7 +359,6 @@ fn single_body_alone() {
 
 // The stock runner and the least plenum.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn nothing_stated() {
     let mut i = single();
     i.runners.clear();
@@ -378,7 +375,6 @@ fn nothing_stated() {
 
 // An airbox alone is the duct to the open air, with the filter a stub along.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn airbox_alone_behind_a_single_body() {
     let mut i = single();
     i.airbox = Some(AIRBOX);
@@ -403,7 +399,6 @@ fn airbox_alone_behind_a_single_body() {
 // Airbox as a volume, the inlet duct with the filter in it. A filter box with
 // no tube is not fitted.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn airbox_and_inlet_duct() {
     let mut i = single();
     i.airbox = Some(AIRBOX);
@@ -424,7 +419,6 @@ fn airbox_and_inlet_duct() {
 
 // An inlet duct alone: no filter.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn inlet_duct_alone() {
     let mut i = single();
     i.snorkel = Some(SNORKEL);
@@ -440,7 +434,6 @@ fn inlet_duct_alone() {
 
 // Mouth, inlet duct, half box, filter, half box, tube, airbox.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn filter_box_tract() {
     let mut i = single();
     i.airbox = Some(AIRBOX);
@@ -474,7 +467,6 @@ fn filter_box_tract() {
 }
 
 #[test]
-#[ignore = "piece: intake-layout"]
 fn filter_box_without_an_airbox() {
     let mut i = single();
     i.snorkel = Some(SNORKEL);
@@ -490,7 +482,6 @@ fn filter_box_without_an_airbox() {
 
 // A boosted single body draws from the compressor: nothing ahead is built.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn boosted_single_body() {
     let mut i = single();
     i.airbox = Some(AIRBOX);
@@ -510,7 +501,6 @@ fn boosted_single_body() {
 
 // Each runner its own trumpet; the inlet duct feeds nothing and is left out.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn open_trumpets() {
     let short = PipeSection::new(0.1, 1.2e-3, 320.0);
     let mut i = individual();
@@ -560,7 +550,6 @@ fn plates() -> Vec<([Spot; 2], f64)> {
 }
 
 #[test]
-#[ignore = "piece: intake-layout"]
 fn boosted_individual_bodies() {
     let mut i = individual();
     i.runners = vec![R0, R1];
@@ -595,7 +584,6 @@ fn long_end() -> f64 {
 
 // Places by number along each bank; the open box's inlet end breathes.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn runners_along_an_airbox() {
     let mut i = individual();
     i.airbox = Some(LONG_BOX);
@@ -631,7 +619,6 @@ fn runners_along_an_airbox() {
 
 // A box shorter than its row: places spread over it, both ends merged.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn short_ends_go_to_the_chambers() {
     let mut i = individual();
     i.runners = vec![R0, R1];
@@ -675,7 +662,6 @@ fn short_ends_go_to_the_chambers() {
 }
 
 #[test]
-#[ignore = "piece: intake-layout"]
 fn filter_box_ahead_of_the_runners_airbox() {
     let mut i = individual();
     i.airbox = Some(LONG_BOX);
@@ -707,7 +693,6 @@ fn filter_box_ahead_of_the_runners_airbox() {
 
 // `ducts`: valves and runners by the table, lists as the old builder has them.
 #[test]
-#[ignore = "piece: intake-layout"]
 fn ducts_go_by_the_table() {
     let gas = Gas::from(Ideal {
         gamma: 1.4,
