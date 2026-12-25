@@ -761,3 +761,16 @@ fn a_bare_bent_pipe_gets_its_bend() {
     by_hand.add_bend(id, bends[0]);
     same(&built.network, &by_hand);
 }
+
+#[test]
+fn a_pipe_is_cut_into_the_nearest_number_of_cells() {
+    // 0.205 / 0.020 = 10.25, so 10 cells; 0.215 / 0.020 = 10.75, so 11.
+    for (length, cells) in [(0.205, 10), (0.215, 11)] {
+        let mut l = Layout::default();
+        l.pipe("pipe", pipe(length, 0.04, HOT));
+        closed(&mut l, "pipe.a");
+        closed(&mut l, "pipe.b");
+        let built = built(&l, 1);
+        assert_eq!(built.network.duct(0).cells(), cells, "{length} m");
+    }
+}
