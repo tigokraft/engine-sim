@@ -31,6 +31,7 @@ use crate::audio::{
     SnapshotSource, SynthConfig, WastegateVoicing,
 };
 use crate::environment::Environment;
+use crate::physics::cam::CamPhasing;
 use crate::physics::compressor::FrameSize;
 use crate::physics::control::{IdleGovernor, IdleHunt, LimiterCut, LimiterMode, Starter};
 use crate::physics::cylinder::{default_float_rpm, deg, CylinderGeometry};
@@ -155,6 +156,9 @@ pub struct EnginePreset {
     /// recover from a WOT lift at all, on a plant with more cam overlap and
     /// less flywheel to damp it. See [`IdleGovernor`].
     pub idle_governor: IdleGovernor,
+    /// Variable cam timing, where the engine has it; `None` is the cams as
+    /// `model` has them.
+    pub cam_phasing: Option<CamPhasing>,
     /// Rotating inertia of crank, rods and flywheel [kg m^2].
     pub inertia: f64,
     /// Constant, linear and quadratic load coefficients for the dyno brake.
@@ -411,6 +415,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -483,6 +488,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -573,6 +579,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -659,6 +666,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -753,6 +761,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -832,6 +841,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -942,6 +952,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: true,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1059,6 +1070,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1175,6 +1187,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1279,6 +1292,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1440,6 +1454,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Fuel,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1558,6 +1573,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1634,6 +1650,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1710,6 +1727,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1790,6 +1808,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1869,6 +1888,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 
@@ -1948,6 +1968,7 @@ impl EnginePreset {
             limiter_cut: LimiterCut::Spark,
             rotary: false,
             idle_governor: IdleGovernor::default(),
+            cam_phasing: None,
         }
     }
 }

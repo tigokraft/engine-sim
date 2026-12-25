@@ -20,6 +20,7 @@
 //!   something to pull against besides its own drag curve.
 
 pub mod burn;
+pub mod cam;
 pub mod compressor;
 pub mod control;
 pub mod cylinder;
