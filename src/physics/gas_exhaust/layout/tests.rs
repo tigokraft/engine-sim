@@ -1,3 +1,8 @@
+//! Part, pipe and join order, and the old habits listed in `layout.rs` (stale
+//! `from`, channel width from the unclamped ratio, `Silencer::Pipe` filled at
+//! `cool`), are fixed only for the move and may change once the comparison is
+//! deleted.
+//!
 //! Wrong bodies these must catch:
 //!
 //! - A valve numbered by cylinder number, not firing-order place:
@@ -12,6 +17,10 @@
 //!   `packed_and_plain_silencer_pipes`.
 //! - `ducts` handing out valves in the order the network has them:
 //!   `ducts_go_by_the_table`.
+//! - The outlet tubes' packing left off their pipes or their envelope:
+//!   `shared_muffler`.
+//! - A cone length without the absolute value: `catalyst`.
+//! - Silencers dropped because a cut-out is fitted, though closed: `cutout`.
 
 use std::f64::consts::PI;
 
@@ -636,10 +645,16 @@ fn catalyst() {
         cells_per_square_inch: 400.0,
         open_area_ratio,
     };
-    let e = system(vec![cat(8.0e-3, 1.2), cat(OUTLET, 0.05)]);
+    let e = system(vec![
+        cat(8.0e-3, 1.2),
+        cat(OUTLET, 0.05),
+        cat(1.0e-3, 0.7),
+    ]);
     let v = view(&e, &[0], &[0], false);
     // 15 degree cones: (0.100925 - 0.061804) / 0.536 = 0.07299 m.
     let cone = (bore(8.0e-3) - bore(OUTLET)) / (2.0 * 0.268);
+    // A face narrower than the pipe: (0.061804 - 0.035682) / 0.536 = 0.04873 m.
+    let narrowed = (bore(OUTLET) - bore(1.0e-3)) / (2.0 * 0.268);
     v.pipes(&[
         (section(e.primaries[0]), 900.0),
         (taper(0.10, OUTLET, OUTLET), WARM),
@@ -651,21 +666,28 @@ fn catalyst() {
         (taper(0.04, OUTLET, OUTLET), COOL),
         (flat(0.1, 0.1 * OUTLET), COOL),
         (taper(0.04, OUTLET, OUTLET), COOL),
+        (taper(narrowed, OUTLET, 1.0e-3), COOL),
+        (flat(0.1, 0.7 * 1.0e-3), COOL),
+        (taper(narrowed, 1.0e-3, OUTLET), COOL),
         (section(e.tailpipe), COOL),
     ]);
     for (n, (pipe, _)) in v.pipes.iter().enumerate() {
         let ratio = match n {
             3 => Some(1.2),
             6 => Some(0.05),
+            9 => Some(0.7),
             _ => None,
         };
         let expected = ratio.map(|r| channel_diameter(400.0, r));
         assert_eq!(pipe.channel_diameter, expected, "pipe {n}");
     }
-    v.stations(&[P0, COL, TAIL, None, TAIL, TAIL, None, TAIL, TAIL]);
-    v.shares(&[1.0; 9]);
+    v.stations(&[
+        P0, COL, TAIL, None, TAIL, TAIL, None, TAIL, TAIL, None, TAIL, TAIL,
+    ]);
+    v.shares(&[1.0; 12]);
     let c = |from| Some((Part::Catalyst, 0, from));
     let second = 0.60 + 2.0 * cone;
+    let third = second + 0.18;
     v.shells(&[
         Some((Part::Header, 0, 0.0)),
         Some((Part::Collector, 0, 0.40)),
@@ -675,10 +697,13 @@ fn catalyst() {
         c(second),
         c(second + 0.04),
         c(second + 0.14),
-        Some((Part::Tail, 0, second + 0.18)),
+        c(third),
+        c(third + narrowed),
+        c(third + narrowed + 0.1),
+        Some((Part::Tail, 0, third + 2.0 * narrowed + 0.1)),
     ]);
     v.walls(&[(2, wall(0.0021)), (3, wall(0.0021)), (7, wall(0.0022))]);
-    v.diameters(&[(3, bore(8.0e-3)), (6, bore(OUTLET))]);
+    v.diameters(&[(3, bore(8.0e-3)), (6, bore(OUTLET)), (9, bore(1.0e-3))]);
 }
 
 fn one_each(crossover: Crossover) -> ExhaustSystem {
@@ -933,7 +958,7 @@ fn muffler(outlets: usize) -> Silencer {
         outlet: MufflerTube {
             length: 0.25,
             diameter: 0.04,
-            packing_thickness: 0.0,
+            packing_thickness: 0.01,
         },
     })
 }
@@ -956,8 +981,8 @@ fn shared_muffler() {
         },
     ]);
     let v = view(&e, &[0, 1], &[0, 1], false);
-    // Envelopes: pi/4 x 0.09^2 x 0.3 in, pi/4 x 0.04^2 x 0.25 out.
-    let volume = 0.02 - PI / 4.0 * (2.0 * 0.0081 * 0.3 + 3.0 * 0.0016 * 0.25);
+    // Envelopes: pi/4 x 0.09^2 x 0.3 in, pi/4 x 0.06^2 x 0.25 out.
+    let volume = 0.02 - PI / 4.0 * (2.0 * 0.0081 * 0.3 + 3.0 * 0.0036 * 0.25);
     let inlet = (flat(0.3, PI / 4.0 * 0.05 * 0.05), COOL);
     let outlet = (flat(0.25, PI / 4.0 * 0.04 * 0.04), COOL);
     let after = (flat(0.4, 2.8e-3), COOL);
@@ -1010,6 +1035,7 @@ fn shared_muffler() {
     let packing: Vec<_> = v.pipes.iter().map(|(p, _)| p.packing_depth).collect();
     let mut expected = [None; 18];
     (expected[6], expected[7]) = (Some(0.02), Some(0.02));
+    expected[9..12].fill(Some(0.01));
     assert_eq!(packing, expected);
     v.stations(&[
         P0, P1, COL, COL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL, TAIL,
@@ -1074,6 +1100,10 @@ fn cutout() {
     assert_eq!(v.pipes[4].0.fill.temperature, WARM);
     assert_eq!(v.pipes[4].1.station, COL);
     assert_eq!(v.mouths.len(), 2);
+
+    // Fitted but closed: the muffler stays.
+    let v = view(&e, &[0, 1], &[0, 1], false);
+    assert_eq!(v.pipes.len(), 12);
 
     // Open but not fitted: the muffler stays, and no outlet means one.
     e.cutout_fitted = false;

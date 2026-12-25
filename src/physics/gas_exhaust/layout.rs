@@ -70,7 +70,8 @@
 //!   `FRAC_PI_4 * d * d`; the chamber duct is `muffler.length` long with area
 //!   `volume * (1 - 2 * 0.15) / length`, between two chambers of
 //!   `0.15 * volume`: (the inlet tubes, then the duct) and (the duct, then the
-//!   outlet tubes). `max(outlets, 1)` ways leave it.
+//!   outlet tubes). `max(outlets, 1)` ways leave it. A
+//!   second `SharedMuffler` is silently ignored, as the old builder does.
 //! - `Straight` adds nothing. A cut-out (`open_cutout && cutout_fitted`) drops
 //!   every silencer. `after_silencers` is at most the number before the muffler.
 //! - A silencer's pipes are filled at `cool`, a stated `Silencer::Pipe`'s too;
