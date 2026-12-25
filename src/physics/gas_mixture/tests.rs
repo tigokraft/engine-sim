@@ -156,10 +156,7 @@ fn rich_products_balance_every_element_at_the_water_gas_equilibrium() {
         let balance = |out: f64, into: f64| assert!((out - into).abs() < 1e-12 * into, "{phi}");
         balance(p.co2 + p.co, 8.0 + co2);
         balance(2.0 * p.h2o + 2.0 * p.h2, 18.0);
-        balance(
-            2.0 * p.co2 + p.co + p.h2o + 2.0 * p.o2,
-            2.0 * (o2 + co2),
-        );
+        balance(2.0 * p.co2 + p.co + p.h2o + 2.0 * p.o2, 2.0 * (o2 + co2));
         balance(p.n2 + p.ar, n2 + ar);
         assert!(p.co >= 0.0 && p.h2 >= 0.0 && p.o2 >= 0.0);
         if phi > 1.0 {

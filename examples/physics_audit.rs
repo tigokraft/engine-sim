@@ -6,11 +6,11 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
-use rust_engine_sim::physics::gas_mixture::heat_fraction;
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::cylinder::{deg, wrap_cycle};
 use rust_engine_sim::physics::engine_block::{EngineBlock, PHASE_CELLS};
+use rust_engine_sim::physics::gas_mixture::heat_fraction;
 use rust_engine_sim::physics::thermodynamics::{crossed, PortState, Rk4Solver, ThermoState};
 
 const CYCLE: f64 = 4.0 * PI;
