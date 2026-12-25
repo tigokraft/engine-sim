@@ -2138,6 +2138,21 @@ impl SilencerElement {
                     temperature,
                 )))
             }
+            // A core with no packing.
+            Silencer::Pipe(pipe) => {
+                let core_radius = (pipe.area.max(1e-7) / std::f64::consts::PI).sqrt();
+                chain.push(Self::Absorptive(AbsorptiveSilencer::new(
+                    pipe_area,
+                    pipe.area,
+                    pipe.length,
+                    0.0,
+                    sabine_attenuation_db_per_m(core_radius, 0.0),
+                    sample_rate,
+                    gamma,
+                    gas_constant,
+                    temperature,
+                )))
+            }
             Silencer::QuarterWaveStub { length, area } => {
                 chain.push(Self::SideBranch(QuarterWaveStub::new(
                     pipe_area,

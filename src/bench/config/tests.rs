@@ -231,3 +231,25 @@ fn a_pipe_in_sections_round_trips_or_is_refused() {
         }
     }
 }
+
+#[test]
+fn a_run_between_silencers_round_trips_or_is_refused() {
+    let mut preset = EnginePreset::cross_plane_v8();
+    let section = Section::Straight {
+        length: 0.6,
+        diameter: 0.063,
+    };
+    let run = Silencer::Pipe(PipeSection::from_sections(vec![section], 600.0).unwrap());
+    preset.exhaust.silencers = vec![run];
+    preset.exhaust.tailpipe.wall_temperature = 600.0;
+    let file = preset.to_toml().unwrap();
+    let loaded = EnginePreset::from_toml(&file).unwrap();
+    assert_eq!(loaded.exhaust.silencers, preset.exhaust.silencers);
+    let error =
+        EnginePreset::from_toml(&file.replace("length = 0.6", "length = -0.6")).unwrap_err();
+    let words = ["exhaust.silencers[1]", "section 1"];
+    assert!(
+        words.iter().all(|w| error.to_string().contains(w)),
+        "{error}"
+    );
+}

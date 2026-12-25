@@ -379,6 +379,9 @@ impl Builder {
             // Both banks end in it, so it is built once, by [`build`].
             Silencer::SharedMuffler(_) => {}
             Silencer::Straight => {}
+            Silencer::Pipe(pipe) => {
+                self.run(pending, pipe, station, temperature);
+            }
             Silencer::Catalyst {
                 length,
                 area: face,

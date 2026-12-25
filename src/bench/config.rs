@@ -522,6 +522,10 @@ pub enum CrossoverConfig {
 #[serde(tag = "type")]
 pub enum SilencerConfig {
     Straight,
+    /// A plain run of pipe, given by its sections.
+    Pipe {
+        sections: Vec<SectionConfig>,
+    },
     Helmholtz {
         chamber_volume: f64,
         neck_diameter: f64,
@@ -610,6 +614,13 @@ pub struct ExhaustConfig {
     pub turbine: Option<TurbineConfig>,
 }
 
+fn silencer_pipe(sections: &[SectionConfig], temperature: f64) -> Result<PipeSection, String> {
+    PipeSection::from_sections(
+        sections.iter().map(|s| s.to_section()).collect(),
+        temperature,
+    )
+}
+
 impl ExhaustConfig {
     /// What the file's types cannot rule out.
     fn check(&self) -> Result<(), String> {
@@ -626,6 +637,12 @@ impl ExhaustConfig {
         let tail = std::iter::once(("exhaust.tailpipe".to_string(), &self.tailpipe));
         for (name, pipe) in primaries.chain(secondary).chain(tail) {
             pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
+        }
+        for (i, silencer) in self.silencers.iter().enumerate() {
+            if let SilencerConfig::Pipe { sections } = silencer {
+                silencer_pipe(sections, self.tailpipe.temperature)
+                    .map_err(|why| format!("exhaust.silencers[{}]: {why}", i + 1))?;
+            }
         }
         let after = match self.crossover {
             CrossoverConfig::XPipe {
@@ -1170,6 +1187,13 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 Silencer::Straight => SilencerConfig::Straight,
+                Silencer::Pipe(pipe) => SilencerConfig::Pipe {
+                    sections: pipe
+                        .sections()
+                        .iter()
+                        .map(SectionConfig::from_section)
+                        .collect(),
+                },
                 Silencer::SharedMuffler(muffler) => SilencerConfig::SharedMuffler {
                     volume: muffler.volume,
                     length: muffler.length,
@@ -1605,6 +1629,11 @@ impl EngineConfig {
             .iter()
             .map(|s| match s {
                 SilencerConfig::Straight => Silencer::Straight,
+                // Checked by `ExhaustConfig::check`.
+                SilencerConfig::Pipe { sections } => Silencer::Pipe(
+                    silencer_pipe(sections, self.exhaust.tailpipe.temperature)
+                        .unwrap_or_else(|why| panic!("invalid pipe: {why}")),
+                ),
                 SilencerConfig::SharedMuffler {
                     volume,
                     length,

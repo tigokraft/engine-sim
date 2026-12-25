@@ -186,6 +186,10 @@ pub enum Silencer {
         /// Number of expansion stages in series.
         stages: usize,
     },
+    /// A plain run of pipe between silencers. Its wall is at the tailpipe's
+    /// temperature, as every silencer's is. The lumped models take it as an
+    /// [`Absorptive`](Silencer::Absorptive) core with no packing.
+    Pipe(PipeSection),
     /// Straight-through packed perforated core silencer with resistive packing.
     Absorptive {
         /// Length of the packed silencer body [m].
@@ -583,6 +587,15 @@ impl ExhaustSystem {
                         resonant_mix: 0.20,
                     };
                 }
+                Silencer::Pipe(pipe) => {
+                    return MufflerGeometry {
+                        neck_area: pipe.area,
+                        chamber_volume: pipe.length * pipe.area * 2.5,
+                        neck_length: pipe.length * 0.2,
+                        q: 0.8,
+                        resonant_mix: 0.20,
+                    };
+                }
                 Silencer::QuarterWaveStub { length, area } => {
                     return MufflerGeometry {
                         neck_area: *area,
@@ -671,6 +684,11 @@ impl ExhaustSystem {
                         let d = (4.0 * a / std::f64::consts::PI).sqrt();
                         let k_abs = 0.25 + 0.4 * (length / d);
                         k_total += k_abs / (a * a);
+                    }
+                    Silencer::Pipe(pipe) => {
+                        let a = pipe.area.max(1e-4);
+                        let d = (4.0 * a / std::f64::consts::PI).sqrt();
+                        k_total += (0.25 + 0.4 * (pipe.length / d)) / (a * a);
                     }
                     Silencer::Helmholtz(_) | Silencer::QuarterWaveStub { .. } => {
                         k_total += 0.20 / (a_coll * a_coll);

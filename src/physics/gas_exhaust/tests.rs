@@ -1030,4 +1030,21 @@ mod sections {
         }
         assert!(PipeSection::from_sections(vec![good, bend(0.020, 45.0)], 700.0).is_ok());
     }
+
+    #[test]
+    fn a_run_between_silencers_builds_and_passes_gas() {
+        let bend = Section::Bend {
+            diameter: 0.05,
+            radius: 0.1,
+            angle_deg: 45.0,
+            plane_deg: None,
+        };
+        let mut exhaust = twin_bank();
+        exhaust.silencers = vec![Silencer::Pipe(pipe(vec![
+            straight(0.3, 0.05),
+            bend,
+            straight(0.3, 0.05),
+        ]))];
+        check_balance(&exhaust, &BANKS, false);
+    }
 }

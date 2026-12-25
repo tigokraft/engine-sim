@@ -72,7 +72,7 @@ fn strip(preset: &mut EnginePreset, case: Case) {
                     .max(Grid::default().cell_length);
                 *length + 2.0 * cone
             }
-            Silencer::Catalyst { .. } | Silencer::Straight => continue,
+            Silencer::Catalyst { .. } | Silencer::Straight | Silencer::Pipe(_) => continue,
             other => panic!("no plain pipe written for {other:?}"),
         };
         *silencer = Silencer::Absorptive {
