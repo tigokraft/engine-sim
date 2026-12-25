@@ -79,6 +79,7 @@ pub mod reflections;
 pub mod room;
 pub mod stream;
 pub mod structure;
+pub mod wall_noise;
 pub mod waveguide;
 
 pub use dsp::{
