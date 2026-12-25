@@ -356,7 +356,7 @@ pub fn layout(
 
     let mut ends = Vec::with_capacity(n);
     let mut runner_area = 0.0;
-    for i in 0..n {
+    for (i, &position) in positions.iter().enumerate() {
         let spec = if intake.runners.is_empty() {
             PipeSection::from_diameter(0.30, 0.042, 310.0)
         } else {
@@ -370,7 +370,7 @@ pub fn layout(
             0.0
         };
         let runner = p.duct(spec.length - stub, spec.area, share, wall, Role::Runner(i));
-        p.valve(&format!("{runner}.a"), positions[i]);
+        p.valve(&format!("{runner}.a"), position);
         let end = if individual {
             let body = p.duct(stub, spec.area, share, wall, Role::Other);
             p.restriction(
