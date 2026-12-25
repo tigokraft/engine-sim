@@ -10,6 +10,7 @@
 //! of a chamber are `1`, `2` and up. An end has the one port `a`.
 
 mod check;
+mod shorthand;
 
 use crate::materials::Wall;
 use crate::physics::plumbing::{PipeSection, Shape};
