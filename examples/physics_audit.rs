@@ -10,7 +10,6 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::cylinder::{deg, wrap_cycle};
 use rust_engine_sim::physics::engine_block::{EngineBlock, PHASE_CELLS};
-use rust_engine_sim::physics::gas_mixture::heat_fraction;
 use rust_engine_sim::physics::thermodynamics::{crossed, PortState, Rk4Solver, ThermoState};
 
 const CYCLE: f64 = 4.0 * PI;
@@ -188,7 +187,11 @@ fn ring_metrics(b: &EngineBlock, rpm: f64) -> M {
     let latch = b.master.latch;
     let eta = b.model.combustion.combustion_efficiency();
     let phi = 14.7 / afr;
-    let rich = heat_fraction(b.model.fuel(), phi, b.model.fuel_lhv);
+    let rich = if phi > 1.0 {
+        (1.0 / phi) * (1.0 - 0.15 * (phi - 1.0)).max(0.7)
+    } else {
+        1.0
+    };
     m.q_ratio = q / (latch.fuel_mass * b.model.fuel_lhv * eta * rich).max(1e-9);
     m
 }

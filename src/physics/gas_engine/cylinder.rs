@@ -440,6 +440,7 @@ impl GasCylinder {
         if reached(intake) {
             self.state.cylinder.theta = intake;
             self.state.latch = self.model.latch(&self.state.cylinder, omega);
+            self.model.heat_from_products(&mut self.state.latch);
             self.state.knock_integral = 0.0;
             let mut done = self.tally;
             done.imep = done.work / self.model.geometry.displacement();

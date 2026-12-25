@@ -1818,12 +1818,27 @@ impl CylinderModel {
     /// were latched now.
     fn cycle_combustion(&self, latch: &CycleLatch) -> CycleCombustion {
         let phi = STOICH_AFR / self.air_fuel_ratio.max(1e-3);
-        let richness_efficiency = heat_fraction(self.fuel(), phi, self.fuel_lhv);
+        let richness_efficiency = if phi > 1.0 {
+            (1.0 / phi) * (1.0 - 0.15 * (phi - 1.0)).max(0.7)
+        } else {
+            1.0
+        };
         CycleCombustion {
             mixture: self.gas.mixture,
             stages: self.combustion.burn_stages(latch),
             air_fuel_ratio: self.air_fuel_ratio,
             efficiency: self.combustion.combustion_efficiency() * richness_efficiency,
+        }
+    }
+
+    /// Puts a charge just latched on the heat of its products,
+    /// [`heat_fraction`], in place of the empirical rich factor the one-way
+    /// solver still runs on. The coupled engine's cylinder does this.
+    pub(crate) fn heat_from_products(&self, latch: &mut CycleLatch) {
+        if let Some(burn) = &mut latch.burn {
+            let phi = STOICH_AFR / burn.air_fuel_ratio.max(1e-3);
+            burn.efficiency = self.combustion.combustion_efficiency()
+                * heat_fraction(self.fuel(), phi, self.fuel_lhv);
         }
     }
 
