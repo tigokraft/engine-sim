@@ -39,6 +39,7 @@ use crate::environment::Environment;
 use crate::physics::cylinder::{
     deg, wrap_cycle, CylinderGeometry, CylinderState, GasProperties, CYCLE_ANGLE,
 };
+use crate::physics::gas_engine::cylinder::rings::PistonRings;
 use crate::physics::gas_mixture::{heat_fraction, Fuel, GasMixture, DIESEL, GASOLINE};
 
 /// Lower heating value of pump gasoline [J/kg].
@@ -1785,6 +1786,9 @@ pub struct CylinderModel {
     /// which is what a cold engine does on its first few firings, and what the
     /// backfire voice is waiting for.
     pub misfire: bool,
+    /// Crevices and ring pack, which only the coupled engine solves; `None` is
+    /// [`PistonRings::for_bore`].
+    pub rings: Option<PistonRings>,
 }
 
 impl Default for CylinderModel {
@@ -1800,6 +1804,7 @@ impl Default for CylinderModel {
             air_fuel_ratio: STOICH_AFR,
             fuel_cut: false,
             misfire: false,
+            rings: None,
         }
     }
 }

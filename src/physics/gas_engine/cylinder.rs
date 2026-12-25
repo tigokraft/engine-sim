@@ -23,6 +23,8 @@
 //! Its mixture has to be the one the networks were built with, or the two count
 //! energy from different gas.
 
+pub mod rings;
+
 use std::f64::consts::PI;
 
 use crate::environment::Environment;
