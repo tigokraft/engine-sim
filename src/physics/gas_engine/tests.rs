@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+use super::cylinder::rings::PistonRings;
 use super::*;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
@@ -341,4 +342,43 @@ fn a_fired_s65_settles_at_full_load() {
         assert!(engine.mean_torque() > 0.0);
         assert_eq!(engine.clamped(), 0);
     }
+}
+
+/// Net indicated efficiency and top crevice volume [m^3] of one cylinder of
+/// 87.5 by 77 mm at full throttle and 1500 rev/min, its top land of `height`.
+fn efficiency_with_top_land(height: f64) -> (f64, f64) {
+    let mut rings = PistonRings::for_bore(0.0875);
+    rings.top_land_height = height;
+    let model = CylinderModel {
+        geometry: CylinderGeometry::new(0.0875, 0.077, 0.14, 11.0),
+        rings: Some(rings),
+        ..CylinderModel::default()
+    };
+    let block = separate(model, &[1], &[(0.3, 0.042)]);
+    let mut engine = engine(&block, RATE, 1500.0);
+    run(&mut engine, 12);
+    let last = *engine.cylinders()[0].last_cycle().unwrap();
+    let efficiency = last.work / (last.trapped_fuel * model.fuel_lhv);
+    (efficiency, rings.top_volume(0.0875))
+}
+
+/// SAE 2014-01-2602 measures 0.10 points of net indicated efficiency lost per
+/// 100 mm^3 of hot top-land crevice at 1500 rev/min, up to 0.13 by speed. The
+/// band is wider, for an engine that is not theirs.
+#[test]
+#[ignore = "0.26 points against 0.10 to 0.13 published: no post-flame oxidation of crevice charge"]
+fn a_bigger_top_land_costs_the_published_efficiency() {
+    let (small, big) = (
+        efficiency_with_top_land(0.003),
+        efficiency_with_top_land(0.007),
+    );
+    let loss = 100.0 * (small.0 - big.0) / ((big.1 - small.1) / 100e-9);
+    println!(
+        "efficiency {:.3} % at {:.0} mm^3, {:.3} % at {:.0} mm^3: {loss:.3} points per 100 mm^3",
+        100.0 * small.0,
+        1e9 * small.1,
+        100.0 * big.0,
+        1e9 * big.1
+    );
+    assert!(loss > 0.05 && loss < 0.20, "{loss}");
 }
