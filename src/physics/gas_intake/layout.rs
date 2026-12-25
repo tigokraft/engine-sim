@@ -122,3 +122,6 @@ pub fn ducts(built: Built, table: &Table) -> IntakeDucts {
     let _ = (built, table);
     todo!("piece: intake-layout")
 }
+
+#[cfg(test)]
+mod tests;
