@@ -1031,7 +1031,7 @@ mod tests {
         }
         let mut path = primed(&block, true, true);
         let count = path.walls().groups().len();
-        let mut inside = vec![(0.0, 0.0); 8];
+        let mut inside = [(0.0, 0.0); 8];
         let mut outside = 0.0;
         let (mut exhaust, mut intake) = ([0.0; 2], [0.0; 8]);
         let n = 4 * CYCLE;
