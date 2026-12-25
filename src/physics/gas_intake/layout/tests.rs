@@ -11,6 +11,8 @@
 //! - A short end of the box built as a duct: `short_ends_go_to_the_chambers`.
 //! - `ducts` listing the filter as a throttle, or the places in the order made:
 //!   `ducts_go_by_the_table`.
+//! - An individual body's plate with the runner's area, not the bore's:
+//!   `open_trumpets`, `short_ends_go_to_the_chambers`.
 
 use std::f64::consts::PI;
 
@@ -36,6 +38,8 @@ const AMBIENT: Ambient = Ambient {
 };
 /// Two cells [m].
 const STUB: f64 = 0.08;
+/// The full-open plate of one of [`individual`]'s bodies, 45 mm [m^2].
+const BODY_PLATE: f64 = PI * 0.045 * 0.045 / 4.0;
 
 fn bore(area: f64) -> f64 {
     2.0 * (area / PI).sqrt()
@@ -514,10 +518,10 @@ fn open_trumpets() {
     v.chambers(&[]);
     v.restrictions(
         &[
-            ([b(0), a(1)], 1.4e-3),
-            ([b(2), a(3)], 1.2e-3),
-            ([b(4), a(5)], 1.4e-3),
-            ([b(6), a(7)], 1.2e-3),
+            ([b(0), a(1)], BODY_PLATE),
+            ([b(2), a(3)], BODY_PLATE),
+            ([b(4), a(5)], BODY_PLATE),
+            ([b(6), a(7)], BODY_PLATE),
         ],
         None,
     );
@@ -536,7 +540,9 @@ fn bodies() -> Vec<(f64, f64, f64, f64)> {
 }
 
 fn plates() -> Vec<([Spot; 2], f64)> {
-    (0..4).map(|i| ([b(2 * i), a(2 * i + 1)], 1.4e-3)).collect()
+    (0..4)
+        .map(|i| ([b(2 * i), a(2 * i + 1)], BODY_PLATE))
+        .collect()
 }
 
 #[test]
@@ -637,7 +643,9 @@ fn short_ends_go_to_the_chambers() {
         (1.2e-2 * slice, vec![b(6), b(3), a(7)], Role::Place),
         (1.2e-2 * (slice + end), vec![b(7), b(1), a(8)], Role::Place),
     ]);
-    let plates: Vec<_> = (0..3).map(|i| ([b(2 * i), a(2 * i + 1)], 1.4e-3)).collect();
+    let plates: Vec<_> = (0..3)
+        .map(|i| ([b(2 * i), a(2 * i + 1)], BODY_PLATE))
+        .collect();
     v.restrictions(&plates, Some(([b(8), a(9)], 1.2e-2, 1.0e3 / 0.12)));
     v.mouth(b(9), false);
     assert!(v.closed.is_empty() && v.joins.is_empty());

@@ -25,8 +25,8 @@
 //!   made, so an airbox's from the far end to the inlet.
 //! - `add_restriction(a, b)` is a restriction with `a` on its `a`, added in the
 //!   order made: the runners' plates, then the filter. A plate is
-//!   [`Control::Throttle`] with no resistance, its area the runner's, or
-//!   `pi bore^2 / 4` of a single body. A filter is `Fixed(1.0)` at its box's
+//!   [`Control::Throttle`] with no resistance, its area `pi bore^2 / 4` of the
+//!   throttle's bore, not the runner's: each individual body's too. A filter is `Fixed(1.0)` at its box's
 //!   area with resistance `FILTER_MEDIUM_RAYLS / (FILTER_PLEAT_RATIO * area)`;
 //!   the box is the filter box where it and its tube are fitted, else the
 //!   airbox. A restriction the old code never sets has resistance 0.
