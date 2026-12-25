@@ -25,7 +25,7 @@ use anyhow::{Context, Result};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::gas_engine::GasEngine;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
+use rust_engine_sim::physics::pipework::build::Grid;
 use rust_engine_sim::physics::thermodynamics::HeatRelease;
 
 /// Points of the first grid along each cam, and of the second.

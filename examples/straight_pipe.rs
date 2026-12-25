@@ -26,8 +26,8 @@ use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, Listenin
 use rust_engine_sim::audio::propagation::{Aperture, PropagationModel};
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
 use rust_engine_sim::physics::gas_exhaust::GasExhaust;
+use rust_engine_sim::physics::pipework::build::Grid;
 
 const RATE: usize = 48_000;
 const PHYSICS_HZ: usize = 240;

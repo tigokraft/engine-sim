@@ -46,8 +46,8 @@ use rust_engine_sim::audio::{EngineAudio, Induction, SnapshotSource, SynthConfig
 use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::compressor::FrameSize;
-use rust_engine_sim::physics::gas_exhaust::build::Grid;
 use rust_engine_sim::physics::intake::ForcedInductionSpec;
+use rust_engine_sim::physics::pipework::build::Grid;
 use rust_engine_sim::physics::turbine::BearingType;
 
 /// The catalogue V8 with a demo pair of turbos fitted, one per bank.

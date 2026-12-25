@@ -2556,3 +2556,28 @@ fn the_block_switches_lobes_without_losing_or_doubling_a_charge() {
         );
     }
 }
+
+#[test]
+fn positions_are_each_cylinders_place_in_the_firing_order() {
+    // 1-3-4-2: cylinder 1 fires first, 2 fourth, 3 second, 4 third.
+    let inline = FiringOrder::new(&[1, 3, 4, 2], &|_| 0);
+    assert_eq!(inline.positions(), [0, 3, 1, 2]);
+    // Numbered from 0: cylinder 0 fires second, 1 third, 2 first.
+    let from_zero = FiringOrder::new(&[2, 0, 1], &|_| 0);
+    assert_eq!(from_zero.positions(), [1, 2, 0]);
+    // Two pairs that fire together keep cast order.
+    let cylinders = [0.0, 0.0, 360.0, 360.0]
+        .into_iter()
+        .zip(1..)
+        .map(|(offset, number)| CylinderIndex {
+            number,
+            bank: 0,
+            firing_offset: deg(offset),
+        })
+        .collect();
+    let paired = FiringOrder {
+        cylinders,
+        ..inline
+    };
+    assert_eq!(paired.positions(), [0, 1, 2, 3]);
+}

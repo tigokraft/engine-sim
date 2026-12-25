@@ -27,8 +27,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::audio::gas_path::{radiate, GasPath, PASCALS_PER_UNIT};
 use crate::audio::radiation::Mouth;
 use crate::physics::engine_block::EngineBlock;
-use crate::physics::gas_exhaust::build::Grid;
 use crate::physics::gas_exhaust::frame::ExhaustFrame;
+use crate::physics::pipework::build::Grid;
 
 /// Most tailpipes a live exhaust carries.
 pub const MAX_BANKS: usize = 4;

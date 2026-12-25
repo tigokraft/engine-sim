@@ -20,7 +20,7 @@ use crate::audio::{Induction, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
 use crate::physics::gas_engine::GasEngineError;
-use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::pipework::build::Grid;
 
 /// Physics updates per second.
 ///

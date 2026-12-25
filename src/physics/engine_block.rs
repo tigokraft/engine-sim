@@ -549,6 +549,29 @@ impl FiringOrder {
             .map_or(0, |m| m + 1)
     }
 
+    /// Each cylinder's place in the firing order, from 0, in cast order.
+    /// Ranked by `firing_offset`, so the sequence may number its cylinders
+    /// from anywhere; cylinders that fire together keep cast order.
+    pub fn positions(&self) -> Vec<usize> {
+        let offset = |i: usize| self.cylinders[i].firing_offset;
+        let mut order: Vec<usize> = (0..self.len()).collect();
+        order.sort_by(|&a, &b| offset(a).total_cmp(&offset(b)));
+        let mut places = vec![0; order.len()];
+        for (place, cylinder) in order.into_iter().enumerate() {
+            places[cylinder] = place;
+        }
+        places
+    }
+
+    /// Each cylinder's bank, in cast order, as the exhaust takes them.
+    pub fn banks(&self) -> Vec<usize> {
+        let banks_fitted = self.bank_count().max(1);
+        self.cylinders
+            .iter()
+            .map(|c| c.bank as usize % banks_fitted)
+            .collect()
+    }
+
     /// Indices of the cylinders on one bank, in cylinder order.
     pub fn cylinders_on_bank(&self, bank: u8) -> Vec<usize> {
         self.cylinders

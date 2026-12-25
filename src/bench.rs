@@ -278,6 +278,31 @@ impl EnginePreset {
         )
     }
 
+    /// The engine in the file at `path`, or `fallback`'s where the file does
+    /// not load, saying why unless the file is simply not there.
+    fn from_file_or(path: &str, fallback: fn() -> Self) -> Self {
+        let (engine, complaint) = Self::from_file_or_complaint(path, fallback);
+        if let Some(complaint) = complaint {
+            eprintln!("{complaint}");
+        }
+        engine
+    }
+
+    /// [`Self::from_file_or`], handing back what it has to say.
+    fn from_file_or_complaint(path: &str, fallback: fn() -> Self) -> (Self, Option<String>) {
+        match Self::from_file(path) {
+            Ok(engine) => (engine, None),
+            Err(why) => {
+                let absent = why
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                let complaint =
+                    (!absent).then(|| format!("{path}: {why}; using the built-in engine instead"));
+                (fallback(), complaint)
+            }
+        }
+    }
+
     /// The engines the dashboard offers, in key order.
     ///
     /// Atmospheric first, then the three that are turbocharged, so the list
@@ -311,7 +336,7 @@ impl EnginePreset {
 
         engine_files
             .into_iter()
-            .map(|(path, fallback)| Self::from_file(path).unwrap_or_else(|_| fallback()))
+            .map(|(path, fallback)| Self::from_file_or(path, fallback))
             .collect()
     }
 
@@ -347,7 +372,7 @@ impl EnginePreset {
 
         race_files
             .into_iter()
-            .map(|(path, fallback)| Self::from_file(path).unwrap_or_else(|_| fallback()))
+            .map(|(path, fallback)| Self::from_file_or(path, fallback))
             .collect()
     }
 

@@ -2,7 +2,7 @@
 //! [`GasNetwork`](super::gas_junction::GasNetwork), with every cylinder its own
 //! gas reservoir while its intake valve is open.
 //!
-//! [`build`] turns an [`IntakeSystem`](super::plumbing::IntakeSystem) into
+//! [`layout`] turns an [`IntakeSystem`](super::plumbing::IntakeSystem) into
 //! ducts, chambers, plates, filters and valves. [`GasIntake`] turns the crank
 //! and runs them: each cylinder starts at IVO from the state the cylinder
 //! solver gives, its volume follows the slider-crank, its valve area the cam at
@@ -21,14 +21,15 @@ use crate::physics::engine_block::{EngineBlock, PHASE_CELLS};
 use crate::physics::gas_duct::{DuctError, End, Gas, Wall};
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::thermal::gas_film_coefficient;
 use crate::physics::thermodynamics::ValveEvent;
 
-pub mod build;
+pub mod ducts;
+pub mod layout;
 
-pub use crate::physics::gas_exhaust::build::{Ambient, Grid};
 pub use crate::physics::gas_exhaust::MouthGas;
-use build::IntakeDucts;
+use ducts::IntakeDucts;
 
 #[cfg(test)]
 mod tests;
@@ -216,7 +217,7 @@ impl GasIntake {
             pressure: block.environment.pressure,
             temperature: block.environment.temperature,
         };
-        let ducts = build::build(
+        let ducts = layout::build(
             &block.intake_system,
             &block.firing,
             block.bore_spacing,
@@ -224,7 +225,8 @@ impl GasIntake {
             ambient,
             grid,
             !block.forced_induction.is_empty(),
-        );
+        )
+        .expect("from_toml's check_pipes refuses an intake whose layout does not check");
         let cylinders = block
             .firing
             .cylinders

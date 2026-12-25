@@ -1,12 +1,10 @@
 //! The straight-pipe swap: an engine's exhaust with its silencers, and if asked
 //! its catalysts, replaced by plain pipe.
 
-use std::f64::consts::PI;
-
 use anyhow::{bail, Result};
 
 use crate::bench::EnginePreset;
-use crate::physics::gas_exhaust::build::Grid;
+use crate::physics::pipework::build::{bore, Grid};
 use crate::physics::plumbing::Silencer;
 
 /// How much of an exhaust is left in place.
@@ -41,7 +39,6 @@ pub fn strip(preset: &mut EnginePreset, case: Case) -> Result<()> {
         return Ok(());
     }
     let outlet = preset.exhaust.collector.outlet_area;
-    let bore = |area: f64| 2.0 * (area / PI).sqrt();
     for silencer in &mut preset.exhaust.silencers {
         let length = match silencer {
             Silencer::Absorptive { length, .. } => *length,

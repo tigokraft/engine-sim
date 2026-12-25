@@ -1,7 +1,7 @@
 //! The exhaust of a whole engine as one [`GasNetwork`](super::gas_junction::GasNetwork),
 //! with every cylinder its own gas reservoir while its exhaust valve is open.
 //!
-//! [`build`] turns an [`ExhaustSystem`](super::plumbing::ExhaustSystem) into
+//! [`layout`] turns an [`ExhaustSystem`](super::plumbing::ExhaustSystem) into
 //! ducts, joints, junctions and valves. [`GasExhaust`] turns the crank and
 //! runs them: each cylinder starts at EVO from the state the cylinder solver
 //! gives ([`frame`]), its volume follows the slider-crank, its valve area the
@@ -17,15 +17,17 @@ use crate::physics::engine_block::{EngineBlock, PHASE_CELLS};
 use crate::physics::gas_duct::{DuctError, End, Gas, Wall};
 use crate::physics::gas_outlet::OutletResampler;
 use crate::physics::gas_valve::{ValveCylinder, ValveFlow};
+use crate::physics::pipework::build::{Ambient, Grid};
 use crate::physics::thermal::{gas_film_coefficient, EXHAUST_VISCOSITY};
 use crate::physics::thermodynamics::ValveEvent;
 
-pub mod build;
+pub mod ducts;
 pub mod frame;
 pub mod jet;
+pub mod layout;
 pub mod walls;
 
-use build::{Ambient, ExhaustDucts, Grid, Station};
+use ducts::{ExhaustDucts, Station};
 use frame::ExhaustFrame;
 use jet::{valve_jet, JetNoise, DOWNSTREAM_SHARE};
 use walls::{WallGroup, WallTaps};
@@ -238,14 +240,17 @@ impl GasExhaust {
             pressure: block.environment.pressure,
             temperature: block.environment.temperature,
         };
-        let banks_fitted = block.firing.bank_count().max(1);
-        let banks: Vec<usize> = block
-            .firing
-            .cylinders
-            .iter()
-            .map(|c| c.bank as usize % banks_fitted)
-            .collect();
-        let mut ducts = build::build(&block.exhaust, &banks, gas, ambient, grid, open_cutout);
+        let banks = block.firing.banks();
+        let mut ducts = layout::build(
+            &block.exhaust,
+            &banks,
+            &block.firing.positions(),
+            gas,
+            ambient,
+            grid,
+            open_cutout,
+        )
+        .expect("from_toml's check_pipes refuses an exhaust whose layout does not check");
         let jets = add_noise(&mut ducts, sample_rate, block.firing.len());
         let cylinders = block
             .firing
