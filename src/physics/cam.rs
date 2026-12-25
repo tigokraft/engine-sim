@@ -264,8 +264,11 @@ impl CamSwitch {
     }
 
     /// Refuses a pair of lobes with no crank angle at which both have the valve
-    /// shut: its pin could never slide. `low` is the parked cams; turning
-    /// them turns both lobes and changes nothing here.
+    /// shut: its pin could never slide. Nor a pair that never overlap, with the
+    /// high lobe wholly in the gap between the low one's closing and opening:
+    /// a change of lobe there would give the cylinder a second closing, or
+    /// opening, in one cycle. `low` is the parked cams; turning them turns both
+    /// lobes and changes nothing here.
     pub fn check(&self, low: ValveTrain) -> Result<(), String> {
         let high = self.high(low);
         for (side, fitted, a, b) in [
@@ -285,6 +288,9 @@ impl CamSwitch {
                 return Err(format!(
                     "cam_switch: the {side} lobes share no shut crank angle"
                 ));
+            }
+            if fitted.is_some() && start > a.duration && end < CYCLE_ANGLE {
+                return Err(format!("cam_switch: the {side} lobes never overlap"));
             }
         }
         Ok(())

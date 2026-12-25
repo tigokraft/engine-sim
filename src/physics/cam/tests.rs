@@ -241,7 +241,11 @@ fn lobes_that_are_never_both_shut_are_refused() {
     assert!(with(220.0, 480.0).is_err());
     assert!(with(200.0, 520.0).is_err());
     assert!(with(100.0, 700.0).is_err());
-    assert!(with(220.0, 479.0).is_ok());
+    assert!(with(219.0, 479.0).is_ok());
+    assert!(with(300.0, 200.0).is_err());
+    assert!(with(230.0, 460.0).is_err());
+    assert!(with(210.0, 200.0).is_ok());
+    assert!(with(500.0, 210.0).is_ok());
     assert!(with(230.0, 480.0).is_ok());
     assert!(with(690.0, 710.0).is_ok());
     assert!(with(700.0, 240.0).is_ok());
