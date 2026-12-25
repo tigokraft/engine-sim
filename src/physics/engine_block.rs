@@ -563,6 +563,15 @@ impl FiringOrder {
         places
     }
 
+    /// Each cylinder's bank, in cast order, as the exhaust takes them.
+    pub fn banks(&self) -> Vec<usize> {
+        let banks_fitted = self.bank_count().max(1);
+        self.cylinders
+            .iter()
+            .map(|c| c.bank as usize % banks_fitted)
+            .collect()
+    }
+
     /// Indices of the cylinders on one bank, in cylinder order.
     pub fn cylinders_on_bank(&self, bank: u8) -> Vec<usize> {
         self.cylinders

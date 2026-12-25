@@ -284,13 +284,7 @@ impl GasEngine {
             pressure: block.environment.pressure,
             temperature: block.environment.temperature,
         };
-        let banks_fitted = block.firing.bank_count().max(1);
-        let banks: Vec<usize> = block
-            .firing
-            .cylinders
-            .iter()
-            .map(|c| c.bank as usize % banks_fitted)
-            .collect();
+        let banks = block.firing.banks();
         let mut exhaust = exhaust_build::build(&block.exhaust, &banks, gas, ambient, grid, false);
         let jets = gas_exhaust::add_noise(&mut exhaust, sample_rate, block.firing.len());
         exhaust.network.set_flow_noise(false);

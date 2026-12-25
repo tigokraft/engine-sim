@@ -2125,12 +2125,7 @@ impl EngineConfig {
 /// air and grid.
 fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
     let firing = &preset.firing;
-    let banks_fitted = firing.bank_count().max(1);
-    let banks: Vec<usize> = firing
-        .cylinders
-        .iter()
-        .map(|c| c.bank as usize % banks_fitted)
-        .collect();
+    let banks = firing.banks();
     let positions = firing.positions();
     let grid = Grid::default();
     for open_cutout in [false, true] {
