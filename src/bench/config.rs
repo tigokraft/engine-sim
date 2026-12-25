@@ -2146,20 +2146,18 @@ impl EngineConfig {
 }
 
 /// Refuses a file whose pipes cannot be built: makes the layouts of its intake
-/// and of its exhaust, cutout shut and open, and checks them, at the default
-/// air and grid.
+/// and of its exhaust, and checks them, at the default air and grid. The
+/// exhaust with its cutout open only lacks silencers, so it is not made.
 fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
     let firing = &preset.firing;
     let banks = firing.banks();
     let positions = firing.positions();
     let grid = Grid::default();
-    for open_cutout in [false, true] {
-        let (layout, table) =
-            gas_exhaust::layout::layout(&preset.exhaust, &banks, &positions, grid, open_cutout);
-        layout
-            .check(firing.len())
-            .map_err(|why| exhaust_refusal(&why, &table))?;
-    }
+    let (layout, table) =
+        gas_exhaust::layout::layout(&preset.exhaust, &banks, &positions, grid, false);
+    layout
+        .check(firing.len())
+        .map_err(|why| exhaust_refusal(&why, &table))?;
     let air = Environment::default();
     let ambient = Ambient {
         pressure: air.pressure,
