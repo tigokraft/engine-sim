@@ -31,7 +31,8 @@
 #     https://en.wikipedia.org/wiki/Chevrolet_Corvette_(C6)
 #     https://www.ultimatespecs.com/car-specs/Chevrolet/25330/Chevrolet-Corvette-C6-Z06.html
 #     https://www.encycarpedia.com/chevrolet/06-corvette-z06-coupe
-#     https://www.supercars.net/blog/2006-chevrolet-corvette-z06/
+#     https://en.wikipedia.org/wiki/Tremec_TR-6060_transmission
+#     https://en.wikipedia.org/wiki/Borg-Warner_T-56_transmission
 #     https://modifiedcorvettesonline.com/c6-06-11-z06-t56-transmission.html
 #     https://tech-racingcars.wikidot.com/aerodynamics
 #
@@ -42,7 +43,9 @@
 #   470 @ 4800 (peak), ~442 @ 6000, ~505 hp @ 6300 (peak), ~375 @ 7000 [pub].
 #
 # Stock LS7 camshaft (for reference only; replaced below by COMP 54-473-11):
-#   Duration @ 0.050 in: 211 deg intake / 230 deg exhaust, 120 deg LSA [GM].
+#   Duration @ 0.050 in: 210 deg intake / 230 deg exhaust, 120 deg LSA [GM]
+#   (GM Part 12638426: https://www.gmperformancemotor.com/parts/12638426.html;
+#    211 deg intake also appears in secondary write-ups).
 #   Valve lift with 1.8:1 rockers: sources differ slightly — 0.591 in
 #   (0.01501 m) both sides vs 0.593 in (0.01506 m) intake / 0.589 in
 #   (0.01496 m) exhaust. All use 1.8:1 LS7 rockers [GM].
@@ -52,9 +55,8 @@ name = "GM LS7 (COMP 54-473-11 Big Cam)"
 note = "C6 Corvette Z06 7.0 L V8 with COMP Cams LSR 54-473-11 (247/263 @ 0.050), ARH 1-7/8 in catted long-tube headers, 3 in X-pipe, and rear mufflers."
 
 [block]
-# Sources differ slightly: 454 lb (205.93 kg) vs 458 lb (207.75 kg) dressed
-# dry engine weight [GM]/[pub] https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
-# Used 454 lb = 454 * 0.45359237 = 205.93 kg.
+# 454 lb (454 * 0.45359237 = 205.93 kg) dressed dry engine weight [GM]/[pub]
+# https://www.onallcylinders.com/2018/01/18/ls7-engine-specs-performance-bore-stroke-cylinder-heads-cam-specs/
 mass = 205.93
 # 4.400 in * 0.0254 = 0.11176 m [GM]
 bore_spacing = 0.11176
@@ -191,6 +193,8 @@ type = "Spark"
 # [pub] Tuners commonly run ~22-26 deg BTDC idle spark timing (338-334 deg) for
 # 246-248 deg big cams in a C6 Z06 LS7 (stock is ~18-22 deg); 24 deg BTDC = 336 deg:
 # https://www.corvetteforum.com/forums/c6-corvette-zr1-and-z06/1794505-for-those-with-big-cams-what-timing-are-you-running.html
+# Note: this 24 deg BTDC idle spark angle is used at every speed because the
+# config file allows only one spark_angle_deg value.
 spark_angle_deg = 336.0
 duration_deg = 52.0          # [est] 10-90% burn duration, matching other V8s
 efficiency_parameter = 5.0   # [est] standard Wiebe a (99.3% complete)
@@ -575,14 +579,18 @@ window_area = 0.004266         # [est] one 3 in ID bore area: pi*(0.0737/2)^2
 after_silencers = 1
 
 # High-flow metallic catalytic converter (one per bank, ARH Z06-06178300LSWC) [pub].
-# Substrate size, cell density and open area are [est] (ARH does not publish exact CPSI/length).
+# 200 cpsi metallic substrate is published on Summit Racing / Texas Speed listings;
+# body length, diameter, and open area ratio are [est].
 [[exhaust.silencers]]
 type = "Catalyst"
 wall_thickness = 0.00165       # [est] 16-ga can
 wall_material = "stainless_1.4301" # [pub] AISI 304
 length = 0.16                  # [est] ~6.3 in body
 diameter = 0.102               # [est] 4.0 in metallic substrate
-cells_per_square_inch = 200.0  # [est] typical aftermarket high-flow metallic cat
+# [pub] 200-cell metallic cat (Summit AMH-S00663 / Texas Speed):
+#   https://www.summitracing.com/part/american-racing-headers/z06-06178300lswc/4474258
+#   https://www.texas-speed.com/brand/american-racing-headers/p-arh-z06-06178300lswc-american-racing-headers-long-system-1-7-8-x-3-2006-13-corvette-c6-z06-catted/
+cells_per_square_inch = 200.0
 open_area_ratio = 0.85         # [est] thin metallic foil substrate
 
 # Mid-pipe & over-axle pipe from X-pipe to rear muffler, 3.0 in ID (0.0737 m) [pub].
@@ -831,9 +839,10 @@ cabin_front = 0.40             # [est] base of windscreen to roof
 cabin_rear = -1.05             # [est] rear of roof hatch
 cabin_width = 1.42             # [est]
 
-# MM6 TREMEC TR-6060 / T56 6-speed & 3.42 differential [GM]/[pub]:
+# MM6 TREMEC TR-6060 / T-56 6-speed & 3.42 differential [GM]/[pub]:
+#   https://en.wikipedia.org/wiki/Tremec_TR-6060_transmission
+#   https://en.wikipedia.org/wiki/Borg-Warner_T-56_transmission
 #   https://modifiedcorvettesonline.com/c6-06-11-z06-t56-transmission.html
-#   https://www.supercars.net/blog/2006-chevrolet-corvette-z06/
 [driveline.gearbox]
 ratios = [2.66, 1.78, 1.30, 1.00, 0.74, 0.50]
 final_drive = 3.42
