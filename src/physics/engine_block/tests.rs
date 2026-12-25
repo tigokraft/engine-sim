@@ -412,6 +412,22 @@ fn friction_torque_matches_the_fmep_definition() {
     );
 }
 
+#[test]
+fn a_solved_engine_is_resisted_by_friction_and_load_alone() {
+    // 7.008 l, 101.6 mm stroke, 900 rpm: piston speed 3.048 m/s.
+    // FMEP = 0.35 + 0.005 * 15 + 0.09 * 3.048 + 0.0009 * 3.048^2
+    //      = 0.70768 bar, times 7.008e-3 m^3 / (4 pi) = 39.47 Nm.
+    // Load at w = 94.248 rad/s: 5 + 0.015 w + 7e-5 w^2 = 7.04 Nm.
+    // Pumping from the table would add 30.5 Nm on top.
+    let preset = crate::bench::EnginePreset::from_file("engines/ls7_big_cam.toml").unwrap();
+    let mut block = preset.block(Environment::default());
+    // On its thermostat the oil is 2 K short of where the coefficients hold.
+    block.thermal =
+        crate::physics::thermal::EngineThermal::cold(block.block_mass, &block.exhaust, warm_oil());
+    approx(block.resisting_torque(15e5, 900.0, (0.0, 0.0, 0.0)), 39.47, 0.02);
+    approx(block.resisting_torque(15e5, 900.0, preset.load), 46.50, 0.02);
+}
+
 // -- manifolds ----------------------------------------------------------
 
 #[test]

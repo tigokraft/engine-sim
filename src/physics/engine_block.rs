@@ -3106,6 +3106,23 @@ impl EngineBlock {
             .fold(0.0, f64::max)
     }
 
+    /// Torque against a crank whose cylinders are solved [N m]: friction at
+    /// their peak pressure `peak_pressure` [Pa, absolute] and the oil's
+    /// present temperature, and the load `a + b w + c w^2` with the
+    /// accessories in it. No pumping: the solved pressures already do it.
+    pub fn resisting_torque(&self, peak_pressure: f64, rpm: f64, load: (f64, f64, f64)) -> f64 {
+        let omega = rpm.abs() * PI / 30.0;
+        let (a, b, c) = load;
+        self.friction.torque(
+            peak_pressure,
+            self.model.geometry.mean_piston_speed(rpm.abs()),
+            self.total_displacement(),
+            self.thermal.oil_temperature(),
+        ) + a
+            + b * omega
+            + c * omega * omega
+    }
+
     /// Indicated work of one cycle, averaged over the cylinders [J].
     fn cylinder_work(&self) -> f64 {
         self.cylinder_mean(|ring| ring.indicated_work(self.crankcase_pressure))
