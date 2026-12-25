@@ -23,6 +23,7 @@ use crate::physics::thermodynamics::ValveEvent;
 pub mod build;
 pub mod frame;
 pub mod jet;
+pub mod layout;
 pub mod walls;
 
 use build::{Ambient, ExhaustDucts, Grid, Station};
