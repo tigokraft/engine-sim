@@ -1127,8 +1127,15 @@ impl PropagationModel {
             }
             self.sources.push(source);
         }
+        let direct = self.sources.first().is_some_and(|s| !s.path.directivity);
         match self.environment.clone() {
-            Some(environment) => self.with_environment(environment),
+            Some(environment) => {
+                let mut model = self.with_environment(environment);
+                if direct {
+                    model.set_direct_monitoring(true);
+                }
+                model
+            }
             None => self,
         }
     }
@@ -1283,10 +1290,7 @@ impl PropagationModel {
 
         if let Some(surroundings) = &mut self.surroundings {
             let (sl, sr) = surroundings.mix();
-            if let Some(stem) = stems
-                .as_deref_mut()
-                .and_then(|s| s.get_mut(self.sources.len()))
-            {
+            if let Some(stem) = stems.and_then(|s| s.get_mut(self.sources.len())) {
                 *stem = (sl, sr);
             }
             left += sl;
