@@ -876,7 +876,7 @@ throttle = 1.0
 
 - **Precedence:** When running `pull --config FILE`, settings resolve in order: **CLI flags > render file > engine `[listening]`**.
 - **Segment conflicts:** `--seconds`, `--from`, and `--to` conflict with custom `--config` segments and cannot be combined with a render file that defines its own timeline.
-- **Per-source stems (`--stems DIR`):** Writes one stereo 32-bit float WAV per active source captured *before* the DC blocker, output gain, and clipper, plus `surroundings.wav` when applicable.
+- **Per-source stems (`--stems DIR`):** Writes one stereo 32-bit float WAV per active source captured *before* the DC blocker, output gain, and clipper, plus `surroundings.wav` when applicable. `pull` then brings the stems to the level of its file, so their sum differs from it only by the DC blocker, the fade-in and the output stage.
 
 ---
 

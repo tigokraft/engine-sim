@@ -193,6 +193,7 @@ impl<'a> RenderPlan<'a> {
         config.exhaust_level *= self.mix.0;
         config.structure_level *= self.mix.1;
         config.car_around_engine = self.car_around_engine;
+        let master_gain = config.master_gain;
         let mut synth = EngineSynth::new(config);
         if let Some(grid) = self.gas_exhaust {
             match EnginePath::new(&block, self.sample_rate, grid) {
@@ -286,6 +287,7 @@ impl<'a> RenderPlan<'a> {
         let sample_rate = self.sample_rate as f64;
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
         Ok(Render {
+            master_gain,
             samples,
             channels: CHANNELS,
             sample_rate,
@@ -344,6 +346,9 @@ impl RenderCost {
 /// One offline render: the audio, the speed that produced it, and its cost.
 #[derive(Debug, Clone)]
 pub struct Render {
+    /// What the synth multiplied its mix by ahead of the clipper, the plan's
+    /// gain included.
+    pub master_gain: f64,
     /// Interleaved output, [`Self::channels`] samples per frame.
     pub samples: Vec<f32>,
     /// Channels in the interleave.
@@ -361,6 +366,25 @@ pub struct Render {
 }
 
 impl Render {
+    /// Levels a render made at `rendered_at` times the normal master gain: the
+    /// samples go back to the normal gain and through [`set_level`], whose
+    /// answer is returned, and the stems, captured ahead of the master gain,
+    /// are brought to the level of the samples.
+    pub fn level(&mut self, rendered_at: f64, gain_db: Option<f64>) -> f64 {
+        for sample in &mut self.samples {
+            *sample *= rendered_at.recip() as f32;
+        }
+        let applied = set_level(&mut self.samples, gain_db);
+        let gain = (self.master_gain / rendered_at * 10f64.powf(applied / 20.0)) as f32;
+        let stems = self.stems.iter_mut().map(|(_, buffer)| buffer);
+        for buffer in stems.chain([&mut self.pre_nonlinear_mix]) {
+            for sample in buffer {
+                *sample *= gain;
+            }
+        }
+        applied
+    }
+
     /// Length of the audio [s].
     pub fn seconds(&self) -> f64 {
         self.samples.len() as f64 / (self.channels.max(1) as f64 * self.sample_rate)
@@ -871,6 +895,7 @@ mod tests {
     #[test]
     fn mono_averages_the_channels() {
         let render = Render {
+            master_gain: 1.0,
             samples: vec![1.0, 0.0, 0.5, 0.5],
             channels: 2,
             sample_rate: OFFLINE_RATE as f64,
@@ -1020,5 +1045,40 @@ mod tests {
         assert!(refused.contains("sources.starter"), "{refused}");
         assert!(refused.contains("outside"), "{refused}");
         assert_eq!(preset.check_sources().unwrap_err(), refused);
+    }
+
+    /// The stems of a levelled pull add up to the file once their sum is put
+    /// through what stands between them in the synth: the DC blocker and the
+    /// output stage, whose filters shift phase even where it does not clip.
+    #[test]
+    fn levelled_stems_add_up_to_the_file() {
+        const RENDERED_AT: f64 = 1e-4;
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset).scaled_to(1.0);
+        let mut render = RenderPlan::new(&preset, &script)
+            .with_gain(RENDERED_AT)
+            .with_stems(true)
+            .render()
+            .unwrap();
+        let applied = render.level(RENDERED_AT, Some(-6.0));
+        use crate::audio::filters::{DcBlocker, OversampledClipper};
+        let mut blockers = [DcBlocker::default(); CHANNELS];
+        let mut stages = [OversampledClipper::new(), OversampledClipper::new()];
+        // What the levelled stems are times what went into the output stage.
+        let gain = (10f64.powf(applied / 20.0) / RENDERED_AT) as f32;
+        let (mut left_over, mut whole) = (0.0f64, 0.0f64);
+        for (i, &written) in render.samples.iter().enumerate() {
+            let sum: f32 = render.stems.iter().map(|(_, buffer)| buffer[i]).sum();
+            let ear = i % CHANNELS;
+            let heard = stages[ear].process(blockers[ear].process(sum) / gain) * gain;
+            // Past the fade-in and what the blocker remembers of it.
+            if i >= render.samples.len() / 2 {
+                left_over += f64::from(written - heard).powi(2);
+                whole += f64::from(written).powi(2);
+            }
+        }
+        assert!(whole > 0.0);
+        let ratio = (left_over / whole).sqrt();
+        assert!(ratio < 1e-3, "stems are {ratio} of the file away from it");
     }
 }

@@ -16,7 +16,8 @@
 //! - `--to RPM` — speed it ends at (default the engine's redline)
 //! - `--cell-mm L` — cell length of the gas solver, 5 to 100 (default 20)
 //! - `--out FILE` — the WAV written (default `pull.wav`)
-//! - `--stems DIR` — write pre-nonlinear per-source stems and `pre_nonlinear_mix.wav` into `DIR`
+//! - `--stems DIR` — write per-source stems and `pre_nonlinear_mix.wav` into
+//!   `DIR`, at the level of the file
 //! - `--listen NAME|x,y,z`, `--env NAME|FILE` — where it is heard from, and in what
 //! - `--gain-db DB` — level of the file, -80 to 40, against the synth's normal
 //!   master gain
@@ -38,7 +39,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use rust_engine_sim::analysis::render::{set_level, RenderPlan};
+use rust_engine_sim::analysis::render::RenderPlan;
 use rust_engine_sim::analysis::render_config::{ExhaustChoice, RenderConfig};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
@@ -237,10 +238,7 @@ fn main() -> Result<()> {
         .render()
         .with_context(|| format!("rendering {engine}"))?;
     let took = started.elapsed().as_secs_f64();
-    for sample in &mut render.samples {
-        *sample *= RENDER_GAIN.recip() as f32;
-    }
-    let applied = set_level(&mut render.samples, gain_db);
+    let applied = render.level(RENDER_GAIN, gain_db);
     render.write_wav(Path::new(&out))?;
     if let Some(dir) = &stems_dir {
         render.write_stems(Path::new(dir))?;
