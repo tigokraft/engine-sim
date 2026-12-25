@@ -13,6 +13,10 @@ use crate::analysis::script::{RenderScript, Segment};
 use crate::audio::listening::{AcousticEnvironment, ListeningPosition};
 use crate::audio::room::{list_data_names, resolve_data_file};
 
+/// Longest a config's segments may run together [s], as long as `pull --seconds`
+/// takes. The whole render is held in memory.
+const MAX_SECONDS: f64 = 600.0;
+
 fn default_cell_mm() -> f64 {
     20.0
 }
@@ -130,6 +134,21 @@ impl RenderConfig {
                     }
                 }
             }
+        }
+        let total: f64 = config
+            .segments
+            .iter()
+            .map(|segment| match *segment {
+                SegmentConfig::Hold { seconds, .. } | SegmentConfig::Ramp { seconds, .. } => {
+                    seconds
+                }
+            })
+            .sum();
+        if total > MAX_SECONDS {
+            return Err(err(
+                "segments",
+                format!("run {total} s together, more than the {MAX_SECONDS} s limit"),
+            ));
         }
 
         Ok(config)
@@ -331,6 +350,39 @@ throttle = 0.5
         assert!(err.contains(&path.display().to_string()), "{err}");
         assert!(err.contains("cell_mm"), "{err}");
         assert!(err.contains("outside 5 to 100"), "{err}");
+    }
+
+    #[test]
+    fn rejects_segments_too_long_to_render() {
+        let load = |tag: &str, last: f64| {
+            let text = format!(
+                r#"
+engine = "engines/inline_4.toml"
+
+[[segments]]
+type = "hold"
+seconds = 500.0
+rpm = 2000.0
+throttle = 0.5
+
+[[segments]]
+type = "ramp"
+seconds = {last:?}
+rpm = [2000.0, 3000.0]
+throttle = [0.5, 0.5]
+"#
+            );
+            let path = write_temp_toml(tag, &text);
+            let loaded = RenderConfig::load(path.to_str().unwrap());
+            let _ = fs::remove_file(&path);
+            loaded
+        };
+        assert!(load("at_limit", 100.0).is_ok());
+        for (tag, last) in [("over", 101.0), ("huge", 1.0e300)] {
+            let err = load(tag, last).expect_err("should fail");
+            assert!(err.contains("segments"), "{err}");
+            assert!(err.contains("600 s limit"), "{err}");
+        }
     }
 
     #[test]
