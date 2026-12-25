@@ -511,6 +511,55 @@ fn bump(built: &mut Built, id: usize, a: f64, at: f64, width: f64) {
     }
 }
 
+#[test]
+#[ignore = "piece: builder"]
+fn mouths_and_the_step_size_are_as_asked() {
+    let flanged = Mouth {
+        flanged: true,
+        entry_loss: 0.5,
+        radiates: true,
+    };
+    let silent = Mouth {
+        flanged: false,
+        entry_loss: 0.0,
+        radiates: false,
+    };
+    let mut l = Layout::default();
+    l.pipe("pipe", pipe(0.3, 0.04, HOT));
+    end(&mut l, "silent", Kind::Mouth(silent), "pipe.a");
+    end(&mut l, "flanged", Kind::Mouth(flanged), "pipe.b");
+    let grid = Grid {
+        cfl: 0.5,
+        ..Grid::default()
+    };
+    let built = built_on(&l, 1, grid);
+
+    let mut by_hand = GasNetwork::new(gas());
+    let id = hand_pipe(&mut by_hand, 0.3, 0.04, HOT);
+    let duct = by_hand.duct_mut(id);
+    duct.set_cfl(0.5);
+    for (end, mouth) in [(End::Left, silent), (End::Right, flanged)] {
+        duct.set_boundary(
+            end,
+            Boundary::Open {
+                pressure: AMBIENT.pressure,
+                temperature: AMBIENT.temperature,
+                burned_fraction: 0.0,
+            },
+        );
+        if mouth.radiates {
+            duct.set_radiation(end, mouth.flanged);
+        }
+        duct.set_inflow_loss(end, mouth.entry_loss);
+    }
+    same(&built.network, &by_hand);
+    let noted = [("silent", End::Left), ("flanged", End::Right)].map(|(name, end)| BuiltEnd {
+        part: part(&l, name),
+        at: (0, end),
+    });
+    assert_eq!(built.mouths, noted);
+}
+
 /// A valve, a main run with a restriction and a bypass round it from one tee to
 /// the other, and a mouth.
 fn loop_with_bypass(opening: f64) -> Layout {
