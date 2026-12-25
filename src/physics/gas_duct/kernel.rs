@@ -243,6 +243,143 @@ cell_loop! {
     }
 }
 
+/// Largest multiple of the upwind jump a face value may move from its cell.
+const STEEPEST: f64 = 4.0;
+
+/// The middle one of the two bounds and `x`.
+#[inline(always)]
+fn clamped(x: f64, low: f64, high: f64) -> f64 {
+    lesser(greater(x, low), high)
+}
+
+/// The smallest of four if all are positive, the largest if all are negative,
+/// and otherwise nothing.
+#[inline(always)]
+fn minmod4(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let low = lesser(lesser(a, b), lesser(c, d));
+    let high = greater(greater(a, b), greater(c, d));
+    greater(low, 0.0) + lesser(high, 0.0)
+}
+
+/// What one wave carries through the downwind face of the middle one of five
+/// cells in a step of Courant number `nu`: the mean, over the stretch that
+/// crosses, of the fourth-degree polynomial with the five cell means, which is
+/// fifth order in space and time at once (Daru and Tenaud, 2004). Bounded as
+/// Suresh and Huynh bound it, so that a smooth crest is left alone and a front
+/// makes no new extremum.
+#[inline(always)]
+fn swept([a, b, c, d, e]: [f64; 5], nu: f64) -> f64 {
+    let (down, up) = (d - c, c - b);
+    let before = a - 2.0 * b + c;
+    let here = b - 2.0 * c + d;
+    let after = c - 2.0 * d + e;
+    let squared = 1.0 - nu * nu;
+    let fifth = (2.0 + nu) * (here - before) + (3.0 - nu) * (after - here);
+    let face = c + 0.5 * (1.0 - nu) * down
+        - squared * (1.0 / 6.0) * here
+        - squared * (1.0 / 120.0) * (2.0 - nu) * fifth;
+
+    let ahead = minmod4(4.0 * here - after, 4.0 * after - here, here, after);
+    let behind = minmod4(4.0 * before - here, 4.0 * here - before, before, here);
+    // `(1 - nu) / nu` keeps the step monotone.
+    let steep = if (1.0 + STEEPEST) * nu > 1.0 {
+        (1.0 - nu) / nu
+    } else {
+        STEEPEST
+    };
+    let limit = c + steep * up;
+    let middle = 0.5 * (c + d - ahead);
+    let curved = c + lesser(0.5, steep) * up + (4.0 / 3.0) * behind;
+    let low = greater(
+        lesser(lesser(c, d), middle),
+        lesser(lesser(c, limit), curved),
+    );
+    let high = lesser(
+        greater(greater(c, d), middle),
+        greater(greater(c, limit), curved),
+    );
+    clamped(face, low, high)
+}
+
+cell_loop! {
+    /// Replaces, on the faces of cells `first..end`, what the
+    /// acoustic wave leaving through that face carries: `p + rho c u` through
+    /// the right one and `p - rho c u` through the left, by [`swept`] in place
+    /// of the limited slope of [`predict`]. What the flow carries, density at
+    /// a given pressure, burnt fraction and `rho e / p`, stays as it was.
+    /// `line` holds pressure and velocity with two cells beyond each end.
+    /// Returns the cells whose faces would have come out unphysical and were
+    /// left alone.
+    fn sharpen(
+        ratio: f64,
+        flare: &[f64],
+        centre: &Quad,
+        factors: &Factors,
+        line: &[Vec<f64>; 2],
+        first: usize,
+        end: usize,
+        left: &mut Quad,
+        right: &mut Quad,
+    ) -> u64 {
+        if first >= end {
+            return 0;
+        }
+        let m = end - first;
+        // Cell `first + i` and the two on each side of it.
+        let [pressure, velocity] = line;
+        let u: [&[f64]; 5] = std::array::from_fn(|j| &velocity[first + j..first + j + m]);
+        let p: [&[f64]; 5] = std::array::from_fn(|j| &pressure[first + j..first + j + m]);
+        let rho = &centre.0[0][first + 1..first + 1 + m];
+        let gamma = &factors.gamma[first + 1..first + 1 + m];
+        let flare = &flare[first..first + m];
+        let low = view_mut(left, first, m);
+        let high = view_mut(right, first, m);
+        let mut failed = 0;
+        for i in 0..m {
+            let (rho, speed, held) = (rho[i], u[2][i], p[2][i]);
+            let squared = gamma[i] * held / rho;
+            let c = squared.sqrt();
+            let z = rho * c;
+            // Each invariant's share of the area source in half a step.
+            let source = -0.5 * ratio * speed * flare[i] * gamma[i] * held;
+            let plus: [f64; 5] = std::array::from_fn(|j| p[j][i] + z * u[j][i]);
+            // Seen from the left face, so from the far end of the stencil.
+            let minus: [f64; 5] = std::array::from_fn(|j| p[4 - j][i] - z * u[4 - j][i]);
+            let rightward = (speed + c) * ratio;
+            let leftward = (c - speed) * ratio;
+            let out_right = swept(plus, clamped(rightward, 0.0, 1.0)) + source;
+            let out_left = swept(minus, clamped(leftward, 0.0, 1.0)) + source;
+
+            // The other wave of each face keeps the value it had.
+            let back_right = high[2][i] - z * high[1][i];
+            let back_left = low[2][i] + z * low[1][i];
+            let half = 0.5;
+            let inverse_z = half / z;
+            let right_p = half * (out_right + back_right);
+            let right_u = inverse_z * (out_right - back_right);
+            let left_p = half * (back_left + out_left);
+            let left_u = inverse_z * (back_left - out_left);
+            let inverse_squared = 1.0 / squared;
+            let right_rho = high[0][i] + (right_p - high[2][i]) * inverse_squared;
+            let left_rho = low[0][i] + (left_p - low[2][i]) * inverse_squared;
+
+            let good = physical(right_rho, right_u, right_p)
+                & physical(left_rho, left_u, left_p);
+            // Supersonic flow hears nothing from that side.
+            let to_right = good & (rightward > 0.0);
+            let to_left = good & (leftward > 0.0);
+            high[0][i] = if to_right { right_rho } else { high[0][i] };
+            high[1][i] = if to_right { right_u } else { high[1][i] };
+            high[2][i] = if to_right { right_p } else { high[2][i] };
+            low[0][i] = if to_left { left_rho } else { low[0][i] };
+            low[1][i] = if to_left { left_u } else { low[1][i] };
+            low[2][i] = if to_left { left_p } else { low[2][i] };
+            failed += u64::from(!good);
+        }
+        failed
+    }
+}
+
 /// One side of a face: its primitive state, `rho e / p` and `gamma`.
 #[derive(Clone, Copy)]
 pub(super) struct Side {

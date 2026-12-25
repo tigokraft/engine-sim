@@ -256,3 +256,118 @@ fn report_small_wave_loss() {
         }
     }
 }
+
+/// Bounds set from the second-order scheme's figures before the fifth order
+/// went in: a quarter of its loss at 4 kHz and half of it at 8 kHz, in decibels
+/// a metre at 20 mm. At 293 K, 8 kHz is two cells to a wave and no scheme of
+/// this width keeps it: there the bound is the old figure.
+#[test]
+fn a_small_wave_keeps_its_level_and_its_speed_on_a_20_mm_grid() {
+    // Temperature, frequency, old loss and the share of it allowed.
+    for (temperature, frequency, old, share) in [
+        (293.0, 4e3, 98.35, 0.25),
+        (293.0, 8e3, 182.98, 1.0),
+        (1000.0, 4e3, 11.44, 0.25),
+        (1000.0, 8e3, 124.90, 0.5),
+    ] {
+        for (name, mach, toward) in FLOWS {
+            // Against the stream the wave is shorter and the old scheme lost
+            // more: 146.88, 210.70, 17.91 and 184.43. The same shares hold to
+            // within the 1 % given here.
+            let old = match (toward < 0.0, temperature < 500.0, frequency < 5e3) {
+                (false, ..) => old,
+                (true, true, true) => 146.88,
+                (true, true, false) => 210.70,
+                (true, false, true) => 17.91,
+                (true, false, false) => 184.43,
+            };
+            let (loss, speed) = interior(temperature, mach, toward, frequency, 0.02);
+            println!("{temperature} K {name} {frequency} Hz: {loss:.2} dB/m, {speed:+.2} %");
+            assert!(
+                loss < 1.01 * share * old,
+                "{temperature} K {name} {frequency} Hz: {loss} dB/m"
+            );
+            if frequency < 5e3 || temperature > 500.0 {
+                let allowed = if frequency < 5e3 { 0.5 } else { 1.0 };
+                assert!(speed.abs() < allowed, "{name} {frequency} Hz: {speed} %");
+            }
+        }
+    }
+}
+
+#[test]
+fn walls_and_straight_joints_lose_no_more_than_the_pipe() {
+    for element in [Element::Wall, Element::Joint] {
+        for frequency in [2e3, 4e3, 6e3] {
+            let loss = end_loss(element, 1000.0, frequency, 0.02);
+            assert!(loss.abs() < 0.05, "{element:?} {frequency} Hz: {loss} dB");
+        }
+    }
+}
+
+/// How far the values go beyond `low..high`, against that span.
+fn overshoot(values: impl Iterator<Item = f64>, low: f64, high: f64) -> f64 {
+    values
+        .map(|v| (v - high).max(low - v).max(0.0))
+        .fold(0.0, f64::max)
+        / (high - low)
+}
+
+#[test]
+fn a_shock_tube_makes_no_new_extremum() {
+    for n in [100, 400] {
+        let mut duct = GasDuct::new(1.0, &areas(n, |_| 1.0), AIR);
+        for i in 0..n {
+            let high = 2 * i < n;
+            duct.set_cell(
+                i,
+                Primitive {
+                    density: if high { 1.0 } else { 0.125 },
+                    pressure: if high { 1.0 } else { 0.1 },
+                    ..Primitive::default()
+                },
+            );
+        }
+        advance(&mut duct, 0.2);
+        let cells = || (0..n).map(|i| duct.cell(i));
+        let pressure = overshoot(cells().map(|w| w.pressure), 0.1, 1.0);
+        let density = overshoot(cells().map(|w| w.density), 0.125, 1.0);
+        assert!(pressure < 0.01 && density < 0.01, "{pressure} {density}");
+        assert_eq!(duct.first_order_fallbacks(), 0);
+        assert_eq!(duct.sharpening_fallbacks(), 0);
+    }
+}
+
+/// A square step of 1 kPa, run a metre and compared with where acoustics puts
+/// it. The bound on the error is what the second-order scheme gave.
+#[test]
+fn a_steep_pulse_keeps_its_shape_without_ringing() {
+    let n = 100;
+    let mut duct = GasDuct::new(2.0, &areas(n, |_| AREA), AIR);
+    let ambient = still(AIR, P0, 300.0);
+    let c = AIR.sound_speed(P0, ambient.density);
+    let square = |x: f64| if (x - 0.5).abs() < 0.2 { 1e3 } else { 0.0 };
+    for i in 0..n {
+        let p = square((i as f64 + 0.5) * duct.dx());
+        duct.set_cell(
+            i,
+            Primitive {
+                density: ambient.density + p / (c * c),
+                velocity: p / (ambient.density * c),
+                pressure: P0 + p,
+                burned_fraction: 0.0,
+            },
+        );
+    }
+    advance(&mut duct, 1.0 / c);
+    let p = |i: usize| duct.cell(i).pressure - P0;
+    let over = overshoot((0..n).map(p), 0.0, 1e3);
+    let error = (0..n)
+        .map(|i| (p(i) - square((i as f64 + 0.5) * duct.dx() - 1.0)).abs() * duct.dx())
+        .sum::<f64>();
+    println!("steep pulse: overshoot {over:.4}, L1 error {error:.2} Pa m");
+    assert!(over < 0.01, "{over}");
+    assert!(error < OLD_STEEP_ERROR, "{error}");
+}
+
+const OLD_STEEP_ERROR: f64 = 41.8;

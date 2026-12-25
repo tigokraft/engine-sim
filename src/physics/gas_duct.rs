@@ -12,9 +12,11 @@
 //! ```
 //!
 //! solved by finite volumes on a uniform grid with the area given at the faces:
-//! MUSCL-Hancock with a monotonised-central limiter on the primitive variables
-//! and HLLC fluxes. The gas is the cylinder's mixture (see [`Gas`]). `x` points from the left end to the right end, and every
-//! flux and velocity in this module is positive along `x`.
+//! MUSCL-Hancock with a monotonised-central limiter on the primitive variables,
+//! the two acoustic waves then taken at fifth order (see `Isa::sharpen`), and
+//! HLLC fluxes. The gas is the cylinder's mixture (see [`Gas`]). `x` points
+//! from the left end to the right end, and every flux and velocity in this
+//! module is positive along `x`.
 
 mod gas;
 mod isa;
@@ -249,6 +251,11 @@ pub struct GasDuct {
     /// Scratch: limited slopes, and wave speed bounds at the inside faces.
     slope: Quad,
     energy_slope: Vec<f64>,
+    /// Scratch: pressure and velocity with two cells beyond each end.
+    line: [Vec<f64>; 2],
+    /// The two cells beyond each coupled end, where they are more of the same
+    /// pipe.
+    beyond: [Option<[[f64; 2]; 2]>; 2],
     slow: Vec<f64>,
     fast: Vec<f64>,
     first_order: Vec<bool>,
@@ -269,6 +276,7 @@ pub struct GasDuct {
     /// Ends whose flux is supplied by a network.
     coupled: [bool; 2],
     fallbacks: u64,
+    sharpened_fallbacks: u64,
     rejections: u64,
 }
 
@@ -329,6 +337,8 @@ impl GasDuct {
             cv: vec![0.0; n],
             slope: Quad::new(n),
             energy_slope: vec![0.0; n],
+            line: [vec![0.0; n + 4], vec![0.0; n + 4]],
+            beyond: [None; 2],
             slow: vec![0.0; n - 1],
             fast: vec![0.0; n - 1],
             first_order: vec![false; n],
@@ -343,6 +353,7 @@ impl GasDuct {
             wall: Wall::default(),
             coupled: [false; 2],
             fallbacks: 0,
+            sharpened_fallbacks: 0,
             rejections: 0,
         };
         duct.fill(Primitive {
@@ -531,6 +542,12 @@ impl GasDuct {
         self.fallbacks
     }
 
+    /// Cells whose fifth-order face values were unphysical and left at second
+    /// order, since construction.
+    pub fn sharpening_fallbacks(&self) -> u64 {
+        self.sharpened_fallbacks
+    }
+
     /// Substeps thrown away and retried at half length, since construction.
     pub fn rejected_substeps(&self) -> u64 {
         self.rejections
@@ -620,8 +637,8 @@ impl GasDuct {
         }
     }
 
-    /// One MUSCL-Hancock step of length `h`, committed only if every cell comes
-    /// out physical.
+    /// One step of length `h`, committed only if every cell comes out
+    /// physical.
     fn try_substep(&mut self, h: f64) -> bool {
         self.begin();
         self.reconstruct(h);
@@ -672,6 +689,18 @@ impl GasDuct {
             &mut self.left_energy,
             &mut self.right_energy,
         );
+        let (first, last) = self.line_up();
+        self.sharpened_fallbacks += self.isa.sharpen(
+            h / self.dx,
+            &self.flare,
+            &self.centre,
+            &self.centre_factors,
+            &self.line,
+            first,
+            last,
+            &mut self.left_face,
+            &mut self.right_face,
+        );
         self.isa.interior_fluxes(
             &self.face_area,
             &self.left_face,
@@ -688,6 +717,69 @@ impl GasDuct {
                 self.apply_boundary(end);
             }
         }
+    }
+
+    /// Lays out in `line` the pressure and velocity of every cell and of two
+    /// beyond each end, and returns the cells [`Isa::sharpen`] may take.
+    ///
+    /// Behind a wall the two are the cells' images, and across a joint of equal
+    /// areas and cells they are the neighbour's, so every cell is taken. Past
+    /// any other end only the ghost is known, and the end cell is left out.
+    fn line_up(&mut self) -> (usize, usize) {
+        let n = self.cells();
+        let [pressure, velocity] = &mut self.line;
+        pressure[2..n + 2].copy_from_slice(&self.centre.0[2][1..n + 1]);
+        velocity[2..n + 2].copy_from_slice(&self.centre.0[1][1..n + 1]);
+        let (mut first, mut last) = (0, n);
+        for end in [End::Left, End::Right] {
+            let wall = !self.coupled[end as usize]
+                && matches!(self.boundary[end as usize], Boundary::Closed);
+            let beyond = if wall {
+                Some(self.end_pair(end).map(|[p, u]| [p, -u]))
+            } else {
+                self.beyond[end as usize]
+            };
+            // Where the two go, nearest first, and the ghost in `centre`.
+            let (at, ghost) = match end {
+                End::Left => ([1, 0], 0),
+                End::Right => ([n + 2, n + 3], n + 1),
+            };
+            let [pressure, velocity] = &mut self.line;
+            match beyond {
+                Some(beyond) => {
+                    for (j, [p, u]) in at.into_iter().zip(beyond) {
+                        pressure[j] = p;
+                        velocity[j] = u;
+                    }
+                }
+                None => {
+                    pressure[at[0]] = self.centre.0[2][ghost];
+                    velocity[at[0]] = self.centre.0[1][ghost];
+                    match end {
+                        End::Left => first = 1,
+                        End::Right => last = n - 1,
+                    }
+                }
+            }
+        }
+        (first, last)
+    }
+
+    /// The two cells beyond a coupled end as pressure and velocity, nearest
+    /// first, where they are a continuation of this duct.
+    pub(super) fn set_beyond(&mut self, end: End, beyond: Option<[[f64; 2]; 2]>) {
+        self.beyond[end as usize] = beyond;
+    }
+
+    /// The pressure and velocity of the two cells at an end, nearest first, as
+    /// loaded for this substep.
+    pub(super) fn end_pair(&self, end: End) -> [[f64; 2]; 2] {
+        let n = self.cells();
+        let at = match end {
+            End::Left => [1, 2],
+            End::Right => [n, n - 1],
+        };
+        at.map(|i| [self.centre.0[2][i], self.centre.0[1][i]])
     }
 
     /// Tries the update. A cell that comes out unphysical has both its faces

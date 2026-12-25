@@ -987,6 +987,16 @@ impl GasNetwork {
                 } else {
                     mirrored(&self.ducts[id], end)
                 };
+                let same = joint.equal_areas
+                    && (self.ducts[id].dx() - self.ducts[other_id].dx()).abs()
+                        <= 1e-9 * self.ducts[id].dx();
+                let beyond = same.then(|| {
+                    let turned = if end == other_end { -1.0 } else { 1.0 };
+                    self.ducts[other_id]
+                        .end_pair(other_end)
+                        .map(|[p, u]| [p, turned * u])
+                });
+                self.ducts[id].set_beyond(end, beyond);
                 self.ducts[id].set_ghost(end, ghost);
             }
         }
@@ -1005,6 +1015,9 @@ impl GasNetwork {
         }
         for valve in &self.valves {
             let (id, end) = valve.leg.port;
+            let shut = (valve.effective_area <= 0.0)
+                .then(|| self.ducts[id].end_pair(end).map(|[p, u]| [p, -u]));
+            self.ducts[id].set_beyond(end, shut);
             let ghost = if valve.effective_area > 0.0 {
                 mirrored(&self.ducts[id], end)
             } else {
