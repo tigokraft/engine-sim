@@ -2188,6 +2188,11 @@ fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> String {
         .and_then(|(part, _)| table.rows.get(part.parse::<usize>().ok()?)?.shell);
     let piece = match shell.map(|shell| shell.part) {
         Some(Part::Header) => "exhaust.primaries".to_string(),
+        // The collector's taper and the turbine's throat both narrow to what
+        // the file gives as the outlet.
+        Some(Part::Collector) if why.contains("area at b") => {
+            "exhaust.collector.outlet_diameter".to_string()
+        }
         Some(Part::Collector) => "exhaust.collector".to_string(),
         Some(Part::Pipe) => "exhaust pipe".to_string(),
         Some(Part::Catalyst) => "exhaust catalyst".to_string(),
