@@ -377,10 +377,13 @@ impl SnapshotSource {
             intake_mass_flow += flow;
         }
 
+        // Heat stops where the exhaust valve opens now, which a turned or
+        // switched cam moves off the angle the cycle tables are cut at.
+        let at_opening = block.ring.sample(block.model.valves.exhaust.open_angle);
         let burned_at_evo = if spark_cut {
             0.0
         } else {
-            at_evo.burned_fraction
+            at_opening.burned_fraction
         };
         let dead_plug_count = (0..block.firing.len())
             .filter(|&i| !block.ecu.is_spark_ok(i) && block.ecu.is_fuel_ok(i))
@@ -397,7 +400,7 @@ impl SnapshotSource {
             && controls.throttle < 0.20
             && rpm >= 2_000.0;
         let anti_lag_fuel = if anti_lag_active { 25.0e-6 } else { 0.0 };
-        let unburnt_fuel_mass = block.model.trapped_fuel_mass(at_evo.mass, burned_at_evo)
+        let unburnt_fuel_mass = block.model.trapped_fuel_mass(at_opening.mass, burned_at_evo)
             + tip_in
             + dead_plug_fuel
             + anti_lag_fuel;

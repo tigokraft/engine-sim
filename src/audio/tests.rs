@@ -892,3 +892,47 @@ fn a_diesel_has_no_knock_voice() {
     // starts at.
     assert!(highest > 1.0, "the integral only reached {highest}");
 }
+
+#[test]
+fn what_the_exhaust_opening_cuts_off_is_voiced_once() {
+    use crate::physics::cylinder::deg;
+    // The source is built on a valve that opens at 375, in mid burn.
+    let mut block = v8();
+    let stock = block.model.valves.exhaust;
+    let early = deg(375.0);
+    block.model.valves.exhaust.open_angle = early;
+    block.model.valves.exhaust.duration = stock.close_angle() + CYCLE_ANGLE - early;
+    block.model.valves.exhaust.duration %= CYCLE_ANGLE;
+    let mut source = SnapshotSource::new(&block);
+    let dt = 1.0 / 240.0;
+    // `exp(-a tau^(n+1))` of the latched fuel is unburnt at `opening`.
+    let check = |block: &EngineBlock, source: &mut SnapshotSource, opening: f64| {
+        let latch = block.master.latch;
+        let wiebe = *block.model.combustion.spark().expect("spark plugs");
+        let tau = ((opening - wiebe.spark_angle) / wiebe.duration).min(1.0);
+        let left = (-wiebe.efficiency_parameter * tau.powf(wiebe.form_factor + 1.0)).exp();
+        let heard = source.sample(block, 4_000.0, dt, EngineControls::wide_open());
+        let voiced = f64::from(heard.unburnt_fuel_mass) / latch.fuel_mass;
+        assert!(
+            (voiced - left).abs() < 0.02 * left + 0.002,
+            "{voiced:.4} of the fuel voiced, {left:.4} left at the opening"
+        );
+        left
+    };
+    for _ in 0..600 {
+        block.update(dt, 4_000.0);
+    }
+    let left = check(&block, &mut source, early);
+    assert!(left > 0.2, "the opening cuts nothing off: {left}");
+    // And it does not burn afterwards.
+    let at = |angle: f64| block.ring.sample(angle).burned_fraction;
+    assert!((at(early + deg(60.0)) - at(early + deg(2.0))).abs() < 1e-3);
+
+    // The cam turns the opening back after the burn: what was still burning
+    // at the source's own angle is not unburnt.
+    block.model.valves.exhaust = stock;
+    for _ in 0..600 {
+        block.update(dt, 4_000.0);
+    }
+    assert!(check(&block, &mut source, stock.open_angle) < 0.02);
+}
