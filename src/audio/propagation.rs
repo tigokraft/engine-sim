@@ -2336,24 +2336,37 @@ mod tests {
     }
 
     #[test]
-    fn the_straight_line_stays_current_behind_the_body() {
+    fn the_straight_and_road_reads_stay_current_behind_the_body() {
         let fs = 48_000.0;
         let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
         let mut path = AperturePath::new(aperture, fs).with_body(Some(CarBody::default()), false);
         let listener = Listener::new([0.3, -4.0, 0.8]);
-        let mut twin = DelayLine::with_max_delay(8_192);
-        let mut delay = 1.0;
+        // Direct left and right, then off the road left and right.
+        let mut twins = vec![DelayLine::with_max_delay(8_192); 4];
+        let mut delays = [1.0; 4];
         for n in 0..2_000 {
             let x = (n as f32 * 0.9).sin();
             path.step_propagated(x, &listener);
-            delay = path.geometry.unwrap().delay[0];
-            twin.push(x);
-            twin.read(delay);
+            let g = path.geometry.unwrap();
+            delays = [g.delay[0], g.delay[1], g.ground_delay[0], g.ground_delay[1]];
+            for (twin, delay) in twins.iter_mut().zip(delays) {
+                twin.push(x);
+                twin.read(delay);
+            }
         }
-        assert!(!path.shadow.as_ref().unwrap().fans[0][0].free);
-        // One more read from copies of both: the same only if the states are.
-        let got = path.left_delay.clone().read(delay);
-        assert_eq!(got, twin.read(delay));
+        let fans = &path.shadow.as_ref().unwrap().fans;
+        assert!(fans.iter().flatten().all(|fan| !fan.free));
+        // One more read from copies of each pair: the same only if the states are.
+        let lines = [
+            &path.left_delay,
+            &path.right_delay,
+            &path.left_ground,
+            &path.right_ground,
+        ];
+        for (i, ((line, twin), delay)) in lines.into_iter().zip(&mut twins).zip(delays).enumerate()
+        {
+            assert_eq!(line.clone().read(delay), twin.read(delay), "line {i}");
+        }
     }
 
     #[test]
