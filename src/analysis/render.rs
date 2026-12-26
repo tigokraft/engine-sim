@@ -1701,6 +1701,22 @@ mod tests {
     }
 
     #[test]
+    fn a_starter_that_cannot_move_the_crank_does_not_creep_it() {
+        let mut preset = EnginePreset::inline_four();
+        // Friction no motor gets past.
+        preset.load.0 = 10_000.0;
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        idle.starter.engage();
+        let rest = idle.engine().angle();
+        for _ in 0..(0.5 * PHYSICS_HZ) as usize {
+            idle.frame();
+            assert_eq!(idle.rpm(), 0.0);
+            assert_eq!(idle.engine().angle(), rest);
+        }
+    }
+
+    #[test]
     fn an_engine_its_starter_cannot_turn_is_an_error() {
         let mut preset = EnginePreset::inline_four();
         // Friction no motor gets past.
