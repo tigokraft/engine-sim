@@ -205,6 +205,11 @@ impl<'a> RenderPlan<'a> {
     /// If the preset's `[sources]` names a source the engine does not have, or
     /// gives one a geometry that cannot be.
     pub fn render(&self) -> Result<Render> {
+        Ok(self.render_with_block()?.0)
+    }
+
+    /// [`Self::render`], and the block it drove, as the script left it.
+    fn render_with_block(&self) -> Result<(Render, EngineBlock)> {
         let dt = 1.0 / PHYSICS_HZ;
         let mut block = self.preset.block(self.environment);
 
@@ -298,7 +303,7 @@ impl<'a> RenderPlan<'a> {
 
         let sample_rate = self.sample_rate as f64;
         let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
-        Ok(Render {
+        let render = Render {
             master_gain,
             samples,
             channels: CHANNELS,
@@ -311,7 +316,8 @@ impl<'a> RenderPlan<'a> {
             },
             stems: stem_names.into_iter().zip(stem_buffers).collect(),
             pre_nonlinear_mix,
-        })
+        };
+        Ok((render, block))
     }
 }
 
@@ -1438,6 +1444,22 @@ mod tests {
             heard = heard.max(mix.abs());
         }
         assert!(heard > 0.0, "silence");
+    }
+
+    #[test]
+    fn a_solved_render_reports_its_cylinders_knocks() {
+        let mut preset = EnginePreset::inline_four();
+        preset.model.knock.octane_number = 40.0;
+        let script = RenderScript::new("knock", "knock", vec![Segment::hold(0.5, 4000.0, 1.0)]);
+        let (_, block) = idling(&preset, &script).render_with_block().unwrap();
+        // Only a report puts a cylinder on a spark of its own.
+        assert!(
+            block.cylinder_spark_angle(0).is_some(),
+            "no knock reported"
+        );
+        let retard = block.ecu.cylinder_knock_retard;
+        assert!(retard[..4].iter().all(|&r| r > 0.0), "{retard:?}");
+        assert!(retard[4..].iter().all(|&r| r == 0.0), "{retard:?}");
     }
 
     #[test]
