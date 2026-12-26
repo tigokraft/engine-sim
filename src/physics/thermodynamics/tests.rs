@@ -101,71 +101,6 @@ fn wiebe_rate_peaks_inside_the_burn_window() {
 }
 
 #[test]
-fn an_undiluted_charge_burns_exactly_as_it_did_before_dilution_existed() {
-    // The neutrality half of the dilution model. A cylinder that scavenged
-    // perfectly has nothing inert in it, so nothing about its burn may
-    // move — not by a tolerance, exactly.
-    let wiebe = WiebeProfile::default();
-    assert_eq!(wiebe.diluted(0.0), wiebe);
-    assert_eq!(
-        wiebe.diluted(-1.0),
-        wiebe,
-        "a negative residual is no residual"
-    );
-}
-
-#[test]
-fn a_diluted_charge_burns_slower_and_less_completely() {
-    // Both halves of the claim, against the analytic Wiebe rather than
-    // against a rendered anything. `x_b` at the end of the nominal burn is
-    // `1 - exp(-a)` by construction, so the completeness is readable
-    // straight off the efficiency parameter.
-    let wiebe = WiebeProfile::default();
-    let clean = 1.0 - (-wiebe.efficiency_parameter).exp();
-
-    let mut previous_completeness = clean;
-    let mut previous_duration = wiebe.duration;
-    for residual in [0.05, 0.10, 0.20, 0.30] {
-        let diluted = wiebe.diluted(residual);
-        let completeness = 1.0 - (-diluted.efficiency_parameter).exp();
-        assert!(
-            completeness < previous_completeness,
-            "burn completeness must fall with residual: {completeness:.4} at \
-             {residual} is not under {previous_completeness:.4}"
-        );
-        assert!(
-            diluted.duration > previous_duration,
-            "burn duration must rise with residual: {:.1} deg at {residual} is \
-             not over {:.1} deg",
-            diluted.duration.to_degrees(),
-            previous_duration.to_degrees()
-        );
-        previous_completeness = completeness;
-        previous_duration = diluted.duration;
-    }
-
-    // At the dilution limit the flame is a misfire rather than a divide by
-    // zero: a finite, very long burn that consumes almost nothing.
-    let dead = wiebe.diluted(DILUTION_LIMIT);
-    assert!(dead.duration.is_finite() && dead.duration > 4.0 * wiebe.duration);
-    let dead_completeness = 1.0 - (-dead.efficiency_parameter).exp();
-    assert!(
-        dead_completeness < 0.3,
-        "a charge past the dilution limit must barely light: {dead_completeness:.3}"
-    );
-
-    // And the fuel that does not burn is what leaves through the port.
-    // A tenth residual is a percent or two of the charge's fuel going out
-    // unburnt, which is the quantity the backfire voice reads.
-    let lopey = wiebe.diluted(0.10);
-    let unburnt = (-lopey.efficiency_parameter).exp();
-    assert!(
-        (0.005..0.10).contains(&unburnt),
-        "a tenth residual should leave a few per cent of the fuel unburnt, got {unburnt:.4}"
-    );
-}
-
-#[test]
 fn a_stock_ramp_reproduces_the_raised_cosine_it_replaced() {
     // The neutrality proof for the profile parameter. Every preset in the
     // catalogue ships the default ramp, so the lift curve they were
@@ -1147,13 +1082,12 @@ fn burnt_fraction_reaches_the_fresh_charge_without_clamping() {
     st.cylinder.burned_fraction = residual;
     st.latch.fuel_mass = 3e-5;
     st.latch.dilution = residual;
-    let burn = wiebe.diluted(residual);
     let mut highest = 0.0_f64;
-    for _ in 0..(burn.duration.to_degrees() / 0.25).ceil() as usize + 40 {
+    for _ in 0..(wiebe.duration.to_degrees() / 0.25).ceil() as usize + 40 {
         st = solver.substep(&model, &st, omega, deg(0.25), &ports);
         highest = highest.max(st.cylinder.burned_fraction);
     }
-    let expected = 1.0 - (1.0 - residual) * (-burn.efficiency_parameter).exp();
+    let expected = 1.0 - (1.0 - residual) * (-wiebe.efficiency_parameter).exp();
     // The Wiebe rate stops dead at the end of the burn, so the last step is
     // only first-order accurate.
     approx(st.cylinder.burned_fraction, expected, 5e-4);
@@ -1174,7 +1108,7 @@ fn unburnt_remainder_does_not_depend_on_the_frame_rate() {
                 block.update(1.0 / hz, rpm);
             }
             let latch = block.master.latch;
-            // `a` as this cycle's charge dilutes it.
+            // What each Wiebe of this cycle leaves unburnt.
             let expected: f64 = block
                 .model
                 .combustion_of(&latch)
@@ -1362,6 +1296,7 @@ fn the_end_gas_is_the_bulk_gas_until_the_spark() {
         model.knock.dknock_dt(
             st.cylinder.pressure(&model.geometry, &model.gas),
             st.cylinder.temperature,
+            st.latch.dilution,
         )
     };
     let mut bulk_integral = 0.0;
@@ -1463,4 +1398,219 @@ fn two_valves_flow_twice_what_one_does() {
         assert_eq!(two.effective_area(theta), 2.0 * one.effective_area(theta));
     }
     assert_eq!(two.seat_area(), 2.0 * one.seat_area());
+}
+
+// The hand-worked burn: the default Wiebe, spark 340, duration 60, a = 5,
+// n = 2. At 370 it is half through and has burned
+// `1 - exp(-5 / 8) = 0.46474`; all of it is `1 - exp(-5) = 0.99326`.
+
+/// The combustion `model` would latch for a charge lit, on a diesel, as
+/// `autoignition` says.
+fn latched(model: &CylinderModel, autoignition: Option<Autoignition>) -> CycleCombustion {
+    let mut latch = CycleLatch::ambient(&model.geometry, &model.gas, &Environment::default());
+    latch.autoignition = autoignition;
+    model.cycle_combustion(&latch)
+}
+
+fn opening_at(angle: f64, combustion: HeatRelease) -> CylinderModel {
+    let mut model = CylinderModel {
+        combustion,
+        ..CylinderModel::default()
+    };
+    model.valves.exhaust.open_angle = angle;
+    model
+}
+
+/// Fraction burned over the whole cycle from `from` degrees, in half degrees,
+/// and the angles [deg] of the steps that released any.
+fn over_a_cycle(burn: &CycleCombustion, from: f64) -> (f64, Vec<f64>) {
+    let mut sum = 0.0;
+    let mut burning = Vec::new();
+    for i in 0..1440 {
+        let at = (from + 0.5 * f64::from(i)).rem_euclid(720.0);
+        let released = burn.increment(deg(at), deg(0.5));
+        let rate = burn.dburned_dtheta(deg(at + 0.25));
+        assert_eq!(released > 0.0, rate > 0.0, "rate and increment at {at}");
+        if released > 0.0 {
+            burning.push(at);
+        }
+        sum += released;
+    }
+    (sum, burning)
+}
+
+#[test]
+fn heat_ends_where_the_exhaust_valve_opens() {
+    for (opening, expected) in [(370.0, 0.46474), (500.0, 0.99326)] {
+        let burn = latched(&opening_at(deg(opening), HeatRelease::default()), None);
+        approx(over_a_cycle(&burn, 0.0).0, expected, 1e-5);
+    }
+}
+
+#[test]
+fn nothing_burns_before_the_spark_or_after_the_exhaust_opens() {
+    let opening = 500.0;
+    for duration in [60.0, 700.0] {
+        let wiebe = WiebeProfile::new(deg(340.0), deg(duration), 5.0, 2.0, 0.97);
+        let model = opening_at(deg(opening), HeatRelease::Spark(wiebe));
+        let mean = latched(&model, None);
+        // Twenty degrees late and half as long again, about its middle: the
+        // spark moves to `360 - half / 2`, `half = duration (ln 2 / 5)^(1/3)`.
+        let late = mean.scattered(deg(20.0), 1.5);
+        let half = duration * (std::f64::consts::LN_2 / 5.0).cbrt();
+        for (burn, spark) in [
+            (mean, 340.0),
+            (late, (360.0 - 0.5 * half).rem_euclid(720.0)),
+        ] {
+            let (_, burning) = over_a_cycle(&burn, 0.0);
+            assert!(!burning.is_empty(), "{duration} deg never burned");
+            for at in burning {
+                let since = (at + 0.25 - spark).rem_euclid(720.0);
+                assert!(
+                    since < (opening - spark).rem_euclid(720.0),
+                    "{duration} deg from {spark:.1} burns at {at}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_plug_and_diesel_heat_ends_where_the_exhaust_valve_opens() {
+    // The trailing plug, ten degrees behind with 0.3 of the charge, is a third
+    // through at 370: `0.7 * 0.46474 + 0.3 * (1 - exp(-5 / 27)) = 0.37603`.
+    let two = TwoPlugCombustion::new(WiebeProfile::default(), deg(10.0), 0.3);
+    let burn = latched(&opening_at(deg(370.0), HeatRelease::TwoPlug(two)), None);
+    approx(over_a_cycle(&burn, 0.0).0, 0.37603, 1e-5);
+
+    // Lit at 360, half of it premixed over 40 degrees and half diffusion over
+    // 80. At 380 they are a half and a quarter through:
+    // `0.5 * 0.46474 + 0.5 * (1 - exp(-5 / 64)) = 0.26994`.
+    let diesel = DieselCombustion {
+        premixed_duration: deg(40.0),
+        diffusion_duration: deg(80.0),
+        premixed_form_factor: 2.0,
+        diffusion_form_factor: 2.0,
+        efficiency_parameter: 5.0,
+        ..DieselCombustion::default()
+    };
+    let model = opening_at(deg(380.0), HeatRelease::Compression(diesel));
+    let ignition = Autoignition {
+        angle: deg(360.0),
+        delay: 0.001,
+        premixed_fraction: 0.5,
+    };
+    approx(
+        over_a_cycle(&latched(&model, Some(ignition)), 0.0).0,
+        0.26994,
+        1e-5,
+    );
+}
+
+#[test]
+fn a_sealed_charge_of_much_residual_burns_its_fresh_part_to_the_opening() {
+    // 0.6 of the charge is fresh, and 0.46474 of that burns by 370: the burnt
+    // fraction gains 0.27884.
+    let mut model = opening_at(deg(370.0), HeatRelease::default());
+    model.heat.scaling = 0.0;
+    // Sealed: the valves never lift, and heat still stops at the opening.
+    model.valves.intake.duration = 0.0;
+    model.valves.exhaust.duration = 0.0;
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(3000.0);
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = deg(300.0);
+    st.cylinder.burned_fraction = 0.4;
+    st.latch = model.latch(&st.cylinder, omega);
+    st.latch.pressure = env.pressure;
+    // On past the whole burn.
+    for _ in 0..150 {
+        st = solver.substep(&model, &st, omega, deg(1.0), &ports);
+    }
+    approx(st.cylinder.burned_fraction - 0.4, 0.27884, 1e-5);
+}
+
+/// McKenzie's `(1 - w)^-0.618` by hand: `ln 0.32 = -1.13943`, times `-0.618`
+/// is `0.70417`, whose exponential is `2.022`; `ln 0.95 = -0.05129` gives
+/// `0.03170` and `1.032`. The integral runs that much slower.
+#[test]
+fn burnt_gas_lengthens_the_knock_delay_by_mckenzies_factor() {
+    let knock = KnockModel::default();
+    let plain = knock.dknock_dt(3.0e6, 850.0, 0.0);
+    assert!((plain * knock.ignition_delay(3.0e6, 850.0) - 1.0).abs() < 1e-12);
+    for (burnt, factor) in [(0.0, 1.0), (0.05, 1.032), (0.68, 2.022)] {
+        assert!((KnockModel::dilution_factor(burnt) - factor).abs() < 5e-4);
+        let slowed = plain / knock.dknock_dt(3.0e6, 850.0, burnt);
+        assert!((slowed - factor).abs() < 5e-4, "{burnt}: {slowed}");
+    }
+}
+
+/// Peak knock integral and peak pressure [Pa] of one sealed charge, from
+/// `from` [deg, cycle coords] to 480.
+fn sealed_charge(
+    model: &CylinderModel,
+    from: f64,
+    pressure: f64,
+    temperature: f64,
+    burnt: f64,
+    rpm: f64,
+) -> (f64, f64) {
+    let env = Environment::default();
+    let ports = PortConditions::from_environment(&env, &model.gas);
+    let solver = Rk4Solver::default();
+    let omega = rpm_to_omega(rpm);
+    let mut st = ThermoState::at_ambient(&model.geometry, &model.gas, &env);
+    st.cylinder.theta = deg(from);
+    st.cylinder.temperature = temperature;
+    st.cylinder.burned_fraction = burnt;
+    st.cylinder.mass =
+        pressure * model.geometry.safe_volume(deg(from)) / (model.gas.r_unburned * temperature);
+    st.latch = model.latch(&st.cylinder, omega);
+    let mut peak = 0.0f64;
+    while st.cylinder.theta < deg(480.0) {
+        st = solver.substep(model, &st, omega, deg(0.5), &ports);
+        peak = peak.max(st.cylinder.pressure(&model.geometry, &model.gas));
+    }
+    (st.knock_integral, peak)
+}
+
+/// The measured engine that burns steadily at 37.7 % residual, University of
+/// Wisconsin GM-Triptane, 600 rpm low load: 92.4 x 76.2 mm, rod 144.8 mm,
+/// CR 5.95, intake closing 135 deg before firing TDC at the 49.6 kPa of the
+/// manifold, 144 mg air and 14.5 mg fuel a cycle. With 37.65 % burnt that
+/// traps 254 mg, which at 556 cm^3 is 378 K. Spark 60 deg BTDC; its 0-10 %
+/// burn of 53 deg and 10-90 % of 58.5 deg are a Wiebe of 134 deg and
+/// `n = 3.15`. It does not knock. A full charge of fresh gas at 12:1 does.
+///
+/// <https://minds.wisc.edu/server/api/core/bitstreams/3293f0a2-3aa2-4c8b-a682-e9bb47e75923/content>
+#[test]
+fn the_measured_residual_charge_does_not_knock_and_a_hot_full_load_one_does() {
+    let spark = |angle: f64, duration: f64, a: f64, n: f64| {
+        HeatRelease::Spark(WiebeProfile::new(deg(angle), deg(duration), a, n, 0.97))
+    };
+    let measured = CylinderModel {
+        geometry: CylinderGeometry::new(0.0924, 0.0762, 0.1448, 5.95),
+        combustion: spark(300.0, 134.4, 5.0, 3.147),
+        air_fuel_ratio: 10.69,
+        ..adiabatic_model()
+    };
+    let (integral, peak) = sealed_charge(&measured, 225.0, 49_600.0, 378.0, 0.3765, 600.0);
+    // Measured peak 10.2 bar. This one reaches 7.7 with no wall loss, and its
+    // integral is 0.14: far enough under one that the 2.5 bar do not decide it.
+    assert!(
+        (7.0e5..13.0e5).contains(&peak),
+        "peak {:.1} bar",
+        peak / 1e5
+    );
+    assert!(integral < 1.0, "integral {integral:.2}");
+
+    let full = CylinderModel {
+        geometry: CylinderGeometry::new(0.086, 0.086, 0.1345, 12.0),
+        combustion: spark(335.0, 60.0, 5.0, 2.0),
+        ..CylinderModel::default()
+    };
+    let (integral, _) = sealed_charge(&full, 180.0, 101_325.0, 380.0, 0.0, 900.0);
+    assert!(integral >= 1.0, "integral {integral:.2}");
 }

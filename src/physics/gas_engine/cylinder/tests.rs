@@ -8,6 +8,7 @@ use crate::physics::cylinder::{deg, CylinderGeometry};
 use crate::physics::gas_duct::{Boundary, End, GasDuct, Primitive};
 use crate::physics::gas_junction::GasNetwork;
 use crate::physics::gas_mixture::{GasMixture, GASOLINE};
+use crate::physics::scatter::CombustionScatter;
 use crate::physics::thermodynamics::{HeatRelease, PortConditions, Rk4Solver};
 
 const OMEGA: f64 = 300.0;
@@ -155,7 +156,7 @@ fn heat_at_constant_volume_raises_the_temperature_by_the_energy_balance() {
     let HeatRelease::Spark(wiebe) = model.combustion else {
         panic!("the default is a spark engine");
     };
-    let burnt = 1.0 - (-wiebe.diluted(x0).efficiency_parameter).exp();
+    let burnt = 1.0 - (-wiebe.efficiency_parameter).exp();
     let heat = fuel * model.fuel_lhv * wiebe.combustion_efficiency * burnt;
     let x1 = x0 + (1.0 - x0) * burnt;
     let mass = cylinder.state().cylinder.mass;
@@ -633,4 +634,157 @@ fn oxidation_neither_makes_nor_loses_mass_or_energy() {
     let each =
         model.fuel_lhv * model.combustion.combustion_efficiency() / (1.0 + model.air_fuel_ratio);
     close(totals.heat, (end.1 - start.1) * each, 1e-9, "heat");
+}
+
+#[test]
+fn a_scattered_burn_neither_makes_nor_loses_fuel_energy() {
+    // Lean, so that what burns releases the whole of its heating value bar the
+    // combustion efficiency.
+    let mut model = model();
+    model.air_fuel_ratio = 16.0;
+    let efficiency = model.combustion.combustion_efficiency();
+    let ivc = model.valves.intake.close_angle();
+    let h = deg(0.5) / OMEGA;
+    // Idle: little charge, much residual and a ragged burn. Full load: the
+    // opposite.
+    for (load, p, t, x, cov) in [
+        ("idle", 0.45e5, 380.0, 0.25, 0.20),
+        ("full load", 1.2e5, 350.0, 0.05, 0.012),
+    ] {
+        let mut draws = CombustionScatter::default();
+        for cycle in 0..100 {
+            let mut cylinder = trapped(model, ivc, p, t, x);
+            let mass = cylinder.state().cylinder.mass;
+            let fuel = mass * (1.0 - x) / 17.0;
+            draws.draw(0, cov);
+            cylinder.scatter_burn(
+                draws.burn_shift(0),
+                draws.burn_scale(0),
+                draws.deviation(0),
+                OMEGA,
+            );
+            // Shut valves, to just short of the next intake valve close.
+            for _ in 0..1438 {
+                cylinder.advance(h, OMEGA, ValveFlow::default(), ValveFlow::default());
+            }
+            assert_eq!(cylinder.clamped(), 0);
+            let heat = cylinder.totals().heat;
+            let burned = heat / (model.fuel_lhv * efficiency);
+            let unburnt = mass * (1.0 - cylinder.state().cylinder.burned_fraction) / 17.0;
+            assert!(heat > 0.0, "{load}, cycle {cycle}: no fire");
+            assert!(
+                heat <= fuel * model.fuel_lhv,
+                "{load}, cycle {cycle}: {heat} J from {fuel} kg"
+            );
+            // Sums of the same terms: rounding, over 1438 steps.
+            close(
+                burned + unburnt,
+                fuel,
+                1e-12,
+                &format!("{load}, cycle {cycle}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn both_solvers_burn_the_same_fraction_by_the_exhaust_opening() {
+    // Spark 340, duration 60, a = 5, n = 2 and the valve opening at 370:
+    // `0.4 + 0.6 * (1 - exp(-5 / 8)) = 0.67884` burnt, rings off. The two
+    // work the same heat by different specific heats, so only the fraction.
+    let mut model = model();
+    model.valves.intake.duration = 0.0;
+    model.valves.exhaust.duration = 0.0;
+    model.valves.exhaust.open_angle = deg(370.0);
+    let mut cylinder = trapped(model, deg(300.0), 1.0e5, 600.0, 0.4);
+    let mut state = *cylinder.state();
+    let ports = PortConditions::from_environment(&Environment::default(), &model.gas);
+    let solver = Rk4Solver::default();
+    for _ in 0..150 {
+        cylinder.advance(
+            deg(1.0) / OMEGA,
+            OMEGA,
+            ValveFlow::default(),
+            ValveFlow::default(),
+        );
+        state = solver.substep(&model, &state, OMEGA, deg(1.0), &ports);
+    }
+    let expected = 0.4 + 0.6 * (1.0 - (-5.0_f64 / 8.0).exp());
+    close(
+        cylinder.state().cylinder.burned_fraction,
+        expected,
+        1e-9,
+        "coupled",
+    );
+    close(state.cylinder.burned_fraction, expected, 1e-5, "one-way");
+}
+
+#[test]
+fn a_scattered_burn_where_heat_barely_works_stays_within_its_fuel() {
+    // A volume the piston does not move: the work hardly answers to the heat,
+    // which is where sizing the heat for a work ran away.
+    let mut model = rigid(model());
+    model.heat.scaling = 0.0;
+    let mut draws = CombustionScatter::default();
+    for cycle in 0..100 {
+        let mut cylinder = trapped(model, deg(300.0), 1.0e6, 700.0, 0.1);
+        let fuel = cylinder.state().latch.fuel_mass * model.fuel_lhv;
+        draws.draw(0, 0.3);
+        cylinder.scatter_burn(
+            draws.burn_shift(0),
+            draws.burn_scale(0),
+            draws.deviation(0),
+            OMEGA,
+        );
+        for _ in 0..360 {
+            cylinder.advance(
+                deg(0.5) / OMEGA,
+                OMEGA,
+                ValveFlow::default(),
+                ValveFlow::default(),
+            );
+        }
+        let heat = cylinder.totals().heat;
+        assert!(
+            heat > 0.0 && heat <= fuel,
+            "cycle {cycle}: {heat} of {fuel} J"
+        );
+    }
+}
+
+/// McKenzie's factor belongs to the residual the charge trapped, 0.4 here, not
+/// to the burnt fraction that runs on to 0.68 as the flame goes: the one-way
+/// solver reads it off the latch, and the coupled one has to agree.
+#[test]
+fn both_solvers_delay_a_diluted_charges_knock_alike() {
+    let mut model = model();
+    model.valves.intake.duration = 0.0;
+    model.valves.exhaust.duration = 0.0;
+    model.valves.exhaust.open_angle = deg(370.0);
+    let mut cylinder = trapped(model, deg(300.0), 3.0e5, 650.0, 0.4);
+    let mut state = *cylinder.state();
+    let ports = PortConditions::from_environment(&Environment::default(), &model.gas);
+    let solver = Rk4Solver::default();
+    for _ in 0..138 {
+        cylinder.advance(
+            deg(0.5) / OMEGA,
+            OMEGA,
+            ValveFlow::default(),
+            ValveFlow::default(),
+        );
+        state = solver.substep(&model, &state, OMEGA, deg(0.5), &ports);
+    }
+    assert!(state.knock_integral > 0.0);
+    // The rate goes as `p^1.7 exp(-3800 K / T_u)` with `T_u` on the isentrope
+    // of `p`, about three times the relative error in `p`, which the closed
+    // cycle above holds to 2e-4: 6e-4. The coupled solver's midpoint rule
+    // against RK4, `(h / L)^2 / 24` for half a degree on the ten over which the
+    // rate changes by `e`, adds 1e-4. So 1e-3.
+    close(
+        cylinder.state().knock_integral,
+        state.knock_integral,
+        1e-3,
+        "knock integral",
+    );
+    println!("knock integral {}", state.knock_integral);
 }

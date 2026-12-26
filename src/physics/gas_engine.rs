@@ -19,7 +19,7 @@
 //!
 //! No two cycles need burn alike: with [`GasEngine::set_scatter`] every charge
 //! is drawn from [`CombustionScatter`] as it is trapped, with the spread its
-//! own cylinder's residual and last IMEP give.
+//! own cylinder's last gross IMEP gives.
 //!
 //! The crank speed is given; torque is an output. What the control unit decides,
 //! spark, mixture, throttle, boost and wall temperatures, is read from an
@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use crate::physics::cam::Switching;
+use crate::physics::crank::speed_after;
 use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::{DuctError, End, Gas};
@@ -221,6 +222,29 @@ impl Indicators {
     }
 }
 
+/// Running totals of a crank turning itself, since it was set free [J].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CrankTotals {
+    /// Work of the gas on the crank, net of crankcase pressure.
+    pub gas_work: f64,
+    /// Work spent against the resisting torque. The step that stops the crank
+    /// books all of its angle, more than the crank had to give.
+    pub resisted_work: f64,
+    /// Kinetic energy now; zero while the speed is held.
+    pub kinetic_energy: f64,
+}
+
+/// A crank that turns itself.
+#[derive(Debug, Clone, Copy)]
+struct Free {
+    /// Rotating inertia [kg m^2].
+    inertia: f64,
+    /// Torque against the crank [N m].
+    resisting_torque: f64,
+    gas_work: f64,
+    resisted_work: f64,
+}
+
 /// One engine, cylinders and pipes solved together.
 #[derive(Debug, Clone)]
 pub struct GasEngine {
@@ -236,6 +260,8 @@ pub struct GasEngine {
     /// Crank speed [rad/s] and its rate of change [rad/s^2].
     omega: f64,
     alpha: f64,
+    /// `None` while the speed is held or ramped.
+    free: Option<Free>,
     crankcase_pressure: f64,
     time: f64,
     /// Seconds between output samples, and how many have been asked for.
@@ -341,6 +367,7 @@ impl GasEngine {
             bin: 0,
             omega: 0.0,
             alpha: 0.0,
+            free: None,
             crankcase_pressure: block.crankcase_pressure,
             time: 0.0,
             period: 1.0 / sample_rate,
@@ -393,21 +420,61 @@ impl GasEngine {
             }
             model.gas = mixture;
             model.fuel_cut |= !block.is_cylinder_live(i);
+            if let Some(angle) = block.cylinder_spark_angle(i) {
+                let duration = model.combustion.duration();
+                model.combustion.set_spark_timing(angle, duration);
+            }
             cylinder.set_model(model);
         }
         crate::physics::gas_intake::apply_frame(&mut self.intake, &IntakeFrame::new(block));
         crate::physics::gas_exhaust::set_walls(&mut self.exhaust, &ExhaustFrame::new(block));
     }
 
-    /// Holds the crank at this speed from now on.
+    /// Holds the crank at this speed from now on; on a free crank, the speed
+    /// it goes on from.
     pub fn set_rpm(&mut self, rpm: f64) {
         self.omega = rpm.max(0.0) * std::f64::consts::PI / 30.0;
         self.alpha = 0.0;
     }
 
-    /// Ramps the crank speed at this rate from now on, never below rest.
+    /// Ramps the crank speed at this rate from now on, never below rest. A free
+    /// crank takes no ramp.
     pub fn set_ramp(&mut self, rpm_per_second: f64) {
-        self.alpha = rpm_per_second * std::f64::consts::PI / 30.0;
+        if self.free.is_none() {
+            self.alpha = rpm_per_second * std::f64::consts::PI / 30.0;
+        }
+    }
+
+    /// Frees the crank from its present speed: from now on the gas turns it,
+    /// with a rotating inertia of `inertia` [kg m^2] and against the torque of
+    /// [`Self::set_resisting_torque`], none until it is given. It cannot start
+    /// from rest. Starts the totals afresh.
+    pub fn set_free(&mut self, inertia: f64) {
+        self.alpha = 0.0;
+        self.free = Some(Free {
+            inertia: inertia.max(1e-3),
+            resisting_torque: self.free.map_or(0.0, |free| free.resisting_torque),
+            gas_work: 0.0,
+            resisted_work: 0.0,
+        });
+    }
+
+    /// The torque against a free crank from now on [N m]; see
+    /// [`EngineBlock::resisting_torque`]. Nothing while the speed is held.
+    pub fn set_resisting_torque(&mut self, torque: f64) {
+        if let Some(free) = &mut self.free {
+            free.resisting_torque = torque;
+        }
+    }
+
+    /// The free crank's books; all zero while the speed is held.
+    pub fn crank_totals(&self) -> CrankTotals {
+        self.free
+            .map_or_else(CrankTotals::default, |free| CrankTotals {
+                gas_work: free.gas_work,
+                resisted_work: free.resisted_work,
+                kinetic_energy: 0.5 * free.inertia * self.omega * self.omega,
+            })
     }
 
     /// Turns the noise the flow makes on or off: the exhaust valves' jets and
@@ -694,10 +761,26 @@ impl GasEngine {
         self.wall_taps.push(&self.exhaust.network, ambient, h);
         self.indicators
             .push(h, self.cylinders.iter().map(|c| c.gas().pressure - ambient));
-        self.turn(omega * h, work - self.crankcase_pressure * swept);
+        let work = work - self.crankcase_pressure * swept;
+        self.turn(omega * h, work);
 
-        self.omega = (self.omega + self.alpha * h).max(0.0);
+        if self.free.is_some() {
+            self.drive(omega * h, work);
+        } else {
+            self.omega = (self.omega + self.alpha * h).max(0.0);
+        }
         Ok(())
+    }
+
+    /// The speed of a free crank after turning `angle` radians with `work` done
+    /// on it by the gas [J].
+    fn drive(&mut self, angle: f64, work: f64) {
+        let Some(free) = &mut self.free else {
+            return;
+        };
+        free.gas_work += work;
+        free.resisted_work += free.resisting_torque * angle;
+        self.omega = speed_after(self.omega, work, free.resisting_torque, angle, free.inertia);
     }
 
     /// Adds what crossed every open end over the step just taken.
@@ -748,8 +831,8 @@ impl GasEngine {
     }
 }
 
-/// Draws the burn of the charge cylinder `i` has just trapped, from that
-/// charge's residual and the IMEP of the cycle before it.
+/// Draws the burn of the charge cylinder `i` has just trapped, from the
+/// gross IMEP of the cycle before it.
 fn scatter_charge(
     scatter: &mut CombustionScatter,
     i: usize,
@@ -763,7 +846,8 @@ fn scatter_charge(
     let cov = if model.fuel_cut || model.misfire {
         0.0
     } else {
-        imep_cov(last.imep, cylinder.tally().residual)
+        let swept = model.geometry.displacement().max(1e-9);
+        imep_cov((last.work - last.pumping_work) / swept)
     };
     scatter.draw(i, cov);
     cylinder.scatter_burn(

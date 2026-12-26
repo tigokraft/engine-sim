@@ -12,6 +12,10 @@
 //! One cylinder is solved and the rest replay it, so the variation is drawn per
 //! cylinder and per cycle and applied to what that cylinder delivers: its share
 //! of the torque and the pressure it blows down with.
+//!
+//! The engine that solves every cylinder itself takes only the burn's phasing
+//! and duration from here and lets the work follow: a work of its own would
+//! need heat the fuel does not hold.
 
 use crate::physics::control::MAX_CYLINDERS;
 use std::f64::consts::PI;
@@ -35,37 +39,36 @@ pub const DURATION_SD_CEILING: f64 = 0.15;
 /// Correlation of a late or slow burn with less work [-]. An estimate.
 pub const PHASING_WORK_CORRELATION: f64 = 0.7;
 
-/// Coefficient of variation of IMEP on a good charge at good load [-].
+/// Standard deviation of the gross IMEP from cycle to cycle, the same at every
+/// load [Pa].
+///
+/// The mean of COV times IMEP over the 15 points of table 4.2 of a University
+/// of Wisconsin thesis,
+/// <https://minds.wisc.edu/bitstreams/54a0f762-3298-482d-ad9b-9de0e7105dde/download>:
+/// gross IMEP of 1.4 to 2.7 bar, 21 to 45 per cent residual, one engine of
+/// 511 cc. The data show no trend with residual. Everything outside that,
+/// every other engine and load, is extrapolation, [`COV_FLOOR`] included.
+pub const IMEP_SD: f64 = 5.4e3;
+
+/// Least coefficient of variation of gross IMEP, on a good charge at good
+/// load [-].
 pub const COV_FLOOR: f64 = 0.012;
-
-/// What is added at no load, falling to nothing at [`COV_LOAD_IMEP`] [-].
-pub const COV_LOW_LOAD: f64 = 0.07;
-
-/// Net IMEP past which load no longer steadies the burn further [Pa].
-pub const COV_LOAD_IMEP: f64 = 8.0e5;
-
-/// Residual fraction a charge tolerates before the burn turns ragged [-].
-pub const COV_RESIDUAL_THRESHOLD: f64 = 0.10;
-
-/// Growth of the variation with the square of residual past the threshold [-].
-pub const COV_RESIDUAL_GAIN: f64 = 5.0;
 
 /// Most scatter a firing engine shows, partial burns included [-].
 pub const COV_CEILING: f64 = 0.30;
 
-/// Share of the gas pushed back up the intake during overlap that is burned [-].
+/// Coefficient of variation of gross IMEP, the work of compression and
+/// expansion alone, at that gross IMEP [-].
 ///
-/// The manifold carries no burned fraction, so what a cylinder pushes into the
-/// port and draws back in counts as fresh charge in the solved residual. This
-/// puts the burned part of it back, for the scatter alone.
-pub const BACKFLOW_BURNED_SHARE: f64 = 0.25;
-
-/// Coefficient of variation of IMEP for a load and a residual fraction [-].
-pub fn imep_cov(imep: f64, residual: f64) -> f64 {
-    let unloaded = (1.0 - imep.max(0.0) / COV_LOAD_IMEP).max(0.0);
-    let excess = (residual - COV_RESIDUAL_THRESHOLD).max(0.0);
-    let cov = COV_FLOOR + COV_LOW_LOAD * unloaded * unloaded + COV_RESIDUAL_GAIN * excess * excess;
-    cov.min(COV_CEILING)
+/// [`IMEP_SD`] over it, between [`COV_FLOOR`] and [`COV_CEILING`]. A cycle with
+/// no gross work, or less than none, has no mean to take a share of: it gets the
+/// ceiling, which the ratio has reached on the way there.
+pub fn imep_cov(gross_imep: f64) -> f64 {
+    if gross_imep > 0.0 {
+        (IMEP_SD / gross_imep).clamp(COV_FLOOR, COV_CEILING)
+    } else {
+        COV_CEILING
+    }
 }
 
 /// The draws in force, one per cylinder.
@@ -82,6 +85,10 @@ pub struct CombustionScatter {
     stretch: [f64; MAX_CYLINDERS],
     /// What that does to the pressure at exhaust valve opening [Pa].
     evo_rise: [f64; MAX_CYLINDERS],
+    /// Every cycle the mean one, for a test that must tell a controller's own
+    /// swing from the engine's.
+    #[cfg(test)]
+    pub(crate) off: bool,
 }
 
 impl Default for CombustionScatter {
@@ -98,6 +105,8 @@ impl Default for CombustionScatter {
             shift: [0.0; MAX_CYLINDERS],
             stretch: [0.0; MAX_CYLINDERS],
             evo_rise: [0.0; MAX_CYLINDERS],
+            #[cfg(test)]
+            off: false,
         }
     }
 }
@@ -139,6 +148,8 @@ impl CombustionScatter {
         if cylinder >= MAX_CYLINDERS {
             return;
         }
+        #[cfg(test)]
+        let cov = if self.off { 0.0 } else { cov };
         let work = normal(&mut self.state[cylinder]);
         self.deviation[cylinder] = (cov * work).clamp(-1.0, 1.0);
 
@@ -176,10 +187,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn variation_grows_with_residual_and_falls_with_load() {
-        assert!(imep_cov(12.0e5, 0.03) < 0.02);
-        assert!((0.05..0.10).contains(&imep_cov(1.4e5, 0.05)));
-        assert!((0.15..0.30).contains(&imep_cov(1.4e5, 0.28)));
+    fn the_spread_of_gross_imep_is_the_same_pressure_down_to_the_floor() {
+        assert!((imep_cov(1.0e5) - 0.054).abs() < 1e-12);
+        assert!((imep_cov(2.5e5) - 0.0216).abs() < 1e-12);
+        assert!((imep_cov(8.0e5) - 0.012).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_cycle_with_no_gross_work_varies_at_the_ceiling() {
+        for imep in [0.0, -1.0e5] {
+            assert_eq!(imep_cov(imep), COV_CEILING);
+        }
+        assert_eq!(imep_cov(1.0), COV_CEILING);
     }
 
     #[test]

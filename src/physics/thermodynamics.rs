@@ -63,25 +63,6 @@ const MASS_FLOOR: f64 = 1e-9;
 // Combustion: Wiebe heat release
 // ---------------------------------------------------------------------------
 
-/// Residual mass fraction at which a spark flame will not propagate [-].
-///
-/// Trapped exhaust gas dilutes the fresh charge without contributing to the
-/// burn, and a homogeneous-charge spark flame gives up somewhere around a
-/// third of the trapped mass being inert. Production engines schedule external
-/// EGR to stay under roughly 0.25 for exactly this reason; a big-overlap cam
-/// at idle, with no plenum pressure to stop the exhaust coming back through
-/// the overlap, walks straight up to it. See [`WiebeProfile::diluted`].
-pub const DILUTION_LIMIT: f64 = 0.35;
-
-/// Normalised flame speed floor at and past [`DILUTION_LIMIT`] [-].
-///
-/// A flame speed of exactly zero is a burn of infinite duration and zero
-/// completeness, which is a divide by zero rather than a misfire. This is what
-/// a misfire is instead: a burn twenty times too slow that consumes five per
-/// cent of the charge, which leaves the cycle with no useful work and a
-/// cylinder full of fuel — the correct outcome, and a finite one.
-pub const MISFIRE_FLAME_SPEED: f64 = 0.05;
-
 /// Ramp fraction at which a lobe is exactly a raised cosine [-].
 ///
 /// Half the event on each flank leaves no dwell between them, which is the
@@ -197,50 +178,6 @@ impl WiebeProfile {
         1.0 - (-self.efficiency_parameter * tau.powf(self.form_factor + 1.0)).exp()
     }
 
-    /// The profile a charge diluted by `residual_fraction` of burned gas
-    /// actually burns to.
-    ///
-    /// Residual exhaust gas trapped with the fresh charge is inert: it absorbs
-    /// heat without releasing any, so it drops the flame temperature and with
-    /// it the laminar flame speed. Taking that fall as linear in residual
-    /// fraction, towards zero at [`DILUTION_LIMIT`], gives a single normalised
-    /// flame speed `f` that both of the Wiebe's shape parameters hang off:
-    ///
-    /// ```text
-    /// f          = 1 - x_res / DILUTION_LIMIT
-    /// dtheta_eff = dtheta / sqrt(f)     a slower flame takes longer
-    /// a_eff      = a * f                and quenches before it finishes
-    /// ```
-    ///
-    /// The two exponents are different because the two effects are. What sets
-    /// the *duration* is the turbulent burning velocity, and Damkoehler's
-    /// scaling makes that go as `sqrt(S_L u')` — the turbulence the piston
-    /// stirred up does not care what is in the charge, so halving the laminar
-    /// flame speed lengthens the burn by only the square root of two. What
-    /// sets the *completeness* is the laminar flame alone, in the crevices and
-    /// the cold boundary layer where turbulence has died away and only `S_L`
-    /// decides whether the flame gets there before it is quenched.
-    ///
-    /// The second line is the one this stage exists for. `a` is by definition
-    /// how much of the charge is consumed by the end of the burn — `x_b(1) =
-    /// 1 - exp(-a)` — so lowering it is *partial burn*, not merely slow burn:
-    /// the cycle ends with `exp(-a_eff)` of its fuel never lit, and that fuel
-    /// leaves through the exhaust valve. It is the same quantity the backfire
-    /// voice keys off, which is why an engine lopey enough to partial-burn
-    /// crackles at idle without anything being told to make it crackle.
-    ///
-    /// Exactly the identity at zero residual, so a cylinder that scavenged
-    /// cleanly burns precisely as it did before this existed.
-    pub fn diluted(&self, residual_fraction: f64) -> Self {
-        let saturation = (residual_fraction.max(0.0) / DILUTION_LIMIT).min(1.0);
-        let flame_speed = (1.0 - saturation * saturation).clamp(MISFIRE_FLAME_SPEED, 1.0);
-        Self {
-            duration: (self.duration / flame_speed.sqrt()).min(CYCLE_ANGLE),
-            efficiency_parameter: self.efficiency_parameter * flame_speed,
-            ..*self
-        }
-    }
-
     /// Fraction burned between `from` and `from + dtheta` [-], from the
     /// analytic profile. The step must not run across the end of the burn.
     fn increment(&self, from: f64, dtheta: f64) -> f64 {
@@ -344,9 +281,21 @@ impl KnockModel {
         tau.clamp(1e-6, 1e9)
     }
 
-    /// Rate of the Livengood-Wu integral, `dI/dt = 1 / tau` [1/s].
-    pub fn dknock_dt(&self, pressure: f64, end_gas_temperature: f64) -> f64 {
-        1.0 / self.ignition_delay(pressure, end_gas_temperature)
+    /// How many times longer burnt gas trapped in the charge makes the delay
+    /// [-]: McKenzie's `(1 - w)^-0.618`, `w` the burnt mass fraction trapped
+    /// at intake valve close. An extrapolation at the high residuals of a long
+    /// overlap idle.
+    ///
+    /// <https://pdfs.semanticscholar.org/8686/42c3d4533ecac764c9a7ab205173ff60dcd0.pdf>
+    pub fn dilution_factor(trapped_burnt: f64) -> f64 {
+        (1.0 - trapped_burnt.clamp(0.0, 0.999)).powf(-0.618)
+    }
+
+    /// Rate of the Livengood-Wu integral of a charge that trapped the burnt
+    /// mass fraction `trapped_burnt`, `dI/dt = 1 / tau` [1/s].
+    pub fn dknock_dt(&self, pressure: f64, end_gas_temperature: f64, trapped_burnt: f64) -> f64 {
+        let delay = self.ignition_delay(pressure, end_gas_temperature);
+        1.0 / (delay * Self::dilution_factor(trapped_burnt))
     }
 }
 
@@ -679,20 +628,18 @@ impl Default for HeatRelease {
 impl HeatRelease {
     /// The Wiebes this cycle burns through, each with its share of the charge.
     ///
-    /// Their weighted rates sum to [`Self::dburned_dtheta`]; the integrator
-    /// needs them apart to find where each one starts and ends.
+    /// The integrator needs them apart to find where each one starts and ends.
+    /// A compression-ignition cycle whose charge never autoignited has none:
+    /// that is a misfire, and releases no heat.
+    ///
+    /// Residual gas does not change their shape. It is carried by the burnt
+    /// fraction and leaves less fresh charge to release heat.
     fn burn_stages(&self, latch: &CycleLatch) -> [Option<(f64, WiebeProfile)>; 2] {
         match self {
-            Self::Spark(wiebe) => [Some((1.0, wiebe.diluted(latch.dilution))), None],
+            Self::Spark(wiebe) => [Some((1.0, *wiebe)), None],
             Self::TwoPlug(two_plug) => [
-                Some((
-                    1.0 - two_plug.trailing_share,
-                    two_plug.leading.diluted(latch.dilution),
-                )),
-                Some((
-                    two_plug.trailing_share,
-                    two_plug.trailing.diluted(latch.dilution),
-                )),
+                Some((1.0 - two_plug.trailing_share, two_plug.leading)),
+                Some((two_plug.trailing_share, two_plug.trailing)),
             ],
             Self::Compression(diesel) => match &latch.autoignition {
                 Some(ignition) => {
@@ -716,39 +663,6 @@ impl HeatRelease {
                     ]
                 }
                 None => [None, None],
-            },
-        }
-    }
-
-    /// Burn rate with respect to crank angle [1/rad].
-    ///
-    /// A compression-ignition cycle whose charge never autoignited releases no
-    /// heat at all: that is a misfire, and it is the honest answer rather than
-    /// a fallback.
-    pub fn dburned_dtheta(&self, theta: f64, latch: &CycleLatch) -> f64 {
-        match self {
-            // A spark flame has to cross a chamber, so what is in the way of
-            // it matters; a diesel's heat release is rate-limited by
-            // injection and mixing instead, and it is unthrottled, so it
-            // never sees the residual fraction a throttled idle does. Only
-            // the spark engines are diluted here, and that is why.
-            Self::Spark(wiebe) => wiebe.diluted(latch.dilution).dburned_dtheta(theta),
-            Self::TwoPlug(two_plug) => two_plug.dburned_dtheta(theta, latch.dilution),
-            Self::Compression(diesel) => match &latch.autoignition {
-                Some(ignition) => diesel.dburned_dtheta(theta, ignition),
-                None => 0.0,
-            },
-        }
-    }
-
-    /// True while heat release is actively happening.
-    pub fn is_burning(&self, theta: f64, latch: &CycleLatch) -> bool {
-        match self {
-            Self::Spark(wiebe) => wiebe.diluted(latch.dilution).is_burning(theta),
-            Self::TwoPlug(two_plug) => two_plug.is_burning(theta, latch.dilution),
-            Self::Compression(diesel) => match &latch.autoignition {
-                Some(ignition) => diesel.is_burning(theta, ignition),
-                None => false,
             },
         }
     }
@@ -897,20 +811,6 @@ impl TwoPlugCombustion {
     /// Crank angle from the leading plug's spark to the trailing plug's [rad].
     pub fn trailing_delay(&self) -> f64 {
         wrap_cycle(self.trailing.spark_angle - self.leading.spark_angle)
-    }
-
-    /// Burn rate of the two plugs summed [1/rad].
-    pub fn dburned_dtheta(&self, theta: f64, dilution: f64) -> f64 {
-        let leading = self.leading.diluted(dilution);
-        let trailing = self.trailing.diluted(dilution);
-        (1.0 - self.trailing_share) * leading.dburned_dtheta(theta)
-            + self.trailing_share * trailing.dburned_dtheta(theta)
-    }
-
-    /// True while either plug's flame is still releasing heat.
-    pub fn is_burning(&self, theta: f64, dilution: f64) -> bool {
-        self.leading.diluted(dilution).is_burning(theta)
-            || self.trailing.diluted(dilution).is_burning(theta)
     }
 
     /// Fraction of the fuel's chemical energy that shows up as heat [-],
@@ -1522,8 +1422,12 @@ fn port_flux(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CycleCombustion {
     mixture: GasMixture,
-    /// Each Wiebe of the cycle, dilution applied, with its share of the charge.
+    /// Each Wiebe of the cycle with its share of the charge.
     stages: [Option<(f64, WiebeProfile)>; 2],
+    /// Exhaust valve opening as it stood when the charge was latched, in cycle
+    /// coordinates [rad]. No Wiebe releases heat past it: what is unburnt then
+    /// leaves unburnt.
+    end: f64,
     air_fuel_ratio: f64,
     /// Heat released per unit of the trapped fuel's heating value burned.
     efficiency: f64,
@@ -1541,9 +1445,9 @@ impl CycleCombustion {
     }
 
     /// The same burn as one cycle of a scattering engine has it: every stage
-    /// half burned `shift` radians later and `stretch` times as long, and
-    /// `size` times the heat released.
-    pub(crate) fn scattered(mut self, shift: f64, stretch: f64, size: f64) -> Self {
+    /// half burned `shift` radians later and `stretch` times as long. The
+    /// exhaust valve opens where it did, so it cuts a late burn short.
+    pub(crate) fn scattered(mut self, shift: f64, stretch: f64) -> Self {
         for (_, stage) in self.stages.iter_mut().flatten() {
             // Where a Wiebe is half burned, after its spark.
             let half = stage.duration
@@ -1552,7 +1456,6 @@ impl CycleCombustion {
             stage.spark_angle = wrap_cycle(stage.spark_angle + shift - (stretch - 1.0) * half);
             stage.duration *= stretch;
         }
-        self.efficiency *= size;
         self
     }
 
@@ -1566,22 +1469,31 @@ impl CycleCombustion {
         self.stages.iter().flatten()
     }
 
+    /// Whether `theta` lies between a stage's spark and the exhaust opening.
+    fn before_end(&self, stage: &WiebeProfile, theta: f64) -> bool {
+        stage.phase(theta) < wrap_cycle(self.end - stage.spark_angle)
+    }
+
     /// Burn rate of all stages with respect to crank angle [1/rad].
     fn dburned_dtheta(&self, theta: f64) -> f64 {
         self.stages()
+            .filter(|(_, stage)| self.before_end(stage, theta))
             .map(|(share, stage)| share * stage.dburned_dtheta(theta))
             .sum()
     }
 
-    /// Fraction burned between `from` and `from + dtheta` [-].
+    /// Fraction burned between `from` and `from + dtheta` [-]. The step must
+    /// not run across the exhaust opening.
     pub(super) fn increment(&self, from: f64, dtheta: f64) -> f64 {
         self.stages()
+            .filter(|(_, stage)| self.before_end(stage, from + 0.5 * dtheta))
             .map(|(share, stage)| share * stage.increment(from, dtheta))
             .sum()
     }
 
     fn is_burning(&self, theta: f64) -> bool {
-        self.stages().any(|(_, stage)| stage.is_burning(theta))
+        self.stages()
+            .any(|(_, stage)| stage.is_burning(theta) && self.before_end(stage, theta))
     }
 }
 
@@ -1601,8 +1513,7 @@ pub struct CycleLatch {
     /// than fresh mixture — the exhaust it failed to scavenge, plus whatever
     /// came back up the port during overlap. Latched with the rest of the
     /// cycle references because it is a property of the trapped charge and
-    /// must not move between RK4 stages, and read by
-    /// [`WiebeProfile::diluted`], which is where it costs the burn.
+    /// must not move between RK4 stages.
     pub dilution: f64,
     /// Cylinder pressure at IVC [Pa].
     pub pressure: f64,
@@ -1847,6 +1758,7 @@ impl CylinderModel {
         CycleCombustion {
             mixture: self.gas.mixture,
             stages: self.combustion.burn_stages(latch),
+            end: self.valves.exhaust.open_angle,
             air_fuel_ratio: self.air_fuel_ratio,
             efficiency: self.combustion.combustion_efficiency() * richness_efficiency,
         }
@@ -2063,6 +1975,7 @@ impl CylinderModel {
             self.knock.dknock_dt(
                 pressure,
                 st.latch.knock_end_gas_temperature(pressure, mixture),
+                st.latch.dilution,
             )
         } else {
             0.0
@@ -2081,8 +1994,9 @@ impl CylinderModel {
     }
 
     /// How far into a step of `dtheta` from `from` the first corner of the
-    /// right-hand side lies [rad]: a valve leaving or meeting its seat, or a
-    /// burn stage starting or ending. `None` if the step is smooth inside.
+    /// right-hand side lies [rad]: a valve leaving or meeting its seat, a
+    /// burn stage starting or ending, or the latched end of heat release.
+    /// `None` if the step is smooth inside.
     pub(super) fn next_corner(&self, latch: &CycleLatch, from: f64, dtheta: f64) -> Option<f64> {
         let mut first: Option<f64> = None;
         let mut consider = |angle: f64| {
@@ -2101,10 +2015,12 @@ impl CylinderModel {
             }
         }
         if latch.fuel_mass > 0.0 {
-            for (_, stage) in self.combustion_of(latch).stages() {
+            let burn = self.combustion_of(latch);
+            for (_, stage) in burn.stages() {
                 consider(stage.spark_angle);
                 consider(stage.spark_angle + stage.duration);
             }
+            consider(burn.end);
         }
         first
     }

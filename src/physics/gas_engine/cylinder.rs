@@ -251,6 +251,10 @@ pub struct GasCylinder {
     last: Option<CycleTally>,
     /// Intake valve closings acted on.
     closed: u64,
+    /// Cycles that knocked since the cylinder was built, and how far past one
+    /// the last cycle's integral went.
+    knocks: u64,
+    knock_intensity: f64,
     totals: Totals,
 }
 
@@ -276,6 +280,8 @@ impl GasCylinder {
             tally: CycleTally::default(),
             last: None,
             closed: 0,
+            knocks: 0,
+            knock_intensity: 0.0,
             totals: Totals::default(),
         };
         cylinder.set_state(state);
@@ -461,51 +467,30 @@ impl GasCylinder {
         self.closed
     }
 
-    /// Makes the burn of the charge just trapped differ from the mean one:
-    /// see [`CycleCombustion::scattered`]. `deviation` is what the net work of
-    /// this cycle is to differ by, as a share of it, the net work being the
-    /// mean burn's closed cycle less the last pumping loop; the heat is sized
-    /// for that, so the phasing shapes the pressure and adds no work of its
-    /// own. Both are found by running the closed cylinder ahead at `omega`
-    /// rad/s. To be called at intake valve close.
-    pub(crate) fn scatter_burn(&mut self, shift: f64, stretch: f64, deviation: f64, omega: f64) {
-        /// Step of the heat for the slope of the work against it [-].
-        const PROBE: f64 = 0.05;
-        let Some(burn) = self.state.latch.burn else {
-            return;
-        };
-        let pumping = self.last.map_or(0.0, |last| last.pumping_work);
-        let mut size = 1.0;
-        if omega > 0.0 && self.state.latch.fuel_mass > 0.0 {
-            let mean = self.closed_work(burn, omega);
-            let moved = self.closed_work(burn.scattered(shift, stretch, 1.0), omega);
-            let more = self.closed_work(burn.scattered(shift, stretch, 1.0 + PROBE), omega);
-            let slope = (more - moved) / PROBE;
-            if slope > 0.0 {
-                let wanted = mean + deviation * (mean + pumping).max(0.0);
-                size = (1.0 + (wanted - moved) / slope).max(0.0);
-            }
+    /// Makes the burn of the charge just trapped happen earlier or later and
+    /// take longer or shorter than the mean one: see
+    /// [`CycleCombustion::scattered`]. The cycle's work follows from that; the
+    /// heat is what the fuel burned releases, so no spread of work is imposed
+    /// on it. To be called at intake valve close.
+    ///
+    /// The last two arguments are not read.
+    pub(crate) fn scatter_burn(&mut self, shift: f64, stretch: f64, _deviation: f64, _omega: f64) {
+        if let Some(burn) = self.state.latch.burn {
+            self.state.latch.burn = Some(burn.scattered(shift, stretch));
         }
-        self.state.latch.burn = Some(burn.scattered(shift, stretch, size));
     }
 
-    /// Work on the piston from here to exhaust valve opening with every valve
-    /// shut and `burn` for the charge's burn [J]. Changes nothing.
-    fn closed_work(&self, burn: CycleCombustion, omega: f64) -> f64 {
-        let mut ahead = *self;
-        ahead.state.latch.burn = Some(burn);
-        let angle = wrap_cycle(self.model.valves.exhaust.open_angle - ahead.state.cylinder.theta);
-        // Two degrees: far finer than the differences asked of it.
-        let steps = (angle / (PI / 90.0)).ceil().max(1.0);
-        for _ in 0..steps as u32 {
-            ahead.advance(
-                angle / omega / steps,
-                omega,
-                ValveFlow::default(),
-                ValveFlow::default(),
-            );
-        }
-        ahead.totals.work - self.totals.work
+    /// Cycles that knocked since the cylinder was built, one at most each,
+    /// counted as the exhaust valve opens. A diesel's integral passing one is
+    /// its charge lighting as meant, and counts nothing.
+    pub fn knocks(&self) -> u64 {
+        self.knocks
+    }
+
+    /// How far past one the knock integral went in the last cycle whose
+    /// exhaust valve has opened, `(I - 1).max(0)` [-].
+    pub fn knock_intensity(&self) -> f64 {
+        self.knock_intensity
     }
 
     /// The last cycle that closed.
@@ -863,7 +848,10 @@ impl GasCylinder {
                 .latch
                 .knock_end_gas_temperature(pressure, burn.mixture());
             next.knock_integral += time
-                * self.model.knock.dknock_dt(pressure, end_gas)
+                * self
+                    .model
+                    .knock
+                    .dknock_dt(pressure, end_gas, from.latch.dilution)
                 * from
                     .latch
                     .end_gas_share(from.cylinder.burned_fraction, next.cylinder.burned_fraction);
@@ -908,6 +896,13 @@ impl GasCylinder {
         let exhaust = self.model.valves.exhaust.open_angle;
         if reached(exhaust) {
             self.state.cylinder.theta = exhaust;
+            let knocked = self.model.combustion.is_spark_ignited() && self.state.is_knocking();
+            self.knocks += u64::from(knocked);
+            self.knock_intensity = if knocked {
+                self.state.knock_integral - 1.0
+            } else {
+                0.0
+            };
             self.state.knock_integral = 0.0;
             self.tally.exhaust_opening = Some(self.gas());
         }

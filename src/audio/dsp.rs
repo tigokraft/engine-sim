@@ -3538,6 +3538,8 @@ pub struct EngineSynth {
     structure_starter: StructuralPath,
     /// The cylinder the knock voice was last struck in.
     knocking: usize,
+    /// Each solved cylinder's knock count the voice has been struck for.
+    heard_knocks: [u64; MAX_CYLINDERS],
     /// What each cylinder's burn phasing this cycle adds to the pressure
     /// slope over the cycle [Pa/cycle].
     burn_change: Vec<[f32; CYCLE_TABLE]>,
@@ -4086,6 +4088,7 @@ impl EngineSynth {
             structure_accessory: StructuralPath::new(fs, &structure_modes),
             structure_starter: StructuralPath::new(fs, &structure_modes),
             knocking: 0,
+            heard_knocks: [0; MAX_CYLINDERS],
             burn_change: vec![[0.0; CYCLE_TABLE]; config.cylinders.len()],
             gas_pressure: vec![0.0; config.cylinders.len()],
             force_gate: vec![0.0; config.cylinders.len()],
@@ -4460,9 +4463,11 @@ impl EngineSynth {
     /// has no phase to read the cycle at, and holding the last one would present
     /// the pipes with a frozen slice of the blowdown as a DC offset.
     #[inline(always)]
-    fn advance_crank(&mut self, cycle_hz: f32) -> bool {
+    /// `solved` is where a free crank is now, `0..1`: the crank goes there,
+    /// and neither `cycle_hz` nor the ripple moves it.
+    fn advance_crank(&mut self, cycle_hz: f32, solved: Option<f64>) -> bool {
         let nominal_omega = 4.0 * std::f32::consts::PI * cycle_hz;
-        if nominal_omega <= 1e-6 {
+        if nominal_omega <= 1e-6 && solved.is_none() {
             self.crank_omega_delta = 0.0;
             return false;
         }
@@ -4473,7 +4478,7 @@ impl EngineSynth {
         // delta_w(theta) = delta_E(theta) / (I * w_0).
         let n_cylinders = self.config.cylinders.len().max(1);
         let t_mean = self.snapshot.indicated_torque;
-        if t_mean > 0.0 {
+        if t_mean > 0.0 && solved.is_none() {
             let mut blowdown_sum = 0.0f32;
             for smoother in &self.blowdown_pa {
                 blowdown_sum += smoother.value();
@@ -4500,14 +4505,23 @@ impl EngineSynth {
             self.crank_omega_delta = 0.0;
         }
 
-        let omega = (nominal_omega + self.crank_omega_delta)
-            .clamp(0.1 * nominal_omega, 3.0 * nominal_omega);
-        let cycle_hz_instant = omega / (4.0 * std::f32::consts::PI);
-        let increment = cycle_hz_instant / self.config.sample_rate;
+        let landing = solved.map(|phase| (phase * f64::from(PHASE_ONE)) as u32);
+        let increment = match landing {
+            Some(at) => at.wrapping_sub(self.phase_fixed) as f32 / PHASE_ONE,
+            None => {
+                let omega = (nominal_omega + self.crank_omega_delta)
+                    .clamp(0.1 * nominal_omega, 3.0 * nominal_omega);
+                let cycle_hz_instant = omega / (4.0 * std::f32::consts::PI);
+                cycle_hz_instant / self.config.sample_rate
+            }
+        };
         // A stopped or impossibly fast engine fires nothing. The upper guard
         // matters: past one cycle per sample the crossing test below would miss
         // events, and the result would be a phantom subharmonic.
-        if !(1e-9..1.0).contains(&increment) {
+        // Half a cycle and more of a solved crank is one that stands or has
+        // been caught a hair behind where it was.
+        let most = if landing.is_some() { 0.5 } else { 1.0 };
+        if !(1e-9..most).contains(&increment) {
             return false;
         }
 
@@ -4524,8 +4538,11 @@ impl EngineSynth {
             // happens at, and so it is when the knock voice is struck.
             let ahead = (tap.evo_phase - previous).rem_euclid(1.0);
             if ahead < increment && alive {
-                self.knock.trigger();
-                self.knocking = index;
+                // Solved cylinders strike the voice themselves.
+                if self.engine_path.is_none() {
+                    self.knock.trigger();
+                    self.knocking = index;
+                }
                 if self.snapshot.anti_lag {
                     // Anti-lag pops are periodic and locked to firing rather
                     // than the Poisson cut process `BackfireVoice` runs, and
@@ -4562,6 +4579,10 @@ impl EngineSynth {
         self.phase_fixed = self
             .phase_fixed
             .wrapping_add((increment * PHASE_ONE) as u32);
+        // Landed on exactly, so that rounding cannot add up.
+        if let Some(at) = landing {
+            self.phase_fixed = at;
+        }
         true
     }
 
@@ -4825,7 +4846,8 @@ impl EngineSynth {
     fn tick_inner(&mut self, capture_stems: bool) -> ((f32, f32), (f32, f32)) {
         let cycle_hz = self.cycle_hz.next_value();
         let before = self.phase_fixed;
-        let turning = self.advance_crank(cycle_hz);
+        let solved = self.engine_path.as_ref().and_then(EnginePath::next_phase);
+        let turning = self.advance_crank(cycle_hz, solved);
         let turned = f64::from(self.phase_fixed.wrapping_sub(before)) / f64::from(PHASE_ONE);
         let shake = self.fill_excitations(turning, cycle_hz);
         self.network.set_valve_loads(
@@ -4857,6 +4879,18 @@ impl EngineSynth {
             let walls = path.walls().pressures();
             for (out, &wall) in self.wall_pressures.iter_mut().zip(walls) {
                 *out = wall * exhaust_level;
+            }
+            // A cylinder that has counted a knock strikes the voice in it, as
+            // hard as its own integral went.
+            let cylinders = path.engine().cylinders();
+            for (i, (heard, cylinder)) in self.heard_knocks.iter_mut().zip(cylinders).enumerate() {
+                if cylinder.knocks() != *heard {
+                    *heard = cylinder.knocks();
+                    self.knock
+                        .set_intensity(cylinder.knock_intensity().min(50.0) as f32);
+                    self.knock.trigger();
+                    self.knocking = i;
+                }
             }
         } else if let Some(gas) = &mut self.gas {
             gas.step(cycle_hz, &mut self.tailpipe_pressures);
@@ -5149,7 +5183,25 @@ impl EngineSynth {
         let pascals = self.intake_network.pascals(self.config.sample_rate);
         self.intake_gain = Some(REFERENCE_INTAKE_PRESSURE * pascals / PASCALS_PER_UNIT);
         self.place_walls(path.walls().groups());
+        self.heard_knocks = path.knocks();
         self.engine_path = Some(path);
+    }
+
+    /// The coupled engine, to free its crank and say what resists it.
+    pub fn engine_path_mut(&mut self) -> Option<&mut EnginePath> {
+        self.engine_path.as_mut()
+    }
+
+    /// The coupled engine being heard.
+    pub fn engine_path(&self) -> Option<&EnginePath> {
+        self.engine_path.as_ref()
+    }
+
+    /// Each solved cylinder's knocks so far, for
+    /// [`EngineBlock::report_cylinder_knocks`]; `None` without a coupled
+    /// engine.
+    pub fn solved_knocks(&self) -> Option<[u64; MAX_CYLINDERS]> {
+        self.engine_path.as_ref().map(EnginePath::knocks)
     }
 
     /// Puts a source on the car for each stretch of a solved exhaust's walls.

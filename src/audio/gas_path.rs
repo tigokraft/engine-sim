@@ -21,6 +21,7 @@
 
 use std::f32::consts::TAU;
 
+use crate::audio::dsp::MAX_CYLINDERS;
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
@@ -441,13 +442,69 @@ const SETTLING_CYCLES: u64 = 20;
 /// Samples over which the solved crank closes on the synth's.
 const CRANK_SERVO: f64 = 32.0;
 
+/// What a free crank did over one engine cycle [rev/min].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CycleSpeed {
+    /// The angle turned over the time it took.
+    pub mean_rpm: f64,
+    /// Slowest and fastest of its samples.
+    pub min_rpm: f64,
+    pub max_rpm: f64,
+}
+
+/// The speeds of a free crank, cycle by cycle.
+#[derive(Debug, Clone)]
+struct Speeds {
+    /// Cycles the engine had completed at the last sample.
+    cycles: u64,
+    /// Angle [rad] and time [s] the present cycle was first seen at; `None`
+    /// until one has been seen to begin.
+    begun: Option<(f64, f64)>,
+    slowest: f64,
+    fastest: f64,
+    done: Vec<CycleSpeed>,
+}
+
+impl Speeds {
+    fn new(cycles: u64) -> Self {
+        Self {
+            cycles,
+            begun: None,
+            slowest: f64::INFINITY,
+            fastest: 0.0,
+            done: Vec::new(),
+        }
+    }
+
+    /// Takes the engine as it is after one more sample.
+    fn push(&mut self, engine: &GasEngine) {
+        if engine.cycles() != self.cycles {
+            self.cycles = engine.cycles();
+            if let Some((angle, time)) = self.begun {
+                let omega = (engine.angle() - angle) / (engine.time() - time);
+                self.done.push(CycleSpeed {
+                    mean_rpm: omega * 30.0 / std::f64::consts::PI,
+                    min_rpm: self.slowest,
+                    max_rpm: self.fastest,
+                });
+            }
+            self.begun = Some((engine.angle(), engine.time()));
+            (self.slowest, self.fastest) = (f64::INFINITY, 0.0);
+        }
+        self.slowest = self.slowest.min(engine.rpm());
+        self.fastest = self.fastest.max(engine.rpm());
+    }
+}
+
 /// The coupled engine and all its mouths: both sets of signals from one solve,
 /// every cylinder its own, and each cylinder's pressure for the block.
 ///
 /// The synth's crank is the master: each sample it says how far it turned, and
 /// the solved crank is held to it, so that the sample heard belongs to the same
 /// crank angle as the block's sources of that sample. The solve itself runs
-/// ahead by [`GasEngine::delay`].
+/// ahead by [`GasEngine::delay`]. On a free crank, see [`Self::set_free`], it
+/// is the other way round: the synth takes its crank from
+/// [`Self::next_phase`].
 ///
 /// Offline renders only: it is far from real time.
 #[derive(Debug, Clone)]
@@ -464,6 +521,8 @@ pub struct EnginePath {
     /// the synth has it [rad].
     taken: u64,
     target: f64,
+    /// `None` while the synth's crank is the master.
+    free: Option<Speeds>,
     failure: Option<DuctError>,
 }
 
@@ -499,6 +558,7 @@ impl EnginePath {
             period: 1.0 / f64::from(sample_rate),
             taken: 0,
             target: 0.0,
+            free: None,
             failure: None,
         })
     }
@@ -518,6 +578,34 @@ impl EnginePath {
             }
         }
         self.target = self.heard_angle();
+    }
+
+    /// Frees the solved crank, with a rotating inertia of `inertia`
+    /// [kg m^2], from the speed it now has: see [`GasEngine::set_free`]. After
+    /// [`Self::prime`].
+    pub fn set_free(&mut self, inertia: f64) {
+        self.engine.set_free(inertia);
+        self.free = Some(Speeds::new(self.engine.cycles()));
+    }
+
+    /// See [`GasEngine::set_resisting_torque`].
+    pub fn set_resisting_torque(&mut self, torque: f64) {
+        self.engine.set_resisting_torque(torque);
+    }
+
+    /// Where a free crank is in its cycle at the next sample to be heard,
+    /// `0..1`; `None` while the crank is not free.
+    pub fn next_phase(&self) -> Option<f64> {
+        self.free.as_ref()?;
+        let angle = self.angle_at(self.heard_time(self.taken));
+        Some((angle / CYCLE_ANGLE).rem_euclid(1.0))
+    }
+
+    /// A free crank's cycles completed since the last call.
+    pub fn take_cycle_speeds(&mut self) -> Vec<CycleSpeed> {
+        self.free
+            .as_mut()
+            .map_or_else(Vec::new, |free| std::mem::take(&mut free.done))
     }
 
     /// Turns the cycle-to-cycle scatter off or on; see
@@ -581,6 +669,17 @@ impl EnginePath {
         self.engine.cylinder_pressures()
     }
 
+    /// Each solved cylinder's knocks since it was built, in cylinder order,
+    /// zero past the last: what
+    /// [`EngineBlock::report_cylinder_knocks`] takes. Allocates nothing.
+    pub fn knocks(&self) -> [u64; MAX_CYLINDERS] {
+        let mut knocks = [0; MAX_CYLINDERS];
+        for (out, cylinder) in knocks.iter_mut().zip(self.engine.cylinders()) {
+            *out = cylinder.knocks();
+        }
+        knocks
+    }
+
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for i in 0..self.exhaust_flow.len() {
@@ -593,7 +692,8 @@ impl EnginePath {
         }
     }
 
-    /// One sample, over which the synth's crank turned `turned` of a cycle:
+    /// One sample, over which the synth's crank turned `turned` of a cycle,
+    /// which a free crank takes no notice of:
     /// the pressures at one metre of the tailpipes, summed into `exhaust` as
     /// [`GasPath::step`] sums them, and of the intake's mouths, in mix units.
     /// `intake` is left alone by an engine that has no intake mouth.
@@ -605,17 +705,23 @@ impl EnginePath {
         if self.failure.is_some() {
             return;
         }
-        let turned = turned * CYCLE_ANGLE;
-        self.target += turned;
-        // The speed the synth has, and what closes what the solved crank is
-        // off by, taking it on from the sample to be heard to where it is now.
-        let omega = turned / self.period;
-        let ahead = self.engine.time() - self.heard_time(self.taken);
-        let off = self.target + omega * ahead - self.engine.angle();
-        let omega = omega + off / (CRANK_SERVO * self.period);
-        self.engine.set_rpm(omega * 30.0 / std::f64::consts::PI);
+        if self.free.is_none() {
+            let turned = turned * CYCLE_ANGLE;
+            self.target += turned;
+            // The speed the synth has, and what closes what the solved crank
+            // is off by, taking it on from the sample to be heard to where it
+            // is now.
+            let omega = turned / self.period;
+            let ahead = self.engine.time() - self.heard_time(self.taken);
+            let off = self.target + omega * ahead - self.engine.angle();
+            let omega = omega + off / (CRANK_SERVO * self.period);
+            self.engine.set_rpm(omega * 30.0 / std::f64::consts::PI);
+        }
         if !self.run() {
             return;
+        }
+        if let Some(free) = &mut self.free {
+            free.push(&self.engine);
         }
         let places = exhaust.len();
         let mouths = self.exhaust_flow.len();
@@ -635,9 +741,13 @@ impl EnginePath {
 
     /// The solved crank angle of the sample last taken [rad].
     fn heard_angle(&self) -> f64 {
+        self.angle_at(self.heard_time(self.taken.saturating_sub(1)))
+    }
+
+    /// The solved crank angle at `time` [rad], at the speed it now has.
+    fn angle_at(&self, time: f64) -> f64 {
         let omega = self.engine.rpm() * std::f64::consts::PI / 30.0;
-        let last = self.heard_time(self.taken.saturating_sub(1));
-        self.engine.angle() - omega * (self.engine.time() - last)
+        self.engine.angle() - omega * (self.engine.time() - time)
     }
 
     fn run(&mut self) -> bool {

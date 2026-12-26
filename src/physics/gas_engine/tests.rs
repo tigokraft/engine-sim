@@ -12,7 +12,6 @@ use crate::physics::gas_duct::Wall;
 use crate::physics::plumbing::{
     Collector, ExhaustSystem, IntakeSystem, PipeSection, ThrottleLayout,
 };
-use crate::physics::scatter::imep_cov;
 use crate::physics::thermodynamics::{CylinderModel, ValveEvent};
 
 const RATE: f64 = 48_000.0;
@@ -455,15 +454,16 @@ fn a_rotary_is_refused_by_its_preset_flag_and_nothing_else() {
 }
 
 /// Two cylinders apart, on a coarse grid, run for `cycles` after ten to
-/// settle: each cycle's IMEP and residual, cylinder by cylinder.
-fn cycles_of(scatter: bool, cycles: u64) -> Vec<Vec<(f64, f64)>> {
-    let block = separate(CylinderModel::default(), &[1, 2], &[(0.3, 0.042); 2]);
+/// settle: each cycle's IMEP [Pa] and heat released [J], cylinder by cylinder.
+fn cycles_of(scatter: bool, rpm: f64, throttle: f64, cycles: u64) -> Vec<Vec<(f64, f64)>> {
+    let mut block = separate(CylinderModel::default(), &[1, 2], &[(0.3, 0.042); 2]);
+    block.throttle = throttle;
     let grid = Grid {
         cell_length: 0.08,
         cfl: 0.8,
     };
     let mut engine = GasEngine::new(&block, 8_000.0, grid).unwrap();
-    engine.set_rpm(4000.0);
+    engine.set_rpm(rpm);
     engine.set_scatter(scatter);
     run(&mut engine, 10);
     let mut seen = vec![Vec::new(); 2];
@@ -475,7 +475,9 @@ fn cycles_of(scatter: bool, cycles: u64) -> Vec<Vec<(f64, f64)>> {
             if cylinder.closed() != closed[i] {
                 closed[i] = cylinder.closed();
                 let last = cylinder.last_cycle().unwrap();
-                seen[i].push((last.imep, last.residual));
+                let fuel = last.trapped_fuel * cylinder.model().fuel_lhv;
+                assert!(last.heat <= fuel, "{} J out of {fuel} J", last.heat);
+                seen[i].push((last.imep, last.heat));
             }
         }
     }
@@ -495,35 +497,38 @@ fn spread_of(values: &[f64]) -> (f64, f64) {
 }
 
 #[test]
-fn scattered_cycles_spread_as_published_about_the_same_mean() {
+fn scattered_cycles_vary_the_work_and_release_the_same_heat() {
     const CYCLES: u64 = 250;
-    let even = cycles_of(false, 20);
-    let uneven = cycles_of(true, CYCLES);
-    assert_eq!(uneven, cycles_of(true, CYCLES), "the draws do not repeat");
+    for (rpm, throttle) in [(4000.0, 1.0), (1500.0, 0.1)] {
+        let even = cycles_of(false, rpm, throttle, 20);
+        let uneven = cycles_of(true, rpm, throttle, CYCLES);
+        assert_eq!(
+            uneven,
+            cycles_of(true, rpm, throttle, CYCLES),
+            "the draws do not repeat"
+        );
+        assert!(uneven[0] != uneven[1], "the cylinders draw alike");
 
-    let imep =
-        |runs: &[Vec<(f64, f64)>]| -> Vec<f64> { runs.iter().flatten().map(|c| c.0).collect() };
-    let (still, flat) = spread_of(&imep(&even));
-    let (mean, sd) = spread_of(&imep(&uneven));
-    let n = imep(&uneven).len() as f64;
-    let residual = uneven.iter().flatten().map(|c| c.1).sum::<f64>() / n;
-    let (cov, published) = (sd / mean, imep_cov(mean, residual));
-    println!(
-        "IMEP {still:.0} even, {mean:.0} Pa scattered; CoV {cov:.4} against \
-         {published:.4} at residual {residual:.3}"
-    );
-    assert!(
-        flat / still < 0.1 * published,
-        "the even engine is not even"
-    );
-    assert!(uneven[0] != uneven[1], "the cylinders draw alike");
-    // Three standard errors of the mean, and the tenth of a per cent that a
-    // burn a degree and a half off the best timing loses on average.
-    assert!((mean - still).abs() < 3.0 * sd / n.sqrt() + 0.001 * still);
-    // A standard deviation of n samples is known to 1/sqrt(2 n), 3 % here:
-    // three of those, and a tenth for what sizing the closed cycle leaves
-    // out, the blowdown and the residual handed from cycle to cycle.
-    assert!((cov / published - 1.0).abs() < 3.0 / (2.0 * n).sqrt() + 0.1);
+        let of = |runs: &[Vec<(f64, f64)>], pick: fn(&(f64, f64)) -> f64| -> Vec<f64> {
+            runs.iter().flatten().map(pick).collect()
+        };
+        let n = 2.0 * CYCLES as f64;
+        let (still, flat) = spread_of(&of(&even, |c| c.0));
+        let (mean, sd) = spread_of(&of(&uneven, |c| c.0));
+        let (still_heat, _) = spread_of(&of(&even, |c| c.1));
+        let (heat, heat_sd) = spread_of(&of(&uneven, |c| c.1));
+        println!(
+            "{rpm} rpm, throttle {throttle}: IMEP {still:.0} even, {mean:.0} Pa scattered, \
+             CoV {:.4}; heat {still_heat:.2} even, {heat:.2} J scattered",
+            sd / mean
+        );
+        // Three standard errors of the mean, and two parts in a thousand for
+        // what the phasing does to the residual and the crevice gas the next
+        // charge and the oxidation get.
+        assert!((heat - still_heat).abs() < 3.0 * heat_sd / n.sqrt() + 0.002 * still_heat);
+        // The work does spread, far past what the even engine's does.
+        assert!(sd / mean > 10.0 * flat / still);
+    }
 }
 
 #[test]
@@ -873,7 +878,10 @@ fn the_coupled_engine_switches_lobes_and_keeps_one_charge_a_cycle() {
                     ([256.0, 256.0], [0.0113, 0.011])
                 };
                 for (side, event) in [valves.intake, valves.exhaust].into_iter().enumerate() {
-                    assert!((event.duration - deg(duration[side])).abs() < 1e-12, "side {side}");
+                    assert!(
+                        (event.duration - deg(duration[side])).abs() < 1e-12,
+                        "side {side}"
+                    );
                     assert!((event.max_lift - lift[side]).abs() < 1e-12, "side {side}");
                 }
             }
@@ -922,4 +930,99 @@ fn the_low_lobe_fills_a_slow_s65_more_and_the_high_lobe_a_fast_one() {
     });
     assert!(both[0].0 / both[0].1 - 1.0 > 0.01, "2000: {both:?}");
     assert!(both[1].1 / both[1].0 - 1.0 > 0.01, "8000: {both:?}");
+}
+
+/// The work of the gas on the crank since `engine` was built, from the
+/// cylinders' own books and their volumes now [J].
+fn crank_work(block: &EngineBlock, engine: &GasEngine) -> f64 {
+    let volumes: f64 = engine
+        .cylinders()
+        .iter()
+        .map(|c| c.model().geometry.safe_volume(c.state().cylinder.theta))
+        .sum();
+    engine.balance().work - block.crankcase_pressure * volumes
+}
+
+#[test]
+fn a_free_crank_keeps_its_books() {
+    let block = warmed(&s65(), 4000.0);
+    let mut engine = engine(&block, RATE, 4000.0);
+    engine.set_free(0.35);
+    engine.set_resisting_torque(300.0);
+    let (angle, work) = (engine.angle(), crank_work(&block, &engine));
+    let kinetic = |engine: &GasEngine| 0.5 * 0.35 * (engine.rpm() * PI / 30.0).powi(2);
+    let start = kinetic(&engine);
+    run(&mut engine, 20);
+    let totals = engine.crank_totals();
+    let gas = crank_work(&block, &engine) - work;
+    let resisted = 300.0 * (engine.angle() - angle);
+    let gained = kinetic(&engine) - start;
+    println!(
+        "gas {gas:.6e} J, resisted {resisted:.6e} J, gained {gained:.6e} J, {} rpm",
+        engine.rpm()
+    );
+    // Full load makes some 400 Nm, so the crank has gained speed.
+    assert!(gas > 5e4 && gained > 1e3, "the crank did not turn itself");
+    assert!((gas - resisted - gained).abs() < 1e-6 * gas);
+    assert!((totals.gas_work - gas).abs() < 1e-6 * gas);
+    assert!((totals.resisted_work - resisted).abs() < 1e-6 * gas);
+    assert!((totals.kinetic_energy - kinetic(&engine)).abs() < 1e-6 * gas);
+}
+
+#[test]
+fn a_free_crank_with_no_work_coasts_down() {
+    let mut engine = engine(&warmed(&s65(), 4000.0), RATE, 100.0 * 30.0 / PI);
+    engine.set_free(0.35);
+    engine.set_resisting_torque(35.0);
+    for _ in 0..100 {
+        engine.drive(0.1, 0.0);
+    }
+    // w^2 = 100^2 - 2 * 35 Nm * 10 rad / 0.35 = 8000.
+    assert!((engine.rpm() * PI / 30.0 - 8000.0_f64.sqrt()).abs() < 1e-9);
+}
+
+#[test]
+fn a_very_heavy_free_crank_runs_as_a_held_one() {
+    let block = warmed(&s65(), 2000.0);
+    let mut held = engine(&block, RATE, 2000.0);
+    let mut free = engine(&block, RATE, 2000.0);
+    free.set_free(1e9);
+    free.set_resisting_torque(100.0);
+    run(&mut held, 5);
+    run(&mut free, 5);
+    // A few kJ against 2e13 J of kinetic energy: 1e-10 of the speed.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b.abs().max(1.0);
+    assert!(near(free.rpm(), 2000.0) && near(free.time(), held.time()));
+    assert!(free
+        .torque_trace()
+        .iter()
+        .zip(held.torque_trace())
+        .all(|(&a, &b)| near(a, b)));
+    assert!(trapped(&free)
+        .into_iter()
+        .zip(trapped(&held))
+        .all(|(a, b)| near(a, b)));
+}
+
+/// An S65 on fuel of 40 octane knocks in every cylinder every cycle, its
+/// integral past one for many steps of each: over two engine cycles that is two
+/// counts a cylinder. A diesel's integral passes one too, and counts nothing.
+#[test]
+fn a_cylinder_counts_one_knock_a_cycle_and_a_diesel_none() {
+    let diesel = EnginePreset::from_file("engines/turbodiesel_i4.toml").unwrap();
+    for (preset, rpm, each) in [(s65(), 4000.0, 2), (diesel, 2000.0, 0)] {
+        let mut block = warmed(&preset, rpm);
+        block.model.knock.octane_number = 40.0;
+        let mut engine = engine(&block, 8_000.0, rpm);
+        let counts = |engine: &GasEngine| -> Vec<u64> {
+            engine.cylinders().iter().map(|c| c.knocks()).collect()
+        };
+        run(&mut engine, 2);
+        let before = counts(&engine);
+        run(&mut engine, 4);
+        for (cylinder, before) in engine.cylinders().iter().zip(before) {
+            assert_eq!(cylinder.knocks() - before, each, "{}", preset.name);
+            assert_eq!(cylinder.knock_intensity() > 0.0, each > 0);
+        }
+    }
 }
