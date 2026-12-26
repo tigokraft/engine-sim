@@ -338,15 +338,12 @@ impl WallVoice {
         }
     }
 
-    /// Follows the gas behind each wall and refits what has moved.
-    fn look(&mut self, gas: impl Fn(&Tap) -> (f64, f64)) {
+    /// Follows the gas behind each wall and refits what has moved; `gas` is
+    /// the sound speed and density behind a group, given its place.
+    fn look(&mut self, gas: impl Fn(usize, &WallGroup) -> (f64, f64)) {
         let groups = self.groups.iter().zip(&mut self.filters);
-        for ((group, filter), behind) in groups.zip(&mut self.behind) {
-            let count = group.taps.len() as f64;
-            let (c, rho) = group.taps.iter().fold((0.0, 0.0), |(c, rho), tap| {
-                let here = gas(tap);
-                (c + here.0 / count, rho + here.1 / count)
-            });
+        for (i, ((group, filter), behind)) in groups.zip(&mut self.behind).enumerate() {
+            let (c, rho) = gas(i, group);
             let first = behind.mean.0 == 0.0;
             let share = if first { 1.0 } else { SETTLE };
             behind.mean.0 += share * (c - behind.mean.0);
@@ -372,11 +369,15 @@ impl WallVoice {
     /// groups in their order [Pa], and `gas` the sound speed and density at a
     /// tap.
     pub fn step(&mut self, pressures: &[f64], gas: impl Fn(&Tap) -> (f64, f64)) {
-        if self.until_look == 0 {
-            self.until_look = LOOK;
-            self.look(gas);
+        if self.look_is_due() {
+            self.look(|_, group| {
+                let count = group.taps.len() as f64;
+                group.taps.iter().fold((0.0, 0.0), |(c, rho), tap| {
+                    let here = gas(tap);
+                    (c + here.0 / count, rho + here.1 / count)
+                })
+            });
         }
-        self.until_look -= 1;
         let mut pressures = pressures.iter();
         let groups = self.groups.iter().zip(&mut self.filters);
         for ((group, filter), out) in groups.zip(&mut self.out) {
@@ -386,14 +387,47 @@ impl WallVoice {
                 .zip(&mut pressures)
                 .map(|(tap, &p)| tap.weight * p)
                 .sum();
-            let heard = filter.process(inside) as f32 / PASCALS_PER_UNIT;
-            *out = if self.on { heard } else { 0.0 };
+            *out = heard(filter, inside, self.on);
         }
+    }
+
+    /// [`Self::step`] for a caller that has each group's sum already: `sums`,
+    /// the weighted pressures behind each group [Pa] in the groups' order, and
+    /// `gas` the mean sound speed and density behind the group at a place. The
+    /// taps are not read.
+    pub fn step_groups(&mut self, sums: &[f64], gas: impl Fn(usize) -> (f64, f64)) {
+        if self.look_is_due() {
+            self.look(|i, _| gas(i));
+        }
+        let filters = self.filters.iter_mut().zip(&mut self.out);
+        for ((filter, out), &inside) in filters.zip(sums) {
+            *out = heard(filter, inside, self.on);
+        }
+    }
+
+    /// Counts one sample off and says whether the gas is to be looked at.
+    fn look_is_due(&mut self) -> bool {
+        let due = self.until_look == 0;
+        if due {
+            self.until_look = LOOK;
+        }
+        self.until_look -= 1;
+        due
     }
 
     /// Each group's pressure at one metre at the last sample, in mix units.
     pub fn pressures(&self) -> &[f32] {
         &self.out
+    }
+}
+
+/// One sample of a group's wall, in mix units. A muted wall's filter runs on.
+fn heard(filter: &mut WallFilter, inside: f64, on: bool) -> f32 {
+    let heard = filter.process(inside) as f32 / PASCALS_PER_UNIT;
+    if on {
+        heard
+    } else {
+        0.0
     }
 }
 
@@ -623,6 +657,60 @@ mod tests {
             );
             assert!(off.abs() < 1.5, "{name}: {off} dB");
         }
+    }
+
+    /// The same taps through [`WallVoice::step`] and their sums through
+    /// [`WallVoice::step_groups`], the gas changing under both: the same
+    /// samples to the bit.
+    #[test]
+    fn group_sums_sound_as_their_taps_do() {
+        let group = |duct: usize, taps: usize, diameter| WallGroup {
+            part: Part::Pipe,
+            branch: 0,
+            wall: library_wall(0.0015),
+            diameter,
+            length: 1.0,
+            area: 0.2,
+            along: 0.5,
+            taps: (0..taps)
+                .map(|cell| Tap {
+                    duct,
+                    cell,
+                    weight: 0.1 + 0.03 * cell as f64,
+                })
+                .collect(),
+        };
+        // A power of two of taps each, so that a mean of equal values is exact.
+        let groups = [group(0, 1, 0.04), group(1, 2, 0.06), group(2, 4, 0.2)];
+        let mut by_tap = WallVoice::new(&groups, 48_000.0, P_STANDARD);
+        let mut by_group = by_tap.clone();
+        let mut peak = 0.0f32;
+        for n in 0..10_000 {
+            let t = f64::from(n);
+            let gas = |g: usize| {
+                let k = 1.0 + 0.5 * t / 10_000.0 + 0.1 * g as f64;
+                (500.0 * k, 0.5 / k)
+            };
+            let pressures: Vec<f64> = (0..7)
+                .map(|i| 3_000.0 * (0.07 * t + f64::from(i)).sin())
+                .collect();
+            let mut left = pressures.iter();
+            let sums: Vec<f64> = groups
+                .iter()
+                .map(|group| {
+                    let taps = group.taps.iter().zip(&mut left);
+                    taps.map(|(tap, &p)| tap.weight * p).sum()
+                })
+                .collect();
+            // A tap's duct is its group's place.
+            by_tap.step(&pressures, |tap| gas(tap.duct));
+            by_group.step_groups(&sums, gas);
+            for (&a, &b) in by_tap.pressures().iter().zip(by_group.pressures()) {
+                assert_eq!(a.to_bits(), b.to_bits(), "sample {n}: {a} and {b}");
+                peak = peak.max(a.abs());
+            }
+        }
+        assert!(peak > 0.0, "silent");
     }
 
     /// The headers are by the block and the rest under the floor, further back
