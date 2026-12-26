@@ -343,6 +343,9 @@ struct Ray {
     gain: f32,
     /// This ray's own read of the line the rays share.
     allpass: AllpassState,
+    /// Set when the ray starts or its delay jumps: the state then belongs to
+    /// some other stretch of the line and is taken afresh.
+    unsettled: bool,
     road: OnePole,
     beam: OnePole,
     air: OnePole,
@@ -355,6 +358,7 @@ impl Ray {
             delay: 1.0,
             gain: 0.0,
             allpass: AllpassState::default(),
+            unsettled: true,
             road: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
             beam: OnePole::new(sample_rate, 0.45 * sample_rate),
             air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
@@ -364,6 +368,7 @@ impl Ray {
 
     fn reset(&mut self) {
         self.allpass = AllpassState::default();
+        self.unsettled = true;
         self.road.reset();
         self.beam.reset();
         self.air.reset();
@@ -386,6 +391,10 @@ impl Fan {
     fn read(&mut self, delay: &DelayLine, road: bool, directivity: bool) -> f32 {
         let mut sum = 0.0;
         for ray in &mut self.rays[..self.count] {
+            if ray.unsettled {
+                ray.allpass = delay.settled(ray.delay);
+                ray.unsettled = false;
+            }
             let mut x = delay.read_with(ray.delay, &mut ray.allpass);
             if road {
                 x = ray.road.process(x);
@@ -449,6 +458,7 @@ impl Shadow {
                 } else {
                     ear
                 };
+                let in_use = fan.count;
                 fan.free = inside;
                 fan.count = 0;
                 if inside {
@@ -469,10 +479,15 @@ impl Shadow {
                         }
                         let ray = &mut fan.rays[fan.count];
                         let lag = if bounced { road_lag } else { 0.0 };
-                        ray.delay = (1.0
+                        let samples = (1.0
                             + path_delay_samples(path.length, SPEED_OF_SOUND_AIR, sample_rate)
                             - lag)
                             .clamp(1.0, max_delay[usize::from(bounced)]);
+                        // Further in one solve than the allpass can follow.
+                        if fan.count >= in_use || (samples - ray.delay).abs() > 1.0 {
+                            ray.unsettled = true;
+                        }
+                        ray.delay = samples;
                         ray.gain = distance_attenuation(path.length) * point.amplitude;
                         if directivity {
                             let to_edge = normalize(std::array::from_fn(|i| {
@@ -2196,6 +2211,29 @@ mod tests {
                 "ray of {delay} samples peaked at {peak}, not near {want}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_ray_that_starts_or_jumps_takes_its_state_afresh() {
+        let fs = 48_000.0;
+        let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
+        let mut shadow = Shadow::new(CarBody::default(), aperture, false, fs);
+        let line = DelayLine::with_max_delay(4_096);
+        // Behind the car and below its roof, so the engine bay is in shadow.
+        let mut solve_and_read = |x: f32, y: f32| {
+            let ears = [[x - 0.1, y, 0.8], [x + 0.1, y, 0.8]];
+            shadow.solve(aperture.position, ears, true, fs, 0.0, [4_000.0; 2]);
+            let fan = &mut shadow.fans[0][0];
+            assert!(!fan.free && fan.count > 0);
+            let unsettled: Vec<bool> = fan.rays[..fan.count].iter().map(|r| r.unsettled).collect();
+            fan.read(&line, false, false);
+            unsettled
+        };
+        assert!(solve_and_read(0.3, -4.0).iter().all(|&u| u), "new rays");
+        // A millimetre is 0.14 of a sample.
+        assert!(solve_and_read(0.3, -4.001).iter().all(|&u| !u), "crept");
+        // A metre is 140 samples.
+        assert!(solve_and_read(0.3, -5.0).iter().all(|&u| u), "jumped");
     }
 
     #[test]
