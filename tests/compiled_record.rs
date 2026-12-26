@@ -641,3 +641,71 @@ fn a_folder_that_is_not_there_is_refused_before_anything_is_solved() {
     assert!(refused.to_string().contains("no such folder"), "{refused}");
     assert!(!solving, "the engine was solved first");
 }
+
+/// Channel `wall{j}` is what the solver had behind its wall `j`, for every
+/// wall, and no two walls had the same.
+#[test]
+fn each_wall_is_recorded_under_its_own_name() {
+    let (block, mut path) = primed("bmw_s65", 4100.0, 1.0);
+    let mut capture = Capture::new(&path).unwrap();
+    let start = path.crank_phase();
+    let walls = path.engine().unwrap().wall_groups().len();
+    // Pressure, sound speed and density behind each wall.
+    let mut kept = vec![[Vec::new(), Vec::new(), Vec::new()]; walls];
+    let mut steps = 0;
+    while capture.cycles() < 2 {
+        // To the next whole angle first, so that samples fall on the file's.
+        let turned = if steps < 1000 {
+            (1.0 - start) / 1000.0
+        } else {
+            1.0 / 1024.0
+        };
+        steps += 1;
+        step(&mut path, turned);
+        capture.push(&path, turned, block.throttle);
+        let engine = path.engine().unwrap();
+        let mut pressures = engine.wall_pressures().iter();
+        for (group, kept) in engine.wall_groups().iter().zip(&mut kept) {
+            let taps = group.taps.len() as f64;
+            let (mut pressure, mut sound_speed, mut density) = (0.0, 0.0, 0.0);
+            for (tap, &p) in group.taps.iter().zip(&mut pressures) {
+                pressure += tap.weight * p;
+                let (c, rho) = engine.wall_gas(tap);
+                sound_speed += c / taps;
+                density += rho / taps;
+            }
+            for (kept, value) in kept.iter_mut().zip([pressure, sound_speed, density]) {
+                kept.push(value);
+            }
+        }
+    }
+    let point = capture.point(2, 4100.0, 1.0).unwrap();
+    let head = header("s65", &Environment::default(), &COARSE, SAMPLE_RATE, &path).unwrap();
+    let compiled = Compiled {
+        header: head,
+        points: vec![point],
+    };
+    for (j, wall) in kept.iter().enumerate() {
+        assert!(
+            !kept[..j].iter().any(|other| other[0] == wall[0]),
+            "wall {j} has the pressure of one before it"
+        );
+        // Samples of a channel to a cycle; the first is at solver sample 999.
+        for (signal, (name, per_cycle)) in
+            [("pressure", 1024), ("sound_speed", 64), ("density", 64)]
+                .into_iter()
+                .enumerate()
+        {
+            let values = channel(&compiled, &format!("wall{j}.{name}"));
+            for k in 0..values.len() {
+                let expected = wall[signal][999 + k * (1024 / per_cycle)];
+                let off = (values.value(k) - expected).abs();
+                assert!(
+                    off <= 1e-5 * expected.abs() + 1e-3,
+                    "wall{j}.{name} at {k}: {} for {expected}",
+                    values.value(k)
+                );
+            }
+        }
+    }
+}
