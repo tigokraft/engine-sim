@@ -60,9 +60,11 @@ pub enum PlayError {
     /// read has neither.
     Layout(&'static str),
     /// A value a mouth's radiator is built or tuned from that is none: an
-    /// area, density or sound speed that is not above 0 and finite, or an
-    /// excess temperature or volume flow that is not finite.
+    /// area that is not above 0 and finite, or a density or sound speed that
+    /// is not above 0.
     Mouth(String),
+    /// A channel with a value that is not finite.
+    NotFinite(String),
 }
 
 impl fmt::Display for PlayError {
@@ -80,6 +82,7 @@ impl fmt::Display for PlayError {
             Self::Wall(part) => write!(f, "unknown wall part {part:?}"),
             Self::Layout(what) => write!(f, "{what}"),
             Self::Mouth(what) => write!(f, "{what} cannot be a mouth's"),
+            Self::NotFinite(name) => write!(f, "channel {name:?} has a value that is not finite"),
         }
     }
 }
@@ -309,13 +312,19 @@ impl Channels<'_> {
             Rate::Cycle => self.point.n.len(),
         };
         let channels = &self.file.header.channels;
-        channels
+        let values: Vec<f32> = channels
             .iter()
             .position(|c| c.name == name && c.rate == rate)
             .and_then(|i| self.point.channels.get(i))
             .filter(|values| values.len() == count)
             .map(|values| (0..count).map(|i| values.value(i) as f32).collect())
-            .ok_or(PlayError::Channel(name))
+            .ok_or_else(|| PlayError::Channel(name.clone()))?;
+        // Every channel played comes through here: none is checked again.
+        if values.iter().all(|x| x.is_finite()) {
+            Ok(values)
+        } else {
+            Err(PlayError::NotFinite(name))
+        }
     }
 
     fn mouths(&self, side: &str, areas: &[f64]) -> Result<Vec<Mouth>, PlayError> {
@@ -337,17 +346,13 @@ impl Channels<'_> {
                         Err(PlayError::Mouth(format!("{side}{i}.{signal}")))
                     }
                 };
-                let volume_flow = take("volume_flow", Rate::Angle)?;
-                if !volume_flow.iter().all(|x| x.is_finite()) {
-                    return Err(PlayError::Mouth(format!("{side}{i}.volume_flow")));
-                }
                 Ok(Mouth {
                     area,
-                    volume_flow,
+                    volume_flow: take("volume_flow", Rate::Angle)?,
                     density: gas("density", &above)?,
                     sound_speed: gas("sound_speed", &above)?,
                     // Nothing or less where the mouth draws the air outside.
-                    excess: gas("excess", &|x| x.is_finite())?,
+                    excess: take("excess", Rate::Fixed64)?,
                 })
             })
             .collect()
@@ -1080,16 +1085,12 @@ mod tests {
                 refused("intake0.area")
             );
             for name in ["exhaust0.density", "intake0.sound_speed"] {
-                assert_eq!(changed(&|f| set(f, name, bad as f32)), refused(name));
-            }
-        }
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(
-                changed(&|f| set(f, "exhaust1.excess", bad)),
-                refused("exhaust1.excess")
-            );
-            for name in ["exhaust1.volume_flow", "intake0.volume_flow"] {
-                assert_eq!(changed(&|f| set(f, name, bad)), refused(name));
+                let why = if bad.is_finite() {
+                    refused(name)
+                } else {
+                    Err(PlayError::NotFinite(name.to_string()))
+                };
+                assert_eq!(changed(&|f| set(f, name, bad as f32)), why);
             }
         }
         // Air drawn in.
@@ -1097,6 +1098,38 @@ mod tests {
         // Gas as cold as the air outside, or colder.
         for excess in [0.0, -5.0] {
             assert_eq!(changed(&|f| set(f, "intake0.excess", excess)), Ok(()));
+        }
+    }
+
+    /// Whatever the player reads is refused if a value of it is no number: a
+    /// mouth's, a cylinder's or a wall's.
+    #[test]
+    fn a_value_that_is_not_finite_is_refused_in_every_channel() {
+        let block = s65();
+        let good = compiled(&N, |_, _, _| 1.0);
+        let refused = |file: &Compiled| CompiledSource::new(&block, FS, file, 0).map(|_| ());
+        assert_eq!(refused(&good), Ok(()));
+        for (at, (name, _)) in channels().into_iter().enumerate() {
+            let why = Err(PlayError::NotFinite(name));
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut file = good.clone();
+                let Samples::F32(values) = &mut file.points[0].channels[at] else {
+                    panic!("an f32 channel");
+                };
+                values[100] = bad;
+                assert_eq!(refused(&file), why);
+            }
+            // Stored as codes, the scale or the zero makes the value.
+            let mut file = good.clone();
+            let count = file.points[0].channels[at].len();
+            for (scale, zero) in [(f64::NAN, 0.0), (1.0, f64::INFINITY), (1.0e300, 0.0)] {
+                file.points[0].channels[at] = Samples::I16 {
+                    scale,
+                    zero,
+                    codes: vec![1; count],
+                };
+                assert_eq!(refused(&file), why);
+            }
         }
     }
 
