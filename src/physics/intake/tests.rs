@@ -991,3 +991,48 @@ fn wastegate_open_fraction_is_exposed_only_with_a_wastegate_fitted_and_lifting()
     );
     assert!(gated.wastegate_open_fraction() <= 1.0);
 }
+
+#[test]
+fn burned_gas_in_equals_burned_gas_out_and_stored_over_many_cycles() {
+    let mut p = plenum();
+    let up = upstream();
+    let dt = 2e-5;
+    let (tps, returned_fraction) = (0.15, 0.6);
+    let (mut entered, mut left) = (0.0, 0.0);
+    // Fifty cycles of 40 ms: a quarter pushing back, the rest drawing.
+    for step in 0..100_000_usize {
+        let pushing = step % 2_000 < 500;
+        let flow = if pushing { -0.06 } else { 0.05 };
+        let draw = ValveDraw::new(flow, 900.0).with_burned(returned_fraction);
+        let before = (p.burned_fraction(), p.throttle_flow(tps, &up).min(0.0));
+        p.advance(dt, tps, &up, &[draw]);
+        let after = (p.burned_fraction(), p.throttle_flow(tps, &up).min(0.0));
+        // Trapezoid rule over the step for what leaves at the plenum's share.
+        let drawn = flow.max(0.0);
+        left += 0.5 * dt * ((drawn - before.1) * before.0 + (drawn - after.1) * after.0);
+        entered += dt * (-flow).max(0.0) * returned_fraction;
+    }
+    assert!(p.burned_mass > 0.0 && left > 0.1 * entered);
+    // The trapezoid rule's error is of the order of (dt / residence time)^2,
+    // under 1e-6 here.
+    approx(entered, left + p.burned_mass, 1e-5 * entered);
+}
+
+#[test]
+fn flow_back_out_of_the_throttle_takes_burned_gas_at_the_plenums_share() {
+    let env = env();
+    let mut p = IntakePlenum::new(
+        3.2e-3,
+        ThrottleBody::default(),
+        1.5 * env.pressure,
+        env.temperature,
+        gas().r_unburned,
+        gas().gamma_unburned,
+    );
+    p.burned_mass = 0.3 * p.mass;
+    let (mass, burned) = (p.mass, p.burned_mass);
+    p.advance(2e-3, 1.0, &upstream(), &[]);
+    assert!(p.mass < 0.9 * mass, "nothing flowed back");
+    approx(p.burned_fraction(), 0.3, 1e-9);
+    approx(burned - p.burned_mass, 0.3 * (mass - p.mass), 1e-9 * burned);
+}

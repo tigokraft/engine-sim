@@ -170,6 +170,28 @@ fn record_span_handles_the_720_degree_wrap() {
 }
 
 #[test]
+fn gross_work_leaves_the_pumping_loop_out() {
+    let geometry = CylinderGeometry::default();
+    let mut ring = PhaseRing::new();
+    // A pressure held through each stroke: intake, compression, expansion,
+    // exhaust.
+    let strokes = [0.5e5, 10e5, 30e5, 1.5e5];
+    for i in 0..PHASE_CELLS {
+        let theta = deg(i as f64 + 0.5);
+        ring.record(
+            theta,
+            PhaseSample {
+                pressure: strokes[i / 180],
+                dvolume_dtheta: geometry.dvolume_dtheta(theta),
+                ..PhaseSample::default()
+            },
+        );
+    }
+    let swept = geometry.displacement();
+    approx(ring.gross_work(1e5), 20e5 * swept, 1e-4 * 20e5 * swept);
+}
+
+#[test]
 fn indicated_work_integrates_a_synthetic_pv_loop() {
     // Put a constant gauge pressure in every cell: net work over a closed
     // cycle must be zero, because the volume returns to where it started.
@@ -2678,4 +2700,104 @@ fn the_masters_knock_is_ignored_when_solved_cylinders_report() {
         assert_eq!(block.ecu.knock_retard, 0.0);
     }
     assert!(knocked, "the master stopped knocking");
+}
+
+/// Bernoulli by hand: 150 kPa of gas at 1150 K with R = 287 is 0.4545 kg/m^3,
+/// and 0.7 * 42.66 cm^2 * sqrt(2 * 48675 Pa * 0.4545) is 0.628 kg/s. Through
+/// one 16 cm^2 primary it would be 0.236.
+#[test]
+fn a_bank_vents_through_its_collectors_outlet() {
+    let gas = GasProperties::default();
+    let mut manifold =
+        ExhaustManifold::new(0.8, 16.0e-4, 42.66e-4, 24, 4.0e-3, 101_325.0, 1150.0, &gas);
+    manifold.plenum = Plenum::new(4.0e-3, 150_000.0, 1150.0, 287.0, 1.33);
+    approx(manifold.tailpipe_flow(1e-6), 0.628, 0.001);
+}
+
+/// The LS7's 3 inch merge collector: 73.7 mm inside, 42.7 cm^2.
+#[test]
+fn each_ls7_bank_outlet_has_the_collectors_area() {
+    let preset = crate::bench::EnginePreset::from_file("engines/ls7_big_cam.toml").unwrap();
+    let block = preset.block(Environment::default());
+    assert_eq!(block.exhaust_banks.len(), 2);
+    for bank in &block.exhaust_banks {
+        approx(bank.outlet_area * 1e4, 42.7, 0.05);
+    }
+}
+
+/// An LS7's first bank with one unit of each cylinder's flow given by hand,
+/// [kg/s] by cylinder index, and its pipe's first wave [Pa] at 660 m/s through
+/// 16 cm^2 with the valve open.
+fn first_wave(preset: &str, flows: &[(usize, f64)]) -> f64 {
+    let block = crate::bench::EnginePreset::from_file(preset)
+        .unwrap()
+        .block(Environment::default());
+    let mut ports = vec![PortFlows::default(); block.firing.len()];
+    for &(i, flow) in flows {
+        ports[i].exhaust_net = flow;
+    }
+    let (feed, _) = block.pipe_feed(0, &ports);
+    let mut manifold = block.exhaust_banks[0].clone();
+    manifold.pipe.area = 16.0e-4;
+    let c = 660.0;
+    let tau_seg = manifold.pipe.length / (manifold.pipe.segments() as f64 * c);
+    manifold.pipe.integrate(1.5 * tau_seg, c, feed, 1.0);
+    manifold.pipe.valve_end_perturbation()
+}
+
+/// `p = c m_dot / A`: 660 * 0.2 / 16e-4 = 82.5 kPa, whatever the other
+/// cylinders of the bank are doing.
+#[test]
+fn a_banks_pipe_hears_only_one_cylinders_flow() {
+    let ls7 = "engines/ls7_big_cam.toml";
+    approx(first_wave(ls7, &[(0, 0.2)]), 82_500.0, 1.0);
+    // Cylinder 3, on the same bank.
+    approx(first_wave(ls7, &[(0, 0.2), (2, 0.1)]), 82_500.0, 1.0);
+}
+
+/// The front rotor fires in slots 0 and 2, cylinders 1 and 2, into one
+/// primary: 660 * 0.3 / 16e-4 = 123.75 kPa. The rear rotor's flow is not in it.
+#[test]
+fn a_rotors_two_firings_feed_its_one_primary() {
+    let wave = first_wave(
+        "engines/2_rotor_wankel.toml",
+        &[(0, 0.2), (1, 0.1), (2, 0.05), (3, 0.05)],
+    );
+    approx(wave, 123_750.0, 1.0);
+}
+
+/// The same through the block's own manifold step: the solved cylinder's flow
+/// reaches its bank's pipe and the bank's other cylinders' does not.
+#[test]
+fn the_block_drives_each_pipe_with_one_cylinder() {
+    let preset = crate::bench::EnginePreset::from_file("engines/ls7_big_cam.toml").unwrap();
+    let mut block = preset.block(Environment::default());
+    block.throttle = 1.0;
+    for _ in 0..480 {
+        block.update(1.0 / 240.0, 6000.0);
+    }
+    // At 6000 rpm the LS7's pipe is live; wait for the solved valve to open.
+    block.exhaust_banks[0].pipe.reset();
+    assert_eq!(block.exhaust_banks[0].mode, ManifoldMode::Acoustic);
+    block.master.cylinder.theta = deg(600.0);
+    let own = PortFlows {
+        exhaust_net: 0.2,
+        exhaust_out: 0.2,
+        exhaust_enthalpy: 0.2 * 1100.0,
+        ..PortFlows::default()
+    };
+    let manifold = &block.exhaust_banks[0];
+    let c = manifold.speed_of_sound();
+    let area = manifold.pipe.area;
+    let tau_seg = manifold.pipe.length / (manifold.pipe.segments() as f64 * c);
+    let valve = &block.model.valves.exhaust;
+    let open = (valve.effective_area(deg(600.0)) / valve.seat_area()).min(1.0);
+    assert!(open > 0.0);
+    // Over the next 2 degrees the other cylinders replay what they logged.
+    block.update_manifolds(1.5 * tau_seg, 6000.0, deg(600.0), deg(2.0), own, own);
+    approx(
+        block.exhaust_banks[0].pipe.valve_end_perturbation(),
+        c * 0.2 / area * open,
+        1.0,
+    );
 }

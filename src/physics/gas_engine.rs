@@ -19,7 +19,7 @@
 //!
 //! No two cycles need burn alike: with [`GasEngine::set_scatter`] every charge
 //! is drawn from [`CombustionScatter`] as it is trapped, with the spread its
-//! own cylinder's residual and last IMEP give.
+//! own cylinder's last gross IMEP gives.
 //!
 //! The crank speed is given; torque is an output. What the control unit decides,
 //! spark, mixture, throttle, boost and wall temperatures, is read from an
@@ -840,8 +840,8 @@ impl GasEngine {
     }
 }
 
-/// Draws the burn of the charge cylinder `i` has just trapped, from that
-/// charge's residual and the IMEP of the cycle before it.
+/// Draws the burn of the charge cylinder `i` has just trapped, from the
+/// gross IMEP of the cycle before it.
 fn scatter_charge(
     scatter: &mut CombustionScatter,
     i: usize,
@@ -855,7 +855,8 @@ fn scatter_charge(
     let cov = if model.fuel_cut || model.misfire {
         0.0
     } else {
-        imep_cov(last.imep, cylinder.tally().residual)
+        let swept = model.geometry.displacement().max(1e-9);
+        imep_cov((last.work - last.pumping_work) / swept)
     };
     scatter.draw(i, cov);
     cylinder.scatter_burn(
