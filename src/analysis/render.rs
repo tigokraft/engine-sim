@@ -18,6 +18,8 @@ use crate::audio::dsp::EngineSynth;
 use crate::audio::gas_path::{CycleSpeed, EnginePath, GasPath, IntakePath};
 use crate::audio::{EngineControls, Induction, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset, STALL_RPM};
+use crate::compiled::format::{self, Compiled, FormatError};
+use crate::compiled::key::key;
 use crate::environment::Environment;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_engine::cylinder::CycleTally;
@@ -89,6 +91,25 @@ pub struct RenderPlan<'a> {
     pub car_around_engine: bool,
     /// Whether to capture per-source pre-nonlinear stems alongside the mix.
     pub stems: bool,
+    /// A compiled file and the point of it that stands in for the gas solver,
+    /// or `None` to solve. The script is still what drives the synth: a file
+    /// holds one speed and load, so it should ask for those.
+    pub compiled: Option<(&'a Compiled, usize)>,
+}
+
+/// The compiled file at `path`, refused unless it was made from `preset` as it
+/// now is, in the air of `environment`, by this solver.
+///
+/// # Errors
+///
+/// For a file that is stale, damaged, of another engine or air, or not a
+/// compiled file at all.
+pub fn read_compiled(
+    path: &Path,
+    preset: &EnginePreset,
+    environment: &Environment,
+) -> Result<Compiled, FormatError> {
+    format::read(path, |settings| key(preset, environment, settings))
 }
 
 impl<'a> RenderPlan<'a> {
@@ -106,6 +127,7 @@ impl<'a> RenderPlan<'a> {
             mix: (1.0, 1.0),
             car_around_engine: true,
             stems: false,
+            compiled: None,
         }
     }
 
@@ -118,6 +140,14 @@ impl<'a> RenderPlan<'a> {
     /// [`GasPath`] and, unboosted, [`IntakePath`].
     pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
         self.gas_exhaust = Some(grid);
+        self
+    }
+
+    /// Plays the exhaust, the intake and the walls from point `point` of
+    /// `file`, under the radiators [`Self::with_gas_exhaust`] solves for, which
+    /// this takes the place of.
+    pub fn with_compiled(mut self, file: &'a Compiled, point: usize) -> Self {
+        self.compiled = Some((file, point));
         self
     }
 
@@ -170,7 +200,12 @@ impl<'a> RenderPlan<'a> {
         config.car_around_engine = self.car_around_engine;
         let master_gain = config.master_gain;
         let mut synth = EngineSynth::new(config);
-        if let Some(grid) = self.gas_exhaust {
+        if let Some((file, point)) = self.compiled {
+            let mut path = EnginePath::compiled(block, self.sample_rate, file, point)?;
+            path.set_walls(self.walls);
+            path.prime(rpm);
+            synth.set_engine_path(path);
+        } else if let Some(grid) = self.gas_exhaust {
             match EnginePath::new(block, self.sample_rate, grid) {
                 Ok(mut path) => {
                     path.set_walls(self.walls);
