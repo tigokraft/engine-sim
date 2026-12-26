@@ -4158,11 +4158,6 @@ impl EngineSynth {
         &mut self.propagation
     }
 
-    /// Excitation presented to the intake network this sample, per cylinder [Pa].
-    pub fn intake_excitations(&self) -> &[f32] {
-        &self.intake_excitations
-    }
-
     /// Master-cycle phase, `0..1` over 720 crank degrees.
     #[inline(always)]
     fn cycle_phase(&self) -> f32 {
