@@ -510,6 +510,17 @@ impl CompiledSource {
         self.knocked.fill((0, 0.0));
     }
 
+    /// Goes to `position` [cycles] as one that has counted `knocked` by
+    /// then.
+    #[cfg(test)]
+    pub(crate) fn continue_from(&mut self, position: f64, knocked: &[(u64, f64)]) {
+        self.position = position;
+        (self.next_knock, self.pass) = (0, 0);
+        self.knock_to_here();
+        self.knocked.copy_from_slice(knocked);
+        self.read();
+    }
+
     /// Counts the knocks the position has reached.
     fn knock_to_here(&mut self) {
         while let Some(&(at, cylinder, intensity)) = self.data.knocks.get(self.next_knock) {
@@ -592,6 +603,9 @@ impl GasSource for CompiledSource {
         self.data.rpm
     }
 }
+
+#[cfg(test)]
+mod direct;
 
 #[cfg(test)]
 mod tests {

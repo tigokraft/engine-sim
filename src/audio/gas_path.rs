@@ -597,6 +597,16 @@ impl EnginePath {
         }
     }
 
+    /// Plays `source` from `position` [cycles] under the mouths and walls
+    /// this path has, its knock counts carried on from the old source's.
+    #[cfg(test)]
+    pub(crate) fn replace_source(&mut self, mut source: CompiledSource, position: f64) {
+        let cylinders = self.source.cylinder_pressures().len();
+        let knocked: Vec<_> = (0..cylinders).map(|c| self.source.knock(c)).collect();
+        source.continue_from(position, &knocked);
+        self.source = Source::Compiled(Box::new(source));
+    }
+
     fn solved(&self) -> Option<&SolvedSource> {
         match &self.source {
             Source::Solved(source) => Some(source),
