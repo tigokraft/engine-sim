@@ -854,6 +854,31 @@ mod tests {
         path
     }
 
+    #[test]
+    fn the_solved_source_hands_over_what_its_engine_holds() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let block = preset.block(Environment::default());
+        let path = primed(&block, true, true);
+        let source = &path.source;
+        let engine = &source.engine;
+
+        assert_eq!(source.mouths(), (1, 2));
+        assert_eq!(source.cylinder_pressures().len(), 8);
+        assert_eq!(source.wall_groups().len(), 14);
+        let taps: usize = source.wall_groups().iter().map(|g| g.taps.len()).sum();
+        assert_eq!(taps, 20);
+        assert!((source.rpm() - 6000.0).abs() < 1.0e-6, "{}", source.rpm());
+        for i in 0..8 {
+            let cylinder = &engine.cylinders()[i];
+            let held = (cylinder.knocks(), cylinder.knock_intensity());
+            assert_eq!(source.knock(i), held, "cylinder {i}");
+        }
+        let (mut driven, mut stepped) = (path.walls.clone(), path.walls.clone());
+        source.drive_walls(&mut driven);
+        stepped.step(engine.wall_pressures(), |tap| engine.wall_gas(tap));
+        assert_eq!(driven.pressures(), stepped.pressures());
+    }
+
     /// The rms of `a - b` over that of `a`.
     fn apart(a: &[f32], b: &[f32]) -> f32 {
         let square = |v: f32| v * v;
