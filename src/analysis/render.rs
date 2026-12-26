@@ -1453,10 +1453,7 @@ mod tests {
         let script = RenderScript::new("knock", "knock", vec![Segment::hold(0.5, 4000.0, 1.0)]);
         let (_, block) = idling(&preset, &script).render_with_block().unwrap();
         // Only a report puts a cylinder on a spark of its own.
-        assert!(
-            block.cylinder_spark_angle(0).is_some(),
-            "no knock reported"
-        );
+        assert!(block.cylinder_spark_angle(0).is_some(), "no knock reported");
         let retard = block.ecu.cylinder_knock_retard;
         assert!(retard[..4].iter().all(|&r| r > 0.0), "{retard:?}");
         assert!(retard[4..].iter().all(|&r| r == 0.0), "{retard:?}");
