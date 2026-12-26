@@ -588,6 +588,13 @@ impl EnginePath {
         self.free = Some(Speeds::new(self.engine.cycles()));
     }
 
+    /// The speed a free crank goes on from, see [`GasEngine::set_rpm`]: a
+    /// crank at rest turns through no angle, so no torque can move it, and
+    /// whatever takes it up has to give it a first speed.
+    pub fn set_rpm(&mut self, rpm: f64) {
+        self.engine.set_rpm(rpm);
+    }
+
     /// See [`GasEngine::set_resisting_torque`].
     pub fn set_resisting_torque(&mut self, torque: f64) {
         self.engine.set_resisting_torque(torque);
