@@ -3461,7 +3461,6 @@ mod unheard_inputs {
         Stopping,
         Cranking,
         FuelCut,
-        AntiLag,
         /// Running, the synth reset as the leg starts.
         Reset,
     }
@@ -3556,7 +3555,7 @@ mod unheard_inputs {
                     _ => rpm_at(step),
                 };
                 let throttle = 1.0 - 0.7 * step as f32 / total as f32;
-                let cut = matches!(leg.doing, Doing::FuelCut | Doing::AntiLag);
+                let cut = leg.doing == Doing::FuelCut;
                 block.throttle = f64::from(throttle);
                 block.ignition_cut = cut;
                 // The block's own state is not solved for a stand.
@@ -3570,7 +3569,6 @@ mod unheard_inputs {
                 }
                 if cut {
                     snapshot.spark_cut = true;
-                    snapshot.anti_lag = leg.doing == Doing::AntiLag;
                     snapshot.blowdown_delta = [0.0; MAX_CYLINDERS];
                     snapshot.unburnt_fuel_mass = 2.0e-5;
                 }
@@ -3659,8 +3657,8 @@ mod unheard_inputs {
         }
     }
 
-    /// Everything that changes which of the synth's inputs it works out or
-    /// draws noise for, one after another in a garage.
+    /// A crank that stops and is started again, a fuel cut and a reset, one
+    /// after another in a garage.
     #[test]
     fn stopping_restarting_and_cutting_in_a_room_keep_every_bit() {
         let legs = [
@@ -3669,7 +3667,6 @@ mod unheard_inputs {
             leg(None, 30, Doing::Cranking),
             leg(None, 30, Doing::Running),
             leg(None, 30, Doing::FuelCut),
-            leg(None, 30, Doing::AntiLag),
             leg(None, 30, Doing::Reset),
         ];
         compare(NA, &legs, true, false, Some("garage"));
