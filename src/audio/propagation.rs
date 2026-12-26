@@ -2246,6 +2246,65 @@ mod tests {
         assert!(solve_and_read(0.3, -5.0).iter().all(|&u| u), "jumped");
     }
 
+    /// 1 kHz at 48 kHz, `n` samples in.
+    fn tone(n: f64) -> f32 {
+        (std::f64::consts::TAU * n / 48.0).sin() as f32
+    }
+
+    /// Pushes the tone up to sample `last`, going on from `next`.
+    fn push_tone(line: &mut DelayLine, next: &mut u32, last: u32) {
+        while *next <= last {
+            line.push(tone(f64::from(*next)));
+            *next += 1;
+        }
+    }
+
+    /// How far a fan's read of the tone at sample `now` is from what the exact
+    /// delayed tone gives through the same filters, as a share of what a read
+    /// wrong by the whole tone would give.
+    fn miss(fan: &mut Fan, line: &DelayLine, now: u32) -> f32 {
+        let (mut exact, mut whole) = (0.0, 0.0);
+        for ray in &fan.rays[..fan.count] {
+            let (mut air, mut body) = (ray.air, ray.body);
+            // The sample just pushed is one sample back.
+            let x = tone(f64::from(now) - f64::from(ray.delay) + 1.0);
+            exact += body.process(air.process(x)) * ray.gain;
+            air.reset();
+            body.reset();
+            whole += (body.process(air.process(1.0)) * ray.gain).abs();
+        }
+        (fan.read(line, false, false) - exact).abs() / whole
+    }
+
+    /// A settled read is out by .0007 of a 1 kHz tone at most (the linear
+    /// read's (2 pi / 48)^2 / 8 = .0021, times the allpass coefficient's third),
+    /// and a state left over or cleared by about the tone's own size.
+    const SETTLED: f32 = 0.01;
+
+    #[test]
+    fn a_ray_that_jumps_or_appears_reads_the_delayed_tone_at_once() {
+        let mut fan = fan_of(&[100.3]);
+        let mut line = DelayLine::with_max_delay(512);
+        let mut next = 0;
+        for now in 0..1_000 {
+            push_tone(&mut line, &mut next, now);
+            fan.read(&line, false, false);
+        }
+        // Both reads fall near a crest of the delayed tone, where a cleared
+        // state is furthest out.
+        fan.rays[0].delay = 151.3;
+        fan.rays[0].unsettled = true;
+        push_tone(&mut line, &mut next, 1_170);
+        let jumped = miss(&mut fan, &line, 1_170);
+        assert!(jumped < SETTLED, "jumped: {jumped}");
+        fan.rays[1].delay = 220.8;
+        fan.rays[1].gain = 1.0;
+        fan.count = 2;
+        push_tone(&mut line, &mut next, 1_218);
+        let appeared = miss(&mut fan, &line, 1_218);
+        assert!(appeared < SETTLED, "appeared: {appeared}");
+    }
+
     #[test]
     fn the_straight_line_stays_current_behind_the_body() {
         let fs = 48_000.0;
