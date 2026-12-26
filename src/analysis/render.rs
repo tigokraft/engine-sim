@@ -1637,9 +1637,9 @@ mod tests {
         let mut tone: Vec<f32> = (0..48_000)
             .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin())
             .collect();
-        // Silent from 0.7 to 0.8 s, and before 0.5 s: (38400 - 28800) / 256
-        // blocks from 0.6 s, of which the gap fills 18.
-        tone[..24_000].fill(0.0);
+        // Silent up to 0.6 s, as before a key, and from 0.7 to 0.8 s: of the
+        // blocks of 256 counted from 0.6 s the gap fills the 19th to the 36th.
+        tone[..28_800].fill(0.0);
         tone[33_600..38_400].fill(0.0);
         assert_eq!(analyse_from(&tone, 1, rate, 0.6).silent_blocks, 18);
     }
