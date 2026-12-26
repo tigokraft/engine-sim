@@ -866,16 +866,21 @@ mod tests {
         turn_to(&mut source, 4.0);
         let before = counts(&source);
         assert_eq!(before, [0, 0, 1, 0, 0, 1, 0, 0]);
-        for passes in 1..=2u32 {
-            turn_to(&mut source, 4.0 * f64::from(passes + 1));
-            let added: Vec<u64> = counts(&source)
-                .iter()
-                .zip(&before)
-                .map(|(now, then)| now - then)
-                .collect();
-            let each = u64::from(passes);
-            assert_eq!(added, [0, 0, each, 0, 0, each, 0, 0]);
+        // Each is counted as its own angle goes by, and no sooner.
+        let at = [(0.0 + 700.0 / 1400.0, 2), (2.0 + 10.0 / 1398.0, 5)];
+        let mut want = before.clone();
+        for pass in 1..=2 {
+            for (angle, cylinder) in at {
+                let angle = 4.0 * f64::from(pass) + angle;
+                turn_to(&mut source, angle - 0.002);
+                assert_eq!(counts(&source), want, "before {angle}");
+                turn_to(&mut source, angle + 0.002);
+                want[cylinder] += 1;
+                assert_eq!(counts(&source), want, "after {angle}");
+            }
         }
+        turn_to(&mut source, 12.0);
+        assert_eq!(counts(&source), want);
         assert_eq!(source.knock(2).1, 0.5);
         assert_eq!(source.knock(5).1, 0.75);
         assert_eq!(source.knock(7), (0, 0.0));
