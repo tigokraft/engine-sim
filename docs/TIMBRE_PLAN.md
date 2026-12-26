@@ -813,8 +813,9 @@ level the backfire against the engine
 Named so they are not rediscovered as ideas:
 
 - **Process-wide FTZ/DAZ.** The per-filter `DENORMAL_FLOOR` covers the recursions
-  that matter, and the target is Apple silicon, where NEON flushes subnormals in
-  the default mode. Revisit only if profiling shows it.
+  that matter. Apple silicon needs it too: AArch64 keeps subnormals, in vector
+  instructions as well, unless `FPCR.FZ` is set, and nothing here sets it.
+  Revisit only if profiling shows it.
 - **Burgers-equation shock propagation.** `set_steepening` already produces the
   audible effect. A full non-linear solver is a large amount of work for a
   refinement of something that is not currently wrong.
