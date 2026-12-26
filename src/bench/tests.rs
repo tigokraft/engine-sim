@@ -1279,6 +1279,143 @@ fn big_cam_chopping_v8_overlaps_and_hunts_without_stalling() {
     );
 }
 
+/// One second-order Butterworth section over `x`, in place.
+fn biquad(x: &mut [f64], rate: f64, corner: f64, q: f64, high: bool) {
+    let w = std::f64::consts::TAU * corner / rate;
+    let (cos, alpha) = (w.cos(), w.sin() / (2.0 * q));
+    let edge = if high { 1.0 + cos } else { 1.0 - cos };
+    let b1 = if high { -edge } else { edge };
+    let (a0, a1, a2) = (1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for v in x {
+        let y = (edge / 2.0 * *v + b1 * x1 + edge / 2.0 * x2 - a1 * y1 - a2 * y2) / a0;
+        (x2, x1, y2, y1) = (x1, *v, y1, y);
+        *v = y;
+    }
+}
+
+/// Spread of loudness from engine cycle to engine cycle, std/mean [-], as it
+/// was taken from the recordings:
+///
+/// - the sound is kept between 30 Hz and 4 kHz (fourth-order Butterworth, run
+///   forwards and backwards so that nothing is delayed);
+/// - the speed `rpm` (of the time [s]) is integrated into crank revolutions,
+///   and each whole cycle of two of them gives one rms;
+/// - each rms is divided by the running median of those around it, about 3 s
+///   of them (`3 * mean_rpm / 120`, made odd), so that slow drift is not
+///   counted; the ends are mirrored.
+///
+/// Where a cycle starts is wherever the sound starts.
+fn cycle_loudness_spread(sound: &[f32], rate: f64, mean_rpm: f64, rpm: impl Fn(f64) -> f64) -> f64 {
+    let mut x: Vec<f64> = sound.iter().map(|&v| f64::from(v)).collect();
+    for _ in 0..2 {
+        // The two Q of a fourth-order Butterworth.
+        for q in [0.541_196, 1.306_563] {
+            biquad(&mut x, rate, 30.0, q, true);
+            biquad(&mut x, rate, 4_000.0, q, false);
+        }
+        x.reverse();
+    }
+    let (mut turned, mut square, mut count) = (0.0, 0.0, 0.0);
+    let mut loudness = Vec::new();
+    for (i, v) in x.iter().enumerate() {
+        square += v * v;
+        count += 1.0;
+        turned += rpm(i as f64 / rate) / 120.0 / rate;
+        if turned >= 1.0 {
+            loudness.push(f64::sqrt(square / count));
+            (turned, square, count) = (turned - 1.0, 0.0, 0.0);
+        }
+    }
+    let n = loudness.len() as isize;
+    let half = ((3.0 * mean_rpm / 120.0) as isize).max(3) / 2;
+    let relative: Vec<f64> = (0..n)
+        .map(|i| {
+            let mut around: Vec<f64> = (i - half..=i + half)
+                .map(|j| {
+                    let j = j.rem_euclid(2 * n);
+                    loudness[j.min(2 * n - 1 - j) as usize]
+                })
+                .collect();
+            around.sort_by(f64::total_cmp);
+            loudness[i as usize] / around[half as usize]
+        })
+        .collect();
+    let mean = relative.iter().sum::<f64>() / n as f64;
+    let variance = relative.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n as f64;
+    variance.sqrt() / mean
+}
+
+#[test]
+fn cycle_loudness_spread_reads_a_known_variation() {
+    // A 300 Hz tone at 900 rpm, forty periods to a cycle, whose cycles are in
+    // turn 1, 1.2, 1 and 0.8 loud: the running median is 1, so the spread is
+    // 0.2 / sqrt(2).
+    let (rate, per_cycle) = (48_000.0, 6_400);
+    let sound: Vec<f32> = (0..200 * per_cycle)
+        .map(|i| {
+            let level = [1.0, 1.2, 1.0, 0.8][i / per_cycle % 4];
+            (level * (std::f64::consts::TAU * 300.0 * i as f64 / rate).sin()) as f32
+        })
+        .collect();
+    let spread = cycle_loudness_spread(&sound, rate, 900.0, |_| 900.0);
+    let expected = 0.2 / std::f64::consts::SQRT_2;
+    assert!((spread - expected).abs() < 0.005, "{spread} not {expected}");
+}
+
+// The measure of real engines: cold high idles of big-cam LS7s at
+// 860-1060 rpm, measured privately from recordings that are not kept here.
+// Speed: its std about a 1.5 s running mean, after a 0.1 s one has taken out
+// the firing ripple a tracker of the sound does not follow. Loudness:
+// [`cycle_loudness_spread`]. A range to meet, never a thing to tune to.
+#[test]
+#[ignore = "open gap: solved big-cam idle is steadier than real LS7 recordings (13-22 rpm speed std, 11-14 % cycle loudness); do not tune to pass"]
+fn ls7_big_cam_free_idle_chops_like_the_recordings() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/engines/ls7_big_cam.toml");
+    let file = std::fs::read_to_string(file).expect("the shipped engine");
+    let preset = EnginePreset::from_toml(&file).expect("parses");
+    let script = crate::analysis::script::idle_hold(&preset);
+    let idle = crate::analysis::render::RenderPlan::new(&preset, &script)
+        .render_idle(30.0)
+        .expect("idles");
+    assert!(idle.stalled_at.is_none(), "stalled");
+    assert!(idle.settled, "not settled after {} s", idle.settle_seconds);
+
+    let render = &idle.render;
+    let dt = 1.0 / crate::analysis::render::PHYSICS_HZ;
+    let frames = (30.0 / dt).round() as usize;
+    let speeds: Vec<f64> = (0..frames).map(|i| render.rpm.at(i as f64 * dt)).collect();
+    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+    let running = |x: &[f64], seconds: f64| -> Vec<f64> {
+        let half = (seconds / dt / 2.0) as usize;
+        (half..x.len() - half)
+            .map(|i| mean(&x[i - half..=i + half]))
+            .collect()
+    };
+    let smooth = running(&speeds, 0.1);
+    let slow = running(&smooth, 1.5);
+    let off = (smooth.len() - slow.len()) / 2;
+    let fast: Vec<f64> = slow
+        .iter()
+        .zip(&smooth[off..])
+        .map(|(s, v)| v - s)
+        .collect();
+    let speed_std = (fast.iter().map(|v| v * v).sum::<f64>() / fast.len() as f64).sqrt();
+    let mean_rpm = mean(&speeds);
+    let loudness = cycle_loudness_spread(&render.mono(), render.sample_rate, mean_rpm, |t| {
+        render.rpm.at(t)
+    });
+    println!(
+        "{mean_rpm:.0} rpm, speed std {speed_std:.2} rpm, cycle loudness {loudness:.3}, \
+         settled in {} s, residual {:.2}",
+        idle.settle_seconds, idle.residual
+    );
+    assert!(
+        (13.0..=22.0).contains(&speed_std) && (0.11..=0.14).contains(&loudness),
+        "speed std {speed_std:.2} rpm (13-22), cycle loudness {loudness:.3} (0.11-0.14)"
+    );
+}
+
 #[test]
 fn a_cold_engine_idles_above_a_warm_one_and_converges() {
     let preset = EnginePreset::cross_plane_v8();
