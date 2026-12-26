@@ -638,18 +638,32 @@ impl DelayLine {
         }
     }
 
-    /// [`DelayLine::read`] with the caller's filter state.
+    /// The sample written `whole` samples back from the head.
     #[inline(always)]
-    pub fn read_with(&self, delay: f32, state: &mut AllpassState) -> f32 {
+    pub(super) fn tap(&self, whole: usize) -> f32 {
+        self.buffer[(self.write + self.buffer.len() - whole) & self.mask]
+    }
+
+    /// The tap and the coefficient of an allpass read at `delay`; `None` where
+    /// it is too short for one and the read is linear.
+    #[inline(always)]
+    pub(super) fn allpass_at(&self, delay: f32) -> Option<(usize, f32)> {
         let d = delay.clamp(1.0, self.max_delay());
         if d < 1.5 {
-            return self.read_linear(d);
+            return None;
         }
         let n_int = (d - 0.5).floor() as usize;
         let delta = d - n_int as f32;
-        let a = (1.0 - delta) / (1.0 + delta);
-        let len = self.buffer.len();
-        let x = self.buffer[(self.write + len - n_int) & self.mask];
+        Some((n_int, (1.0 - delta) / (1.0 + delta)))
+    }
+
+    /// [`DelayLine::read`] with the caller's filter state.
+    #[inline(always)]
+    pub fn read_with(&self, delay: f32, state: &mut AllpassState) -> f32 {
+        let Some((n_int, a)) = self.allpass_at(delay) else {
+            return self.read_linear(delay);
+        };
+        let x = self.tap(n_int);
         let y = a * x + state.x - a * state.y;
         state.x = flush(x);
         state.y = flush(y);
