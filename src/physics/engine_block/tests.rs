@@ -2837,3 +2837,13 @@ fn fuel_waits_for_the_crank_to_turn_once() {
         assert!(!fuelled(&mut block, 80.0), "fuelled at {degree} degrees");
     }
 }
+
+#[test]
+fn cranking_a_running_block_loses_crank_sync() {
+    let preset = EnginePreset::inline_four();
+    let mut block = preset.block(Environment::default());
+    assert!(fuelled(&mut block, 900.0));
+    // The crank is put at rest, though the first update finds it turning.
+    let _ = crate::bench::Driveline::cranking(&preset, &mut block);
+    assert!(!fuelled(&mut block, 200.0));
+}
