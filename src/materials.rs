@@ -47,7 +47,7 @@ struct MetalFile {
 
 /// One copy of each name for the life of the program, so that a [`Metal`] can
 /// be copied.
-fn intern(name: &str) -> &'static str {
+pub(crate) fn intern(name: &str) -> &'static str {
     static NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut names = NAMES
         .lock()
