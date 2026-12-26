@@ -57,13 +57,6 @@ pub const COV_RESIDUAL_GAIN: f64 = 5.0;
 /// Most scatter a firing engine shows, partial burns included [-].
 pub const COV_CEILING: f64 = 0.30;
 
-/// Share of the gas pushed back up the intake during overlap that is burned [-].
-///
-/// The manifold carries no burned fraction, so what a cylinder pushes into the
-/// port and draws back in counts as fresh charge in the solved residual. This
-/// puts the burned part of it back, for the scatter alone.
-pub const BACKFLOW_BURNED_SHARE: f64 = 0.25;
-
 /// Coefficient of variation of IMEP for a load and a residual fraction [-].
 pub fn imep_cov(imep: f64, residual: f64) -> f64 {
     let unloaded = (1.0 - imep.max(0.0) / COV_LOAD_IMEP).max(0.0);

@@ -42,7 +42,7 @@ use crate::physics::cylinder::{
 };
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
-use crate::physics::scatter::{imep_cov, CombustionScatter, BACKFLOW_BURNED_SHARE};
+use crate::physics::scatter::{imep_cov, CombustionScatter};
 use crate::physics::thermal::{
     outlet_temperature, port_film_coefficient, EngineThermal, OilViscosity,
 };
@@ -2348,7 +2348,7 @@ impl EngineBlock {
             }
 
             self.update_manifolds(step.plan.dt, rpm, from, step.advanced, own, motored_own);
-            self.draw_scatter(rpm, from, step.advanced);
+            self.draw_scatter(from, step.advanced);
 
             report.plan.substeps += step.plan.substeps;
             report.advanced += step.advanced;
@@ -2370,7 +2370,7 @@ impl EngineBlock {
     ///
     /// Keyed to the crank angle, so a run draws the same numbers whatever the
     /// frame rate or substep.
-    fn draw_scatter(&mut self, rpm: f64, from: f64, advanced: f64) {
+    fn draw_scatter(&mut self, from: f64, advanced: f64) {
         let firing = deg(360.0);
         let mut cov = None;
         for i in 0..self.firing.len() {
@@ -2384,7 +2384,7 @@ impl EngineBlock {
                 } else {
                     let swept = self.model.geometry.displacement().max(1e-9);
                     let imep = self.ring.indicated_work(self.crankcase_pressure) / swept;
-                    imep_cov(imep, self.scatter_residual(rpm))
+                    imep_cov(imep, self.master.latch.dilution)
                 }
             });
             self.scatter.draw(i, cov);
@@ -2412,21 +2412,6 @@ impl EngineBlock {
             &mut change,
         );
         f64::from(change[0])
-    }
-
-    /// Residual fraction the burn sees: the solved one and the burned gas that
-    /// went up the intake during overlap and came back as charge.
-    fn scatter_residual(&self, rpm: f64) -> f64 {
-        let omega = (rpm.abs() * PI / 30.0).max(1.0);
-        let valves = &self.model.valves;
-        let open = valves.intake.open_angle;
-        let overlap = wrap_cycle(valves.exhaust.close_angle() - open);
-        let back: f64 = (0..PHASE_CELLS)
-            .filter(|&cell| wrap_cycle(deg(cell as f64 + 0.5) - open) < overlap)
-            .map(|cell| (-self.ring.cell(cell).intake_flow).max(0.0) * deg(1.0) / omega)
-            .sum();
-        let trapped = self.ring.sample(valves.intake.close_angle()).mass;
-        self.master.latch.dilution + BACKFLOW_BURNED_SHARE * back / trapped.max(1e-9)
     }
 
     /// Work the current cycles add to or take from the mean one, summed over
