@@ -354,6 +354,9 @@ fn compare(all: &[Bars], played: &Render, window: f64, cycle_hz: f64, print: boo
                 ));
             }
         }
+        if print {
+            print_levels(&format!("file {name}"), &level);
+        }
         let total = db(level.total) - bars.total;
         if total.abs() > TOTAL {
             failed.push(format!("{name} total: {total:+.2} dB, limit {TOTAL}"));
@@ -361,9 +364,12 @@ fn compare(all: &[Bars], played: &Render, window: f64, cycle_hz: f64, print: boo
         let (mut worst, mut over, mut judged) = ((0.0_f64, 0), 0, 0);
         for (k, b) in &bars.orders {
             let off = db(level.orders[k - 1]) - b.solved;
-            if print && name == "mix" {
+            if print {
                 let mark = if b.gated { ' ' } else { '*' };
-                println!("  order {k:>3} {off:+5.2} (limit {:.2}){mark}", b.limit);
+                println!(
+                    "  {name} order {k:>3} {off:+5.2} (limit {:.2}){mark}",
+                    b.limit
+                );
             }
             if b.gated {
                 judged += 1;
@@ -389,6 +395,22 @@ fn compare(all: &[Bars], played: &Render, window: f64, cycle_hz: f64, print: boo
         }
     }
     failed
+}
+
+/// Every level of one stretch of one signal [dB].
+fn print_levels(of: &str, levels: &Levels) {
+    let row = |power: &[f64]| {
+        power
+            .iter()
+            .map(|&p| format!(" {:.2}", db(p)))
+            .collect::<String>()
+    };
+    println!(
+        "{of}: octaves{} | total {:.2} | orders{}",
+        row(&levels.octaves),
+        db(levels.total),
+        row(&levels.orders)
+    );
 }
 
 fn knocks_between(firing: &[Firing], from: f64, to: f64) -> u64 {
@@ -450,7 +472,7 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
         .render_firing()
         .unwrap();
 
-    let all: Vec<Bars> = side_by_side(&signals(&direct), |&(name, x)| {
+    let measured = side_by_side(&signals(&direct), |&(name, x)| {
         let take = |from: f64, length: f64| -> Vec<Levels> {
             (0..SEGMENTS)
                 .map(|i| levels(stretch(x, from + i as f64 * length, length), cycle_hz))
@@ -458,8 +480,17 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
         };
         let long = take(LEAD, LONG);
         let short = take(LEAD + SEGMENTS as f64 * LONG, SHORT);
-        bars(name, &long, &short)
+        (bars(name, &long, &short), long, short)
     });
+    let mut all = Vec::new();
+    for (bars, long, short) in measured {
+        for (length, segments) in [(LONG, &long), (SHORT, &short)] {
+            for (i, level) in segments.iter().enumerate() {
+                print_levels(&format!("solved {} {length} s #{i}", bars.name), level);
+            }
+        }
+        all.push(bars);
+    }
     print_limits(&all, cycle_hz);
     let (octaves, orders) = gated(&all[0]);
     assert!(
