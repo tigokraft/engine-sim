@@ -40,6 +40,7 @@
 pub mod analysis;
 pub mod audio;
 pub mod bench;
+pub mod compiled;
 pub mod environment;
 pub mod materials;
 pub mod physics;
