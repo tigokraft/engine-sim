@@ -2645,6 +2645,28 @@ fn each_solved_cylinder_retards_for_its_own_knocks() {
     }
 }
 
+/// A retard recovers at 1 deg a second while its cylinder does not knock, and
+/// stops at 15 deg however often it does.
+#[test]
+fn a_solved_cylinder_retard_recovers_and_is_capped() {
+    let mut block = knocking_s65();
+    block.report_cylinder_knocks(&[7; 8]);
+    let mut totals = [7; 8];
+    totals[0] += 2;
+    block.report_cylinder_knocks(&totals);
+    block.update(1.0 / 240.0, 4000.0);
+    approx(block.ecu.cylinder_knock_retard[0], 4.0, 1e-12);
+    for _ in 0..240 {
+        block.report_cylinder_knocks(&totals);
+        block.update(1.0 / 240.0, 4000.0);
+    }
+    approx(block.ecu.cylinder_knock_retard[0], 3.0, 1e-9);
+    totals[1] += 10;
+    block.report_cylinder_knocks(&totals);
+    block.update(1.0 / 240.0, 4000.0);
+    approx(block.ecu.cylinder_knock_retard[1], 15.0, 1e-12);
+}
+
 /// Once the cylinders report, the master's own knock moves nothing.
 #[test]
 fn the_masters_knock_is_ignored_when_solved_cylinders_report() {
