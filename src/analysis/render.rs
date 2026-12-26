@@ -1156,6 +1156,10 @@ const PEDAL_LAG: f64 = 0.12;
 /// Least speed a meshed pinion turns the crank at [rev/min].
 const PINION_RPM: f64 = 5.0;
 
+/// Time a cold engine is run at rest before it is recorded [s]: its gas and
+/// the filters behind it are built at rest but not quite settled there.
+const REST_SECONDS: f64 = 1.0;
+
 /// A blip of the pedal in a [`StartTimeline`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blip {
@@ -1206,6 +1210,9 @@ impl RenderPlan<'_> {
     pub fn render_start(&self, timeline: &StartTimeline) -> Result<StartRender> {
         let started = Instant::now();
         let mut idle = Idle::cold(self)?;
+        for _ in 0..(REST_SECONDS * PHYSICS_HZ) as usize {
+            idle.frame();
+        }
         let stem_names: Vec<String> = if self.stems {
             let names = idle.synth.source_names();
             names.into_iter().map(str::to_string).collect()
@@ -1506,6 +1513,12 @@ mod tests {
         let start = started(6.0, Vec::new());
         let before = &start.frames[..(0.5 * PHYSICS_HZ) as usize];
         assert!(before.iter().all(|f| f.rpm == 0.0 && !f.cranking));
+        // And nothing is heard of it: under -80 dB of full scale.
+        let heard = (0.5 * f64::from(OFFLINE_RATE)) as usize * CHANNELS;
+        let loudest = start.render.samples[..heard]
+            .iter()
+            .fold(0.0f32, |a, s| a.max(s.abs()));
+        assert!(loudest < 1e-4, "{loudest}");
         // The pinion comes out by itself, and only once the engine has
         // outrun the motor.
         let released = start
@@ -1515,9 +1528,11 @@ mod tests {
             .position(|f| !f.cranking)
             .expect("still cranking")
             + before.len();
-        assert!(start.frames[released].rpm >= crate::physics::control::STARTER_FREE_SPEED);
+        // The speed it was judged by is the one the frame began at.
+        assert!(start.frames[released - 1].rpm >= crate::physics::control::STARTER_FREE_SPEED);
         assert!(start.frames[released..].iter().all(|f| !f.cranking));
-        let slowest = start.frames[released..]
+        // It may sag as the motor leaves it, but from a second on it runs.
+        let slowest = start.frames[released + PHYSICS_HZ as usize..]
             .iter()
             .map(|f| f.rpm)
             .fold(f64::INFINITY, f64::min);
