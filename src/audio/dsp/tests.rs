@@ -3428,6 +3428,7 @@ fn a_solved_cylinders_knock_strikes_the_voice_in_it() {
 /// by one that does not, side by side.
 mod unheard_inputs {
     use super::*;
+    use crate::audio::listening::{Listening, ListeningPosition};
     use crate::audio::SnapshotSource;
     use crate::bench::EnginePreset;
     use crate::environment::Environment;
@@ -3439,6 +3440,8 @@ mod unheard_inputs {
     /// Physics steps a second, and the frames rendered after each.
     const STEPS: usize = 240;
     const FRAMES: usize = 200;
+    /// Steps in each case that is not scripted.
+    const SHORT: usize = 80;
 
     /// One stretch of a render.
     struct Leg {
@@ -3446,13 +3449,29 @@ mod unheard_inputs {
         /// leaves the synth as it is.
         path: Option<&'static str>,
         steps: usize,
+        doing: Doing,
+    }
+
+    /// What the engine is doing over a leg.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Doing {
+        /// Speeding up and closing the throttle, as every leg does but these.
+        Running,
+        /// Coming to rest: the leg must be long enough for the crank to stand.
+        Stopping,
+        Cranking,
+        FuelCut,
+        AntiLag,
+        /// Running, the synth reset as the leg starts.
+        Reset,
+    }
+
+    fn leg(path: Option<&'static str>, steps: usize, doing: Doing) -> Leg {
+        Leg { path, steps, doing }
     }
 
     fn whole(path: &'static str) -> [Leg; 1] {
-        [Leg {
-            path: Some(path),
-            steps: STEPS,
-        }]
+        [leg(Some(path), SHORT, Doing::Running)]
     }
 
     fn engine(name: &str) -> (EnginePreset, EngineBlock) {
@@ -3474,9 +3493,15 @@ mod unheard_inputs {
 
     /// Renders `legs` in a synth built for `built_for`, speeding up and closing
     /// the throttle throughout, and compares the two synths' every sample.
-    fn compare(built_for: &str, legs: &[Leg], grouped: bool, stems: bool) {
+    fn compare(built_for: &str, legs: &[Leg], grouped: bool, stems: bool, room: Option<&str>) {
         let case = format!("{built_for}, grouped {grouped}");
-        let (preset, mut block) = engine(built_for);
+        let (mut preset, mut block) = engine(built_for);
+        if let Some(room) = room {
+            preset.listening = Listening {
+                position: ListeningPosition::Beside,
+                environment: room.parse().unwrap(),
+            };
+        }
         let mut config = preset.synth_config(&block, FS);
         config.group_sources = grouped;
         let mut synths = [
@@ -3484,6 +3509,8 @@ mod unheard_inputs {
             EngineSynth::new(config.clone()),
         ];
         synths[0].compute_everything = true;
+        let surroundings = synths[0].source_names().contains(&"surroundings");
+        assert_eq!(surroundings, room.is_some(), "{case}: surroundings");
         let mut induction = preset.induction;
         let mut source = SnapshotSource::with_induction(&block, induction);
 
@@ -3496,26 +3523,49 @@ mod unheard_inputs {
                 block = fitted_block;
                 induction = fitted.induction;
                 source = SnapshotSource::with_induction(&block, induction);
+                let grid = Grid {
+                    cell_length: 0.08,
+                    cfl: 0.8,
+                };
+                let mut path = EnginePath::new(&block, FS, grid).unwrap();
+                path.prime(rpm_at(step));
+                assert_eq!(path.mouths().0 > 0, name != TURBO, "{name}: intake mouths");
                 for synth in &mut synths {
-                    let grid = Grid {
-                        cell_length: 0.08,
-                        cfl: 0.8,
-                    };
-                    let mut path = EnginePath::new(&block, FS, grid).unwrap();
-                    path.prime(rpm_at(step));
-                    assert_eq!(path.mouths().0 > 0, name != TURBO, "{name}: intake mouths");
-                    synth.set_engine_path(path);
+                    synth.set_engine_path(path.clone());
+                }
+            }
+            if leg.doing == Doing::Reset {
+                for synth in &mut synths {
+                    synth.reset();
                 }
             }
             let (mut loudest, mut stem, mut bus) = (0.0f32, 0.0f32, 0.0f32);
-            for _ in 0..leg.steps {
-                let rpm = rpm_at(step);
+            for n in 0..leg.steps {
+                let rpm = match leg.doing {
+                    Doing::Stopping => 0.0,
+                    Doing::Cranking => 200.0,
+                    _ => rpm_at(step),
+                };
                 let throttle = 1.0 - 0.7 * step as f32 / total as f32;
+                let cut = matches!(leg.doing, Doing::FuelCut | Doing::AntiLag);
                 block.throttle = f64::from(throttle);
-                block.update(1.0 / STEPS as f64, rpm);
+                block.ignition_cut = cut;
+                // The block's own state is not solved for a stand.
+                block.update(1.0 / STEPS as f64, rpm.max(200.0));
                 let mut snapshot =
                     source.sample(&block, rpm, 1.0 / STEPS as f64, Default::default());
                 snapshot.throttle = throttle;
+                snapshot.rpm = rpm as f32;
+                if leg.doing == Doing::Cranking {
+                    snapshot.starter_hz = 400.0;
+                }
+                if cut {
+                    snapshot.spark_cut = true;
+                    snapshot.anti_lag = leg.doing == Doing::AntiLag;
+                    snapshot.blowdown_delta = [0.0; MAX_CYLINDERS];
+                    snapshot.unburnt_fuel_mass = 2.0e-5;
+                }
+                let phases = [synths[0].phase_fixed, synths[1].phase_fixed];
 
                 let [everything, normal] = &mut synths;
                 let [a, b] = [everything, normal].map(|synth| {
@@ -3541,9 +3591,15 @@ mod unheard_inputs {
                 stem = a.1.iter().fold(stem, |m, s| m.max(peak(s)));
                 bus = bus.max(peak(&a.2));
                 loudest = loudest.max(peak(&a.0));
+                if leg.doing == Doing::Stopping && n + 1 == leg.steps {
+                    let now = [synths[0].phase_fixed, synths[1].phase_fixed];
+                    assert_eq!(now, phases, "{case}: the crank did not stand");
+                }
                 step += 1;
             }
-            assert!(loudest > 1e-3, "{case}: nothing was heard, {loudest}");
+            if leg.doing != Doing::Stopping {
+                assert!(loudest > 1e-3, "{case}: nothing was heard, {loudest}");
+            }
             if stems {
                 assert!(stem > 0.0 && bus > 0.0, "{case}: silent stems or bus");
             }
@@ -3553,21 +3609,21 @@ mod unheard_inputs {
     #[test]
     fn a_path_with_an_intake_mouth_sounds_the_same_bit_for_bit() {
         for grouped in [true, false] {
-            compare(NA, &whole(NA), grouped, false);
+            compare(NA, &whole(NA), grouped, false, None);
         }
     }
 
     #[test]
     fn a_path_without_an_intake_mouth_sounds_the_same_bit_for_bit() {
         for grouped in [true, false] {
-            compare(TURBO, &whole(TURBO), grouped, false);
+            compare(TURBO, &whole(TURBO), grouped, false, None);
         }
     }
 
     #[test]
     fn stems_and_the_bus_are_the_same_bit_for_bit() {
         for name in [NA, TURBO] {
-            compare(name, &whole(name), false, true);
+            compare(name, &whole(name), false, true, None);
         }
     }
 
@@ -3576,9 +3632,25 @@ mod unheard_inputs {
     #[test]
     fn fitting_and_replacing_a_path_mid_stream_keeps_every_bit() {
         for [first, second] in [[NA, TURBO], [TURBO, NA]] {
-            let legs = [(None, 81), (Some(first), 80), (Some(second), 79)]
-                .map(|(path, steps)| Leg { path, steps });
-            compare(NA, &legs, true, false);
+            let legs = [(None, 27), (Some(first), 28), (Some(second), 25)]
+                .map(|(path, steps)| leg(path, steps, Doing::Running));
+            compare(NA, &legs, true, false, None);
         }
+    }
+
+    /// Everything that changes which of the synth's inputs it works out or
+    /// draws noise for, one after another in a garage.
+    #[test]
+    fn stopping_restarting_and_cutting_in_a_room_keep_every_bit() {
+        let legs = [
+            leg(Some(NA), 20, Doing::Running),
+            leg(None, 150, Doing::Stopping),
+            leg(None, 30, Doing::Cranking),
+            leg(None, 30, Doing::Running),
+            leg(None, 30, Doing::FuelCut),
+            leg(None, 30, Doing::AntiLag),
+            leg(None, 30, Doing::Reset),
+        ];
+        compare(NA, &legs, true, false, Some("garage"));
     }
 }
