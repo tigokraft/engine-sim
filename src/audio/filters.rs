@@ -625,6 +625,19 @@ impl DelayLine {
         y
     }
 
+    /// The state of a reader that has been at `delay` all along, for one that
+    /// starts there or jumps to it. Call it after the push and before the read.
+    #[inline]
+    pub fn settled(&self, delay: f32) -> AllpassState {
+        let d = delay.clamp(1.0, self.max_delay());
+        let n_int = (d - 0.5).max(1.0).floor() as usize;
+        let len = self.buffer.len();
+        AllpassState {
+            x: self.buffer[(self.write + len - n_int - 1) & self.mask],
+            y: self.read_linear(d + 1.0),
+        }
+    }
+
     /// [`DelayLine::read`] with the caller's filter state.
     #[inline(always)]
     pub fn read_with(&self, delay: f32, state: &mut AllpassState) -> f32 {
