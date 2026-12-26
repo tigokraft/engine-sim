@@ -276,3 +276,48 @@ fn every_number_of_rays_gives_the_sums_of_its_fans() {
         }
     }
 }
+
+/// The lanes are loops the compiler is trusted to turn into vector
+/// instructions. Nothing in the output shows when it stops doing so.
+#[test]
+#[ignore = "timing; run alone in a release build"]
+fn the_lanes_are_at_least_twice_as_fast() {
+    // Fans of three and of six rays, as round the S65 with its walls.
+    let mut sources: Vec<(Rays, [[DelayLine; 2]; 2])> = (0..18)
+        .map(|s| {
+            let mut rays = Rays::new(FS);
+            retune(&mut rays, [Some(if s < 4 { 6 } else { 3 }); 4], s);
+            for ray in rays.fans.iter_mut().flatten().flat_map(|f| &mut f.rays) {
+                ray.delay = ray.delay.max(2.0);
+            }
+            (rays, lines())
+        })
+        .collect();
+    let mut time = |one_by_one: bool| {
+        for (rays, _) in &mut sources {
+            rays.fans_mut();
+            rays.one_by_one = one_by_one;
+        }
+        let start = std::time::Instant::now();
+        for n in 0..4_800 {
+            let x = noise(n);
+            for (rays, lines) in &mut sources {
+                lines.iter_mut().flatten().for_each(|line| line.push(x));
+                let lines = lines.each_ref().map(|pair| pair.each_ref());
+                std::hint::black_box(rays.step(lines, true, true));
+            }
+        }
+        start.elapsed().as_secs_f64()
+    };
+    let (mut alone, mut lanes): (Vec<f64>, Vec<f64>) =
+        (0..21).map(|_| (time(true), time(false))).unzip();
+    alone.sort_by(f64::total_cmp);
+    lanes.sort_by(f64::total_cmp);
+    let ratio = alone[10] / lanes[10];
+    println!(
+        "a sample of 264 rays: {:.2} us one by one, {:.2} us in lanes, {ratio:.2} times",
+        1.0e6 * alone[10] / 4_800.0,
+        1.0e6 * lanes[10] / 4_800.0
+    );
+    assert!(ratio >= 2.0, "only {ratio:.2} times");
+}
