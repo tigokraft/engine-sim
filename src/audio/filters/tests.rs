@@ -130,6 +130,24 @@ fn thiran_allpass_glide_has_no_measurable_amplitude_modulation() {
 }
 
 #[test]
+fn a_reader_that_starts_late_reads_what_one_there_all_along_does() {
+    let mut line = DelayLine::with_max_delay(256);
+    let mut all_along = AllpassState::default();
+    let delay = 100.3;
+    let tone = |n: usize| (n as f32 * 0.02).sin();
+    for n in 0..400 {
+        line.push(tone(n));
+        line.read_with(delay, &mut all_along);
+    }
+    line.push(tone(400));
+    let mut late = line.settled(delay);
+    let want = line.read_with(delay, &mut all_along);
+    // Within the linear read of the tone, a few millionths; a cleared state
+    // would be out by about the tone's own size.
+    approx(line.read_with(delay, &mut late), want, 1e-4);
+}
+
+#[test]
 fn delay_line_clamps_instead_of_reading_the_future() {
     let mut line = DelayLine::with_max_delay(16);
     for _ in 0..64 {
