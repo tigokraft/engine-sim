@@ -36,6 +36,10 @@ use crate::audio::listening::{AcousticEnvironment, EnvironmentKind, GroundSpec};
 use crate::audio::reflections::RoomAcoustics;
 use crate::audio::room::Room;
 
+mod rays;
+
+use rays::Rays;
+
 /// Speed of sound in ambient air at reference conditions (20 °C, 101.3 kPa) [m/s].
 pub const SPEED_OF_SOUND_AIR: f32 = 343.2;
 
@@ -416,22 +420,16 @@ struct Shadow {
     /// together.
     home: [f32; 3],
     radiators: Radiators,
-    /// `[direct, off the road][ear]`.
-    fans: [[Fan; 2]; 2],
+    rays: Rays,
 }
 
 impl Shadow {
     fn new(body: CarBody, aperture: Aperture, tailpipe: bool, sample_rate: f32) -> Self {
-        let fan = Fan {
-            free: true,
-            rays: [Ray::new(sample_rate); RAYS],
-            count: 0,
-        };
         Self {
             body,
             home: aperture.position,
             radiators: body.radiators(aperture, tailpipe),
-            fans: [[fan; 2]; 2],
+            rays: Rays::new(sample_rate),
         }
     }
 
@@ -450,7 +448,7 @@ impl Shadow {
         // A listener inside the outline is in the car, which is not modelled
         // here.
         let inside = ears.iter().any(|&ear| self.body.contains(ear));
-        for (bounced, fans) in self.fans.iter_mut().enumerate() {
+        for (bounced, fans) in self.rays.fans_mut().iter_mut().enumerate() {
             for (fan, ear) in fans.iter_mut().zip(ears) {
                 let bounced = bounced == 1;
                 let to = if bounced {
@@ -510,7 +508,7 @@ impl Shadow {
     }
 
     fn reset(&mut self) {
-        for fan in self.fans.iter_mut().flatten() {
+        for fan in self.rays.fans_mut().iter_mut().flatten() {
             fan.rays.iter_mut().for_each(Ray::reset);
         }
     }
@@ -689,18 +687,24 @@ impl AperturePath {
         self.left_delay.push(sample);
         self.right_delay.push(sample);
 
+        let off_road =
+            self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0;
+        if off_road {
+            self.left_ground.push(sample);
+            self.right_ground.push(sample);
+        }
+
         let directivity = self.directivity;
-        let shadow = if self.diffraction {
-            self.shadow.as_deref_mut()
-        } else {
-            None
-        };
-        let [mut around, mut around_road] = match shadow {
-            Some(shadow) => shadow.fans.each_mut().map(|fans| {
-                fans.each_mut()
-                    .map(|fan| if fan.free { None } else { Some(fan) })
-            }),
-            None => [[None, None], [None, None]],
+        let [around, around_road] = match &mut self.shadow {
+            Some(shadow) if self.diffraction => shadow.rays.step(
+                [
+                    [&self.left_delay, &self.right_delay],
+                    [&self.left_ground, &self.right_ground],
+                ],
+                off_road,
+                directivity,
+            ),
+            _ => [[None; 2]; 2],
         };
 
         let direct = |gain: f32, delayed: f32, beam: &mut OnePole, air: &mut OnePole| {
@@ -713,10 +717,10 @@ impl AperturePath {
         };
         // Behind the body the straight line's read carries on unheard, so that
         // its allpass state is current when the body stops standing in the way.
-        let mut left = match &mut around[0] {
-            Some(fan) => {
+        let mut left = match around[0] {
+            Some(heard) => {
                 self.left_delay.read(geometry.delay[0]);
-                fan.read(&self.left_delay, false, directivity)
+                heard
             }
             None => direct(
                 geometry.gain[0],
@@ -725,10 +729,10 @@ impl AperturePath {
                 &mut self.left_air,
             ),
         };
-        let mut right = match &mut around[1] {
-            Some(fan) => {
+        let mut right = match around[1] {
+            Some(heard) => {
                 self.right_delay.read(geometry.delay[1]);
-                fan.read(&self.right_delay, false, directivity)
+                heard
             }
             None => direct(
                 geometry.gain[1],
@@ -738,14 +742,13 @@ impl AperturePath {
             ),
         };
 
-        if self.ground_reflection && self.aperture.position[2] > 0.0 && left_ear[2] > 0.0 {
+        if off_road {
             let bounce = |d: f32,
                           gain: f32,
                           delay: &mut DelayLine,
                           road: &mut OnePole,
                           beam: &mut OnePole,
                           air: &mut OnePole| {
-                delay.push(sample);
                 let mut x = road.process(delay.read(d));
                 if directivity {
                     x = beam.process(x);
@@ -753,11 +756,10 @@ impl AperturePath {
                 GROUND_REFLECTION_COEFF * air.process(x) * gain
             };
 
-            left += match &mut around_road[0] {
-                Some(fan) => {
-                    self.left_ground.push(sample);
+            left += match around_road[0] {
+                Some(heard) => {
                     self.left_ground.read(geometry.ground_delay[0]);
-                    GROUND_REFLECTION_COEFF * fan.read(&self.left_ground, true, directivity)
+                    GROUND_REFLECTION_COEFF * heard
                 }
                 None => bounce(
                     geometry.ground_delay[0],
@@ -768,11 +770,10 @@ impl AperturePath {
                     &mut self.left_ground_air,
                 ),
             };
-            right += match &mut around_road[1] {
-                Some(fan) => {
-                    self.right_ground.push(sample);
+            right += match around_road[1] {
+                Some(heard) => {
                     self.right_ground.read(geometry.ground_delay[1]);
-                    GROUND_REFLECTION_COEFF * fan.read(&self.right_ground, true, directivity)
+                    GROUND_REFLECTION_COEFF * heard
                 }
                 None => bounce(
                     geometry.ground_delay[1],
@@ -2233,7 +2234,7 @@ mod tests {
         let mut solve_and_read = |x: f32, y: f32| {
             let ears = [[x - 0.1, y, 0.8], [x + 0.1, y, 0.8]];
             shadow.solve(aperture.position, ears, true, fs, 0.0, [4_000.0; 2]);
-            let fan = &mut shadow.fans[0][0];
+            let fan = &mut shadow.rays.fans_mut()[0][0];
             assert!(!fan.free && fan.count > 0);
             let unsettled: Vec<bool> = fan.rays[..fan.count].iter().map(|r| r.unsettled).collect();
             fan.read(&line, false, false);
@@ -2319,19 +2320,19 @@ mod tests {
         solve(&mut shadow, -4.0);
         for now in 0..2_000 {
             push_tone(&mut line, &mut next, now);
-            shadow.fans[0][0].read(&line, false, false);
+            shadow.rays.fans_mut()[0][0].read(&line, false, false);
         }
-        let used = shadow.fans[0][0].count;
+        let used = shadow.rays.fans_mut()[0][0].count;
         // Inside the car there are no rays; back at the same place they have
         // the same delays as before.
         solve(&mut shadow, 0.0);
-        assert_eq!(shadow.fans[0][0].count, 0);
+        assert_eq!(shadow.rays.fans_mut()[0][0].count, 0);
         solve(&mut shadow, -4.0);
-        assert_eq!(shadow.fans[0][0].count, used);
+        assert_eq!(shadow.rays.fans_mut()[0][0].count, used);
         // Half a period on from the last read.
         let now = 1_999 + 24 + 20 * 48;
         push_tone(&mut line, &mut next, now);
-        let back = miss(&mut shadow.fans[0][0], &line, now);
+        let back = miss(&mut shadow.rays.fans_mut()[0][0], &line, now);
         assert!(back < SETTLED, "back: {back}");
     }
 
@@ -2354,7 +2355,7 @@ mod tests {
                 twin.read(delay);
             }
         }
-        let fans = &path.shadow.as_ref().unwrap().fans;
+        let fans = path.shadow.as_mut().unwrap().rays.fans_mut();
         assert!(fans.iter().flatten().all(|fan| !fan.free));
         // One more read from copies of each pair: the same only if the states are.
         let lines = [
