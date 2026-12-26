@@ -22,6 +22,7 @@
 use std::f32::consts::TAU;
 
 use crate::audio::dsp::MAX_CYLINDERS;
+use crate::audio::gas_source::{GasSource, SolvedSource};
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
@@ -439,9 +440,6 @@ impl IntakePath {
 /// 850 rpm and at 7000; at 7000 they are after 12.
 const SETTLING_CYCLES: u64 = 20;
 
-/// Samples over which the solved crank closes on the synth's.
-const CRANK_SERVO: f64 = 32.0;
-
 /// What a free crank did over one engine cycle [rev/min].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CycleSpeed {
@@ -450,50 +448,6 @@ pub struct CycleSpeed {
     /// Slowest and fastest of its samples.
     pub min_rpm: f64,
     pub max_rpm: f64,
-}
-
-/// The speeds of a free crank, cycle by cycle.
-#[derive(Debug, Clone)]
-struct Speeds {
-    /// Cycles the engine had completed at the last sample.
-    cycles: u64,
-    /// Angle [rad] and time [s] the present cycle was first seen at; `None`
-    /// until one has been seen to begin.
-    begun: Option<(f64, f64)>,
-    slowest: f64,
-    fastest: f64,
-    done: Vec<CycleSpeed>,
-}
-
-impl Speeds {
-    fn new(cycles: u64) -> Self {
-        Self {
-            cycles,
-            begun: None,
-            slowest: f64::INFINITY,
-            fastest: 0.0,
-            done: Vec::new(),
-        }
-    }
-
-    /// Takes the engine as it is after one more sample.
-    fn push(&mut self, engine: &GasEngine) {
-        if engine.cycles() != self.cycles {
-            self.cycles = engine.cycles();
-            if let Some((angle, time)) = self.begun {
-                let omega = (engine.angle() - angle) / (engine.time() - time);
-                self.done.push(CycleSpeed {
-                    mean_rpm: omega * 30.0 / std::f64::consts::PI,
-                    min_rpm: self.slowest,
-                    max_rpm: self.fastest,
-                });
-            }
-            self.begun = Some((engine.angle(), engine.time()));
-            (self.slowest, self.fastest) = (f64::INFINITY, 0.0);
-        }
-        self.slowest = self.slowest.min(engine.rpm());
-        self.fastest = self.fastest.max(engine.rpm());
-    }
 }
 
 /// The coupled engine and all its mouths: both sets of signals from one solve,
@@ -509,20 +463,12 @@ impl Speeds {
 /// Offline renders only: it is far from real time.
 #[derive(Debug, Clone)]
 pub struct EnginePath {
-    engine: GasEngine,
+    source: SolvedSource,
     tailpipes: Tailpipes,
     trumpets: Trumpets,
     walls: WallVoice,
     intake_flow: Vec<f64>,
     exhaust_flow: Vec<f64>,
-    /// Seconds a sample.
-    period: f64,
-    /// Samples taken from the engine, and the crank angle of the last one as
-    /// the synth has it [rad].
-    taken: u64,
-    target: f64,
-    /// `None` while the synth's crank is the master.
-    free: Option<Speeds>,
     failure: Option<DuctError>,
 }
 
@@ -534,31 +480,28 @@ impl EnginePath {
         let mut engine = GasEngine::new(block, f64::from(sample_rate), grid)?;
         engine.set_noise(true);
         engine.set_scatter(true);
-        let (intake, exhaust) = engine.mouths();
+        let source = SolvedSource::new(engine, sample_rate);
+        let (intake, exhaust) = source.mouths();
         let lip = |mouth: MouthState| (mouth.area, mouth.gas);
         Ok(Self {
             walls: WallVoice::new(
-                engine.wall_groups(),
+                source.wall_groups(),
                 f64::from(sample_rate),
                 block.environment.pressure,
             ),
             tailpipes: Tailpipes::new(
                 block,
                 sample_rate,
-                (0..exhaust).map(|i| lip(engine.exhaust_mouth(i))),
+                (0..exhaust).map(|i| lip(source.exhaust_mouth(i))),
             ),
             trumpets: Trumpets::new(
                 block,
                 sample_rate,
-                (0..intake).map(|i| lip(engine.intake_mouth(i))),
+                (0..intake).map(|i| lip(source.intake_mouth(i))),
             ),
-            engine,
+            source,
             intake_flow: vec![0.0; intake],
             exhaust_flow: vec![0.0; exhaust],
-            period: 1.0 / f64::from(sample_rate),
-            taken: 0,
-            target: 0.0,
-            free: None,
             failure: None,
         })
     }
@@ -567,57 +510,52 @@ impl EnginePath {
     /// start of a cycle. Once, before the first [`Self::step`]; the synth takes
     /// its crank from [`Self::crank_phase`].
     pub fn prime(&mut self, rpm: f64) {
-        self.engine.set_rpm(rpm);
+        self.source.engine.set_rpm(rpm);
         let end = SETTLING_CYCLES as f64 * CYCLE_ANGLE;
-        let turning = self.engine.rpm() > 0.0;
-        while turning && self.failure.is_none() && self.heard_angle() < end {
+        let turning = self.source.engine.rpm() > 0.0;
+        while turning && self.failure.is_none() && self.source.heard_angle() < end {
             // The mouths are run too, so that they start in step.
             self.sample();
-            if self.taken.is_multiple_of(64) {
+            if self.source.taken.is_multiple_of(64) {
                 self.tune();
             }
         }
-        self.target = self.heard_angle();
+        self.source.target = self.source.heard_angle();
     }
 
     /// Frees the solved crank, with a rotating inertia of `inertia`
     /// [kg m^2], from the speed it now has: see [`GasEngine::set_free`]. After
     /// [`Self::prime`].
     pub fn set_free(&mut self, inertia: f64) {
-        self.engine.set_free(inertia);
-        self.free = Some(Speeds::new(self.engine.cycles()));
+        self.source.set_free(inertia);
     }
 
     /// See [`GasEngine::set_resisting_torque`].
     pub fn set_resisting_torque(&mut self, torque: f64) {
-        self.engine.set_resisting_torque(torque);
+        self.source.engine.set_resisting_torque(torque);
     }
 
     /// Where a free crank is in its cycle at the next sample to be heard,
     /// `0..1`; `None` while the crank is not free.
     pub fn next_phase(&self) -> Option<f64> {
-        self.free.as_ref()?;
-        let angle = self.angle_at(self.heard_time(self.taken));
-        Some((angle / CYCLE_ANGLE).rem_euclid(1.0))
+        self.source.next_phase()
     }
 
     /// A free crank's cycles completed since the last call.
     pub fn take_cycle_speeds(&mut self) -> Vec<CycleSpeed> {
-        self.free
-            .as_mut()
-            .map_or_else(Vec::new, |free| std::mem::take(&mut free.done))
+        self.source.take_cycle_speeds()
     }
 
     /// Turns the cycle-to-cycle scatter off or on; see
     /// [`GasEngine::set_scatter`].
     pub fn set_scatter(&mut self, on: bool) {
-        self.engine.set_scatter(on);
+        self.source.engine.set_scatter(on);
     }
 
     /// Turns the flow's noise inside the engine off or on; see
     /// [`GasEngine::set_noise`].
     pub fn set_noise(&mut self, on: bool) {
-        self.engine.set_noise(on);
+        self.source.engine.set_noise(on);
     }
 
     /// Lets the exhaust's walls be heard or not; they are from the start.
@@ -633,12 +571,12 @@ impl EnginePath {
 
     /// Solves on `threads` threads; see [`GasEngine::set_threads`].
     pub fn set_threads(&mut self, threads: usize) {
-        self.engine.set_threads(threads);
+        self.source.engine.set_threads(threads);
     }
 
     /// Takes the block's state as it now stands.
     pub fn update(&mut self, block: &EngineBlock) {
-        self.engine.update(block);
+        self.source.engine.update(block);
     }
 
     /// Number of intake mouths, none behind a compressor, and of tailpipes.
@@ -648,13 +586,13 @@ impl EnginePath {
 
     /// The engine being solved.
     pub fn engine(&self) -> &GasEngine {
-        &self.engine
+        &self.source.engine
     }
 
     /// Where the solved crank was in its cycle at the sample last heard,
     /// `0..1`.
     pub fn crank_phase(&self) -> f64 {
-        (self.heard_angle() / CYCLE_ANGLE).rem_euclid(1.0)
+        self.source.crank_phase()
     }
 
     /// Why the gas solver stopped, if it did. The path is silent from then on.
@@ -666,7 +604,7 @@ impl EnginePath {
     /// [Pa], in cylinder order, band-limited and delayed as the mouths are:
     /// what drives the block (see [`crate::audio::gas_force`]).
     pub fn cylinder_pressures(&self) -> &[f64] {
-        self.engine.cylinder_pressures()
+        self.source.cylinder_pressures()
     }
 
     /// Each solved cylinder's knocks since it was built, in cylinder order,
@@ -674,7 +612,7 @@ impl EnginePath {
     /// [`EngineBlock::report_cylinder_knocks`] takes. Allocates nothing.
     pub fn knocks(&self) -> [u64; MAX_CYLINDERS] {
         let mut knocks = [0; MAX_CYLINDERS];
-        for (out, cylinder) in knocks.iter_mut().zip(self.engine.cylinders()) {
+        for (out, cylinder) in knocks.iter_mut().zip(self.source.engine.cylinders()) {
             *out = cylinder.knocks();
         }
         knocks
@@ -683,11 +621,11 @@ impl EnginePath {
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for i in 0..self.exhaust_flow.len() {
-            let gas = self.engine.exhaust_mouth(i).gas;
+            let gas = self.source.exhaust_mouth(i).gas;
             self.tailpipes.tune(i, &gas);
         }
         for i in 0..self.intake_flow.len() {
-            let gas = self.engine.intake_mouth(i).gas;
+            let gas = self.source.intake_mouth(i).gas;
             self.trumpets.tune(i, &gas);
         }
     }
@@ -705,23 +643,9 @@ impl EnginePath {
         if self.failure.is_some() {
             return;
         }
-        if self.free.is_none() {
-            let turned = turned * CYCLE_ANGLE;
-            self.target += turned;
-            // The speed the synth has, and what closes what the solved crank
-            // is off by, taking it on from the sample to be heard to where it
-            // is now.
-            let omega = turned / self.period;
-            let ahead = self.engine.time() - self.heard_time(self.taken);
-            let off = self.target + omega * ahead - self.engine.angle();
-            let omega = omega + off / (CRANK_SERVO * self.period);
-            self.engine.set_rpm(omega * 30.0 / std::f64::consts::PI);
-        }
+        self.source.turn(turned);
         if !self.run() {
             return;
-        }
-        if let Some(free) = &mut self.free {
-            free.push(&self.engine);
         }
         let places = exhaust.len();
         let mouths = self.exhaust_flow.len();
@@ -734,40 +658,19 @@ impl EnginePath {
         }
     }
 
-    /// When the engine's sample `k` falls [s].
-    fn heard_time(&self, k: u64) -> f64 {
-        k as f64 * self.period - self.engine.delay()
-    }
-
-    /// The solved crank angle of the sample last taken [rad].
-    fn heard_angle(&self) -> f64 {
-        self.angle_at(self.heard_time(self.taken.saturating_sub(1)))
-    }
-
-    /// The solved crank angle at `time` [rad], at the speed it now has.
-    fn angle_at(&self, time: f64) -> f64 {
-        let omega = self.engine.rpm() * std::f64::consts::PI / 30.0;
-        self.engine.angle() - omega * (self.engine.time() - time)
-    }
-
     fn run(&mut self) -> bool {
         let done = self
-            .engine
+            .source
             .next_sample(&mut self.intake_flow, &mut self.exhaust_flow);
         match done {
-            Ok(()) => {
-                self.taken += 1;
-                let engine = &self.engine;
-                self.walls
-                    .step(engine.wall_pressures(), |tap| engine.wall_gas(tap));
-            }
+            Ok(()) => self.source.drive_walls(&mut self.walls),
             Err(error) => self.failure = Some(error),
         }
         self.failure.is_none()
     }
 
     fn radiate_exhaust(&mut self, i: usize) -> f32 {
-        let mouth = self.engine.exhaust_mouth(i);
+        let mouth = self.source.exhaust_mouth(i);
         self.tailpipes.radiate(
             i,
             mouth.area,
@@ -778,7 +681,7 @@ impl EnginePath {
     }
 
     fn radiate_intake(&mut self, i: usize) -> f32 {
-        let mouth = self.engine.intake_mouth(i);
+        let mouth = self.source.intake_mouth(i);
         self.trumpets
             .radiate(i, mouth.area, &mouth.gas, mouth.volume_flow)
     }
