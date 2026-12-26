@@ -17,11 +17,14 @@
 //! - `--idle` — no pull: the engine idles by itself and, once its speed has
 //!   settled, `--seconds` of it are recorded; not with `--from` or `--to`
 //! - `--start` — no pull: the engine is cranked from cold and left to itself
-//!   for `--seconds` (default 30), with the pedal as `--blip` says. Ends in an
-//!   error, its files written, if the engine is not running by then. With the
-//!   shipped files `turbo_inline_4`, `turbodiesel_i4` and `big_single` do not
-//!   start here, and `inline_4` stands two to three seconds before it turns:
-//!   no engine file has starter data yet. All of them start in the app
+//!   for `--seconds` (default 30), with the pedal as `--blip` says. An engine
+//!   not running by the end is an error with its files written. One the starter
+//!   cannot turn stops the render with "the starter cannot turn this engine"
+//!   and writes nothing, so an older file at that path stays. With the shipped
+//!   files `big_single` fails the first way, `turbo_inline_4` and
+//!   `turbodiesel_i4` the second, and `inline_4` turns briefly, stands two to
+//!   three seconds and then starts: no engine file has starter data yet. All of
+//!   them start in the app
 //! - `--blip AT,SECONDS,OPENING` — with `--start`, the pedal down to OPENING
 //!   (0 to 1) from AT for SECONDS; any number of them
 //! - `--speed-csv FILE` — with `--start`, speed, pedal and starter each frame
