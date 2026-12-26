@@ -4,6 +4,7 @@
 
 use crate::audio::gas_path::CycleSpeed;
 use crate::audio::wall_noise::WallVoice;
+use crate::compiled::player::CompiledSource;
 use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::gas_duct::DuctError;
 use crate::physics::gas_engine::{GasEngine, MouthState};
@@ -30,6 +31,73 @@ pub(crate) trait GasSource {
     /// Phase of the next sample of a free crank; `None` when the synth leads.
     fn next_phase(&self) -> Option<f64>;
     fn rpm(&self) -> f64;
+}
+
+/// What a path takes its signals from.
+#[derive(Debug, Clone)]
+pub(crate) enum Source {
+    Solved(Box<SolvedSource>),
+    Compiled(Box<CompiledSource>),
+}
+
+/// The same call to whichever source it is.
+macro_rules! either {
+    ($of:expr, $source:ident => $call:expr) => {
+        match $of {
+            Source::Solved($source) => $call,
+            Source::Compiled($source) => $call,
+        }
+    };
+}
+
+impl GasSource for Source {
+    fn mouths(&self) -> (usize, usize) {
+        either!(self, s => s.mouths())
+    }
+
+    fn turn(&mut self, turned: f64) {
+        either!(self, s => s.turn(turned))
+    }
+
+    fn next_sample(&mut self, intake: &mut [f64], exhaust: &mut [f64]) -> Result<(), DuctError> {
+        either!(self, s => s.next_sample(intake, exhaust))
+    }
+
+    fn intake_mouth(&self, mouth: usize) -> MouthState {
+        either!(self, s => s.intake_mouth(mouth))
+    }
+
+    fn exhaust_mouth(&self, mouth: usize) -> MouthState {
+        either!(self, s => s.exhaust_mouth(mouth))
+    }
+
+    fn cylinder_pressures(&self) -> &[f64] {
+        either!(self, s => s.cylinder_pressures())
+    }
+
+    fn wall_groups(&self) -> &[WallGroup] {
+        either!(self, s => s.wall_groups())
+    }
+
+    fn drive_walls(&self, walls: &mut WallVoice) {
+        either!(self, s => s.drive_walls(walls))
+    }
+
+    fn knock(&self, cylinder: usize) -> (u64, f64) {
+        either!(self, s => s.knock(cylinder))
+    }
+
+    fn crank_phase(&self) -> f64 {
+        either!(self, s => s.crank_phase())
+    }
+
+    fn next_phase(&self) -> Option<f64> {
+        either!(self, s => s.next_phase())
+    }
+
+    fn rpm(&self) -> f64 {
+        either!(self, s => s.rpm())
+    }
 }
 
 /// Samples over which the solved crank closes on the synth's.

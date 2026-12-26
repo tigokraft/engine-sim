@@ -59,6 +59,10 @@ pub enum PlayError {
     /// A cycle of no samples, or a knock outside the point. A file that was
     /// read has neither.
     Layout(&'static str),
+    /// A value a mouth's radiator is built or tuned from that is none: an
+    /// area, density or sound speed that is not above 0 and finite, or an
+    /// excess temperature that is not finite.
+    Mouth(String),
 }
 
 impl fmt::Display for PlayError {
@@ -75,6 +79,7 @@ impl fmt::Display for PlayError {
             Self::Channel(name) => write!(f, "channel {name:?} is missing or of the wrong size"),
             Self::Wall(part) => write!(f, "unknown wall part {part:?}"),
             Self::Layout(what) => write!(f, "{what}"),
+            Self::Mouth(what) => write!(f, "{what} cannot be a mouth's"),
         }
     }
 }
@@ -319,12 +324,26 @@ impl Channels<'_> {
             .enumerate()
             .map(|(i, &area)| {
                 let take = |signal: &str, rate| self.take(format!("{side}{i}.{signal}"), rate);
+                // As the radiators take them, in `f32`.
+                let above = |x: f32| x > 0.0 && x.is_finite();
+                if !above(area as f32) {
+                    return Err(PlayError::Mouth(format!("{side}{i}.area")));
+                }
+                let gas = |signal: &str, ok: &dyn Fn(f32) -> bool| {
+                    let values = take(signal, Rate::Fixed64)?;
+                    if values.iter().all(|&x| ok(x)) {
+                        Ok(values)
+                    } else {
+                        Err(PlayError::Mouth(format!("{side}{i}.{signal}")))
+                    }
+                };
                 Ok(Mouth {
                     area,
                     volume_flow: take("volume_flow", Rate::Angle)?,
-                    density: take("density", Rate::Fixed64)?,
-                    sound_speed: take("sound_speed", Rate::Fixed64)?,
-                    excess: take("excess", Rate::Fixed64)?,
+                    density: gas("density", &above)?,
+                    sound_speed: gas("sound_speed", &above)?,
+                    // Nothing or less where the mouth draws the air outside.
+                    excess: gas("excess", &|x| x.is_finite())?,
                 })
             })
             .collect()
@@ -472,6 +491,25 @@ impl CompiledSource {
         }
     }
 
+    /// Goes to the start of the last looped cycle, and gives how far one
+    /// sample turns there at the point's pace.
+    pub(crate) fn rewind(&mut self) -> f64 {
+        let last = self.data.looped - 1;
+        self.position = last as f64;
+        (self.next_knock, self.pass) = (0, 0);
+        1.0 / f64::from(self.data.n[last])
+    }
+
+    /// Whether the first pass is over.
+    pub(crate) fn has_looped(&self) -> bool {
+        self.position >= self.data.looped as f64
+    }
+
+    /// Counts knocks from here.
+    pub(crate) fn forget_knocks(&mut self) {
+        self.knocked.fill((0, 0.0));
+    }
+
     /// Counts the knocks the position has reached.
     fn knock_to_here(&mut self) {
         while let Some(&(at, cylinder, intensity)) = self.data.knocks.get(self.next_knock) {
@@ -561,6 +599,8 @@ mod tests {
         Channel, EnvironmentRecord, Header, Knock, SampleType, Samples, Settings,
     };
     use super::*;
+    use crate::audio::gas_path::{EnginePath, NotSolved};
+    use crate::audio::MAX_CYLINDERS;
     use crate::bench::EnginePreset;
     use crate::environment::Environment;
     use crate::physics::gas_engine::GasEngine;
@@ -683,18 +723,87 @@ mod tests {
         source.next_sample(&mut [0.0], &mut [0.0, 0.0]).unwrap();
     }
 
+    /// Whether a channel is of the gas at a mouth's lip, which must be that of
+    /// a gas.
+    fn is_gas(name: &str) -> bool {
+        let mouth = name.starts_with("exhaust") || name.starts_with("intake");
+        mouth && !name.ends_with("volume_flow")
+    }
+
+    /// Stored cycles' amplitudes drift by a few percent, continuous from each
+    /// cycle into the next, as a solve is.
+    const SIZE: [f64; 6] = [1.0, 1.03, 0.98, 1.04, 1.08, 1.05];
+
+    fn wave(k: usize, j: usize, frac: f64) -> f64 {
+        let size = SIZE[j] + (SIZE[j + 1] - SIZE[j]) * frac;
+        size * ((TAU * 3.0 * frac + 0.3 + 0.015 * k as f64).cos() + 0.3)
+    }
+
+    /// The channels at the angle's rate, the `k`th of them holding wave `k`.
+    fn angle_names() -> Vec<String> {
+        channels()
+            .into_iter()
+            .filter(|(_, rate)| *rate == Rate::Angle)
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    fn drifting() -> Compiled {
+        let names = angle_names();
+        compiled(&N, |name, j, frac| {
+            names
+                .iter()
+                .position(|n| n == name)
+                .map_or(1.0, |k| wave(k, j, frac))
+        })
+    }
+
+    /// Every channel at the angle's rate as it now stands, in their order.
+    fn outputs(source: &CompiledSource) -> Vec<f64> {
+        let mut out = vec![
+            source.exhaust_mouth(0).volume_flow,
+            source.exhaust_mouth(1).volume_flow,
+            source.intake_mouth(0).volume_flow,
+        ];
+        // In the order of `channels`: intake after the tailpipes.
+        out.extend_from_slice(source.cylinder_pressures());
+        out.extend_from_slice(&source.sums);
+        out
+    }
+
+    /// The largest step of any channel from `before` to `after`, `turned` of a
+    /// cycle from `position`, over the largest the stored cycles take at that
+    /// crank angle.
+    fn step_ratio(before: &[f64], after: &[f64], position: f64, turned: f64) -> f64 {
+        let from = position.rem_euclid(1.0);
+        before
+            .iter()
+            .zip(after)
+            .enumerate()
+            .map(|(k, (a, b))| {
+                let largest = (0..5)
+                    .map(|j| (wave(k, j, from + turned) - wave(k, j, from)).abs())
+                    .fold(0.0, f64::max);
+                (b - a).abs() / largest
+            })
+            .fold(0.0, f64::max)
+    }
+
     /// A harmonic of the cycle stored at `i / n_j` comes back at any pace, to
     /// within 1e-3 of its peak.
     #[test]
     fn a_harmonic_is_read_at_the_angle_turned() {
         let harmonic = |angle: f64| (TAU * 40.0 * angle).sin();
-        let file = compiled(&N, |name, _, frac| {
-            if name.ends_with("density") {
-                1.2
-            } else {
-                harmonic(frac)
-            }
-        });
+        let file = compiled(
+            &N,
+            |name, _, frac| {
+                if is_gas(name) {
+                    1.2
+                } else {
+                    harmonic(frac)
+                }
+            },
+        );
         for ripple in [0.0, 0.5] {
             let mut source = source(&file);
             let (mut angle, mut worst, mut k) = (0.0, 0.0f64, 0);
@@ -767,35 +876,8 @@ mod tests {
     /// far as the stored cycles do at that crank angle.
     #[test]
     fn the_loop_wraps_without_a_step() {
-        const SIZE: [f64; 6] = [1.0, 1.03, 0.98, 1.04, 1.08, 1.05];
-        let names: Vec<String> = channels()
-            .into_iter()
-            .filter(|(_, rate)| *rate == Rate::Angle)
-            .map(|(name, _)| name)
-            .collect();
-        // Continuous from each cycle into the next, as a solve is.
-        let wave = |k: usize, j: usize, frac: f64| {
-            let size = SIZE[j] + (SIZE[j + 1] - SIZE[j]) * frac;
-            size * ((TAU * 3.0 * frac + 0.3 + 0.015 * k as f64).cos() + 0.3)
-        };
-        let file = compiled(&N, |name, j, frac| {
-            names
-                .iter()
-                .position(|n| n == name)
-                .map_or(1.0, |k| wave(k, j, frac))
-        });
-        let outputs = |source: &CompiledSource| {
-            let mut out = vec![
-                source.exhaust_mouth(0).volume_flow,
-                source.exhaust_mouth(1).volume_flow,
-                source.intake_mouth(0).volume_flow,
-            ];
-            // In the order of `channels`: intake after the tailpipes.
-            out.extend_from_slice(source.cylinder_pressures());
-            out.extend_from_slice(&source.sums);
-            out
-        };
-        assert_eq!(names.len(), 13);
+        let file = drifting();
+        assert_eq!(angle_names().len(), 13);
 
         let mut data = source(&file);
         for (j, &n) in N.iter().enumerate().take(4) {
@@ -821,15 +903,9 @@ mod tests {
             let off = position - 4.0 * pass as f64;
             if (1..=3).contains(&pass) && (-0.02..0.14).contains(&off) {
                 wraps[pass - 1] = true;
-                let from = (position - turned).rem_euclid(1.0);
-                for (k, (a, b)) in last.iter().zip(&now).enumerate() {
-                    let largest = (0..5)
-                        .map(|j| (wave(k, j, from + turned) - wave(k, j, from)).abs())
-                        .fold(0.0, f64::max);
-                    let ratio = (b - a).abs() / largest;
-                    worst = worst.max(ratio);
-                    assert!(ratio <= 2.0, "{k} at {position}: {ratio}");
-                }
+                let ratio = step_ratio(&last, &now, position - turned, turned);
+                worst = worst.max(ratio);
+                assert!(ratio <= 2.0, "at {position}: {ratio}");
             }
             last = now;
         }
@@ -841,7 +917,7 @@ mod tests {
     /// one of the run-on never. Passes are counted from the first one's end.
     #[test]
     fn each_pass_knocks_again() {
-        let mut file = compiled(&N, |_, _, _| 0.0);
+        let mut file = compiled(&N, |_, _, _| 1.0);
         let knock = |cycle, sample, cylinder, intensity| Knock {
             cycle,
             sample,
@@ -889,7 +965,7 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_played_is_refused() {
         let block = s65();
-        let good = compiled(&N, |_, _, _| 0.0);
+        let good = compiled(&N, |_, _, _| 1.0);
         let refused = |file: &Compiled, rate, point| {
             CompiledSource::new(&block, rate, file, point)
                 .map(|_| ())
@@ -915,7 +991,7 @@ mod tests {
             }
         );
         assert_eq!(
-            refused(&compiled(&N[..1], |_, _, _| 0.0), FS, 0),
+            refused(&compiled(&N[..1], |_, _, _| 1.0), FS, 0),
             PlayError::Cycles(1)
         );
         assert_eq!(
@@ -955,6 +1031,116 @@ mod tests {
             }]),
             PlayError::Layout("a knock outside the point")
         );
+    }
+
+    /// What the radiators are built and tuned from has to be a mouth's, in
+    /// every sample.
+    #[test]
+    fn a_mouth_that_cannot_be_is_refused() {
+        let block = s65();
+        let good = compiled(&N, |_, _, _| 1.0);
+        let changed = |change: &dyn Fn(&mut Compiled)| {
+            let mut file = good.clone();
+            change(&mut file);
+            EnginePath::compiled(&block, FS, &file, 0).map(|_| ())
+        };
+        let refused = |what: &str| Err(PlayError::Mouth(what.to_string()));
+        let set = |file: &mut Compiled, name: &str, value: f32| {
+            let at = channels().iter().position(|(n, _)| n == name).unwrap();
+            let Samples::F32(values) = &mut file.points[0].channels[at] else {
+                panic!("an f32 channel");
+            };
+            values[200] = value;
+        };
+        for bad in [f64::NAN, 0.0, -0.003, f64::INFINITY] {
+            assert_eq!(
+                changed(&|f| f.header.exhaust_mouths[1] = bad),
+                refused("exhaust1.area")
+            );
+            assert_eq!(
+                changed(&|f| f.header.intake_mouths[0] = bad),
+                refused("intake0.area")
+            );
+            for name in ["exhaust0.density", "intake0.sound_speed"] {
+                assert_eq!(changed(&|f| set(f, name, bad as f32)), refused(name));
+            }
+        }
+        for bad in [f32::NAN, f32::NEG_INFINITY] {
+            assert_eq!(
+                changed(&|f| set(f, "exhaust1.excess", bad)),
+                refused("exhaust1.excess")
+            );
+        }
+        // Gas as cold as the air outside, or colder.
+        for excess in [0.0, -5.0] {
+            assert_eq!(changed(&|f| set(f, "intake0.excess", excess)), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_compiled_path_refuses_what_needs_a_solved_engine() {
+        let mut path = EnginePath::compiled(&s65(), FS, &drifting(), 0).unwrap();
+        assert!(path.engine().is_none());
+        assert!(path.engine_mut().is_none());
+        assert_eq!(path.set_free(0.2), Err(NotSolved));
+        assert_eq!(path.next_phase(), None);
+        assert!(path.take_cycle_speeds().is_empty());
+        assert_eq!(path.mouths(), (1, 2));
+    }
+
+    /// Priming ends just past a cycle's start with no knock counted, and no
+    /// step over its end is more than twice the stored cycles'.
+    #[test]
+    fn priming_runs_into_the_loop_without_a_step() {
+        let mut file = drifting();
+        file.points[0].knocks = [(3, 700, 1), (0, 700, 2)]
+            .map(|(cycle, sample, cylinder)| Knock {
+                cycle,
+                sample,
+                cylinder,
+                intensity: 1.0,
+            })
+            .to_vec();
+        let turned = 1.0 / f64::from(N[3]);
+        let mut path = EnginePath::compiled(&s65(), FS, &file, 0).unwrap();
+        path.prime(0.0);
+        assert_eq!(path.knocks(), [0; MAX_CYLINDERS]);
+        assert!(path.crank_phase() <= turned, "{}", path.crank_phase());
+
+        // The same source, watched from where priming starts it.
+        let mut source = source(&file);
+        assert_eq!(source.rewind(), turned);
+        let mut position = 3.0;
+        let mut last = Vec::new();
+        let mut worst = 0.0f64;
+        let mut check = |source: &CompiledSource, position: f64, last: &mut Vec<f64>| {
+            let now = outputs(source);
+            if (3.98..4.14).contains(&position) {
+                let ratio = step_ratio(last, &now, position - turned, turned);
+                worst = worst.max(ratio);
+                assert!(ratio <= 2.0, "at {position}: {ratio}");
+            }
+            *last = now;
+        };
+        while !source.has_looped() {
+            position += turned;
+            step(&mut source, turned);
+            check(&source, position, &mut last);
+        }
+        // The path stands where the watched source does, and goes on as it.
+        assert_eq!(path.cylinder_pressures(), source.cylinder_pressures());
+        let (mut exhaust, mut intake) = ([0.0; 2], [0.0; 1]);
+        while position < 4.6 {
+            position += turned;
+            step(&mut source, turned);
+            path.step(turned, &mut exhaust, &mut intake);
+            assert_eq!(path.cylinder_pressures(), source.cylinder_pressures());
+            check(&source, position, &mut last);
+        }
+        println!("largest step over the end of priming: {worst:.3}");
+        assert_eq!(path.knocks()[2], 1);
+        assert_eq!(path.knocks()[1], 0);
+        assert!(path.failure().is_none());
     }
 
     /// The groups of a solved exhaust, recorded and rebuilt, are the same but
@@ -1004,7 +1190,7 @@ mod tests {
     #[test]
     fn nonsense_in_a_file_stops_nothing() {
         for bad in [f64::NAN, f64::INFINITY, -1.0e38, 0.0] {
-            let mut file = compiled(&[16, 16], |_, _, _| bad);
+            let mut file = compiled(&[16, 16], |name, _, _| if is_gas(name) { 1.0 } else { bad });
             file.points[0].rpm = bad;
             file.points[0].knocks = vec![Knock {
                 cycle: 0,
