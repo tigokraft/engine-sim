@@ -980,7 +980,7 @@ mod tests {
         for _ in 0..CYCLE {
             path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
             for i in 0..8 {
-                let mouth = path.engine.exhaust_mouth(i);
+                let mouth = path.engine().exhaust_mouth(i);
                 let expected = tailpipes.radiate(
                     i,
                     mouth.area,
@@ -989,7 +989,7 @@ mod tests {
                     path.exhaust_flow[i],
                 ) / PASCALS_PER_UNIT;
                 assert_eq!(exhaust[i], expected);
-                let mouth = path.engine.intake_mouth(i);
+                let mouth = path.engine().intake_mouth(i);
                 let incident = incident(
                     mouth.volume_flow as f32,
                     trumpets.outside,
