@@ -190,17 +190,10 @@ fn run(setup: &Setup, frames: usize, seconds: f64) -> Result<Run> {
     })
 }
 
-/// The 1-minute load average, where the system offers one.
+/// The 1-minute load average, where the system keeps it in a file.
 fn load() -> Option<f64> {
-    #[cfg(unix)]
-    {
-        let mut load = [0.0f64; 1];
-        // SAFETY: the array holds the one value asked for.
-        if unsafe { libc::getloadavg(load.as_mut_ptr(), 1) } == 1 {
-            return Some(load[0]);
-        }
-    }
-    None
+    let averages = std::fs::read_to_string("/proc/loadavg").ok()?;
+    averages.split_whitespace().next()?.parse().ok()
 }
 
 fn median(runs: &[Run], of: impl Fn(&Run) -> f64) -> f64 {
@@ -307,7 +300,7 @@ fn main() -> Result<()> {
     let mut runs = Vec::with_capacity(a.runs);
     for i in 1..=a.runs {
         let done = run(&setup, a.frames, a.seconds)?;
-        let load = load().map_or_else(|| "n/a".to_string(), |l| format!("{l:.2}"));
+        let load = load().map_or_else(|| "unknown".to_string(), |l| format!("{l:.2}"));
         line(
             &format!("run {i}"),
             [
