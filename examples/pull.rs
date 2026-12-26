@@ -16,6 +16,11 @@
 //! - `--to RPM` — speed it ends at (default the engine's redline)
 //! - `--idle` — no pull: the engine idles by itself and, once its speed has
 //!   settled, `--seconds` of it are recorded; not with `--from` or `--to`
+//! - `--start` — no pull: the engine is cranked from cold and left to itself
+//!   for `--seconds` (default 30), with the pedal as `--blip` says
+//! - `--blip AT,SECONDS,OPENING` — with `--start`, the pedal down to OPENING
+//!   (0 to 1) from AT for SECONDS; any number of them
+//! - `--speed-csv FILE` — with `--start`, speed, pedal and starter each frame
 //! - `--cell-mm L` — cell length of the gas solver, 5 to 100 (default 20)
 //! - `--out FILE` — the WAV written (default `pull.wav`)
 //! - `--stems DIR` — write per-source stems and `pre_nonlinear_mix.wav` into
@@ -41,7 +46,9 @@ use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use rust_engine_sim::analysis::render::{IdleRender, RenderPlan};
+use rust_engine_sim::analysis::render::{
+    Blip, IdleRender, RenderPlan, StartRender, StartTimeline, PHYSICS_HZ,
+};
 use rust_engine_sim::analysis::render_config::{ExhaustChoice, RenderConfig};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
@@ -51,7 +58,10 @@ use rust_engine_sim::physics::pipework::build::Grid;
 
 const USAGE: &str = "pull [<engine file>] [--config FILE] [--straight] [--seconds S] \
                      [--from RPM] [--to RPM] [--cell-mm L] [--out FILE] [--stems DIR] \
-                     [--listen NAME|x,y,z] [--env NAME|FILE] [--gain-db DB] [--idle]";
+                     [--listen NAME|x,y,z] [--env NAME|FILE] [--gain-db DB] [--idle] \
+                     [--start] [--blip AT,SECONDS,OPENING]... [--speed-csv FILE]";
+/// Seconds of silence before the key with `--start`.
+const KEY_ON: f64 = 0.5;
 /// Seconds held at the start speed before the ramp, and at the end speed after.
 const HOLD: (f64, f64) = (0.5, 0.3);
 /// Share of the normal master gain the pull is rendered at, and multiplied back
@@ -131,6 +141,37 @@ fn report_idle(idle: &IdleRender) {
     }
 }
 
+/// `AT,SECONDS,OPENING` as a blip of the pedal.
+fn blip(text: &str) -> Result<Blip> {
+    let parts: Vec<f64> = text
+        .split(',')
+        .map(|p| p.trim().parse())
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("--blip {text}"))?;
+    match parts[..] {
+        [at, seconds, throttle]
+            if at >= 0.0 && seconds > 0.0 && (0.0..=1.0).contains(&throttle) =>
+        {
+            Ok(Blip {
+                at,
+                seconds,
+                throttle,
+            })
+        }
+        _ => bail!("--blip takes AT,SECONDS,OPENING with OPENING from 0 to 1, not {text}"),
+    }
+}
+
+fn write_speeds(start: &StartRender, path: &str) -> Result<()> {
+    let mut text = String::from("seconds,rpm,throttle,starter\n");
+    for (i, f) in start.frames.iter().enumerate() {
+        let time = (i + 1) as f64 / PHYSICS_HZ;
+        let starter = u8::from(f.cranking);
+        text += &format!("{time:.4},{:.1},{:.4},{starter}\n", f.rpm, f.throttle);
+    }
+    std::fs::write(path, text).with_context(|| format!("writing {path}"))
+}
+
 fn main() -> Result<()> {
     let mut cli_engine: Option<String> = None;
     let mut cli_config: Option<String> = None;
@@ -145,6 +186,9 @@ fn main() -> Result<()> {
     let mut cli_env: Option<AcousticEnvironment> = None;
     let mut idle = false;
     let mut gain_db: Option<f64> = None;
+    let mut start = false;
+    let mut blips: Vec<Blip> = Vec::new();
+    let mut speed_csv: Option<String> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -152,6 +196,9 @@ fn main() -> Result<()> {
             "--config" => cli_config = Some(args.next().context("--config needs a file")?),
             "--straight" => cli_straight = true,
             "--idle" => idle = true,
+            "--start" => start = true,
+            "--blip" => blips.push(blip(&args.next().context("--blip needs a value")?)?),
+            "--speed-csv" => speed_csv = Some(args.next().context("--speed-csv needs a file")?),
             "--seconds" => cli_seconds = Some(number(&mut args, "--seconds", 0.5..=600.0)?),
             "--from" => cli_from = Some(number(&mut args, "--from", 100.0..=25_000.0)?),
             "--to" => cli_to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
@@ -173,6 +220,13 @@ fn main() -> Result<()> {
     }
     if idle && (cli_from.is_some() || cli_to.is_some() || cli_config.is_some()) {
         bail!("--idle takes neither --from, --to nor --config\nusage: {USAGE}");
+    }
+
+    if start && (idle || cli_from.is_some() || cli_to.is_some() || cli_config.is_some()) {
+        bail!("--start takes neither --idle, --from, --to nor --config\nusage: {USAGE}");
+    }
+    if !start && (!blips.is_empty() || speed_csv.is_some()) {
+        bail!("--blip and --speed-csv go with --start\nusage: {USAGE}");
     }
 
     let config = match &cli_config {
@@ -287,12 +341,24 @@ fn main() -> Result<()> {
     };
     println!("engine            {}", preset.name);
     println!("exhaust           {exhaust}");
-    if !idle {
+    if !idle && !start {
         println!("{speed_line}");
     }
 
     let started = Instant::now();
-    let mut render = if idle {
+    let mut render = if start {
+        let started = plan
+            .render_start(&StartTimeline {
+                seconds: cli_seconds.unwrap_or(30.0),
+                key_on: KEY_ON,
+                blips,
+            })
+            .with_context(|| format!("starting {engine}"))?;
+        if let Some(path) = &speed_csv {
+            write_speeds(&started, path)?;
+        }
+        started.render
+    } else if idle {
         let idled = plan
             .render_idle(cli_seconds.unwrap_or(8.0))
             .with_context(|| format!("idling {engine}"))?;
