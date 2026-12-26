@@ -711,8 +711,13 @@ impl AperturePath {
             };
             air.process(x) * gain
         };
+        // Behind the body the straight line's read carries on unheard, so that
+        // its allpass state is current when the body stops standing in the way.
         let mut left = match &mut around[0] {
-            Some(fan) => fan.read(&self.left_delay, false, directivity),
+            Some(fan) => {
+                self.left_delay.read(geometry.delay[0]);
+                fan.read(&self.left_delay, false, directivity)
+            }
             None => direct(
                 geometry.gain[0],
                 self.left_delay.read(geometry.delay[0]),
@@ -721,7 +726,10 @@ impl AperturePath {
             ),
         };
         let mut right = match &mut around[1] {
-            Some(fan) => fan.read(&self.right_delay, false, directivity),
+            Some(fan) => {
+                self.right_delay.read(geometry.delay[1]);
+                fan.read(&self.right_delay, false, directivity)
+            }
             None => direct(
                 geometry.gain[1],
                 self.right_delay.read(geometry.delay[1]),
@@ -748,6 +756,7 @@ impl AperturePath {
             left += match &mut around_road[0] {
                 Some(fan) => {
                     self.left_ground.push(sample);
+                    self.left_ground.read(geometry.ground_delay[0]);
                     GROUND_REFLECTION_COEFF * fan.read(&self.left_ground, true, directivity)
                 }
                 None => bounce(
@@ -762,6 +771,7 @@ impl AperturePath {
             right += match &mut around_road[1] {
                 Some(fan) => {
                     self.right_ground.push(sample);
+                    self.right_ground.read(geometry.ground_delay[1]);
                     GROUND_REFLECTION_COEFF * fan.read(&self.right_ground, true, directivity)
                 }
                 None => bounce(
@@ -2234,6 +2244,27 @@ mod tests {
         assert!(solve_and_read(0.3, -4.001).iter().all(|&u| !u), "crept");
         // A metre is 140 samples.
         assert!(solve_and_read(0.3, -5.0).iter().all(|&u| u), "jumped");
+    }
+
+    #[test]
+    fn the_straight_line_stays_current_behind_the_body() {
+        let fs = 48_000.0;
+        let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
+        let mut path = AperturePath::new(aperture, fs).with_body(Some(CarBody::default()), false);
+        let listener = Listener::new([0.3, -4.0, 0.8]);
+        let mut twin = DelayLine::with_max_delay(8_192);
+        let mut delay = 1.0;
+        for n in 0..2_000 {
+            let x = (n as f32 * 0.9).sin();
+            path.step_propagated(x, &listener);
+            delay = path.geometry.unwrap().delay[0];
+            twin.push(x);
+            twin.read(delay);
+        }
+        assert!(!path.shadow.as_ref().unwrap().fans[0][0].free);
+        // One more read from copies of both: the same only if the states are.
+        let got = path.left_delay.clone().read(delay);
+        assert_eq!(got, twin.read(delay));
     }
 
     #[test]
