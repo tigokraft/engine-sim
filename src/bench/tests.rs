@@ -1220,6 +1220,27 @@ fn a_big_overlap_cam_traps_more_residual_at_idle_than_the_stock_cam() {
 }
 
 #[test]
+fn a_peripheral_port_traps_more_residual_at_idle_than_a_side_port() {
+    // Same block, idle target and governor; only the ports move.
+    let idle = |valves: ValveTrain| {
+        let mut preset = EnginePreset::two_rotor_wankel();
+        preset.model.valves = valves;
+        governed_idle_residual(&preset, 30.0).1
+    };
+    let mean = |xs: &[f64]| xs.iter().sum::<f64>() / xs.len() as f64;
+
+    let side = idle(crate::physics::rotor::side_port());
+    let peripheral = idle(crate::physics::rotor::peripheral_port());
+
+    assert!(
+        mean(&peripheral) > mean(&side) + RESIDUAL_STEP,
+        "a peripheral port must trap more residual: {:.3} against {:.3}",
+        mean(&peripheral),
+        mean(&side)
+    );
+}
+
+#[test]
 fn big_cam_chopping_v8_chops_at_idle() {
     let preset = EnginePreset::big_cam_chopping_v8();
     assert_eq!(preset.firing.len(), 8);
