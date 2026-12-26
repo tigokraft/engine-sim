@@ -502,6 +502,15 @@ impl GasEngine {
         self.exhaust_mouths.state(&self.exhaust.network, mouth)
     }
 
+    /// Absolute pressure in the intake's chamber [Pa], as of the engine's last
+    /// step: the plenum's, or the airbox's nearest its inlet; `None` on an
+    /// intake with neither. It is not a load axis; use throttle: with
+    /// individual throttles it lies upstream of them.
+    pub fn intake_chamber_pressure(&self) -> Option<f64> {
+        let chamber = self.intake.chamber?;
+        Some(self.intake.network.junction_state(chamber).pressure)
+    }
+
     /// The exhaust's stretches of wall with gas behind them.
     pub fn wall_groups(&self) -> &[WallGroup] {
         &self.walls

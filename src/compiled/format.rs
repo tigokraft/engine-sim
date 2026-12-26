@@ -43,8 +43,8 @@ const MAX_MOUTHS: usize = 8;
 const MAX_WALLS: usize = 256;
 const MAX_CHANNELS: usize = 512;
 const MAX_POINTS: usize = 10_000;
-const MAX_CYCLES: usize = 4096;
-const SAMPLES_PER_CYCLE: std::ops::RangeInclusive<u32> = 16..=65_536;
+pub(super) const MAX_CYCLES: usize = 4096;
+pub(super) const SAMPLES_PER_CYCLE: std::ops::RangeInclusive<u32> = 16..=65_536;
 const MAX_STRING: usize = 256;
 /// Values in each cycle of a `fixed64` channel.
 const FIXED: u64 = 64;
