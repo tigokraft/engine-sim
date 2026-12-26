@@ -170,6 +170,28 @@ fn record_span_handles_the_720_degree_wrap() {
 }
 
 #[test]
+fn gross_work_leaves_the_pumping_loop_out() {
+    let geometry = CylinderGeometry::default();
+    let mut ring = PhaseRing::new();
+    // A pressure held through each stroke: intake, compression, expansion,
+    // exhaust.
+    let strokes = [0.5e5, 10e5, 30e5, 1.5e5];
+    for i in 0..PHASE_CELLS {
+        let theta = deg(i as f64 + 0.5);
+        ring.record(
+            theta,
+            PhaseSample {
+                pressure: strokes[i / 180],
+                dvolume_dtheta: geometry.dvolume_dtheta(theta),
+                ..PhaseSample::default()
+            },
+        );
+    }
+    let swept = geometry.displacement();
+    approx(ring.gross_work(1e5), 20e5 * swept, 1e-4 * 20e5 * swept);
+}
+
+#[test]
 fn indicated_work_integrates_a_synthetic_pv_loop() {
     // Put a constant gauge pressure in every cell: net work over a closed
     // cycle must be zero, because the volume returns to where it started.

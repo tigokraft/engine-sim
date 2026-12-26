@@ -439,6 +439,16 @@ impl PhaseRing {
         best_i as f64 + 0.5
     }
 
+    /// Indicated work of the compression and expansion strokes alone, bottom
+    /// dead centre to bottom dead centre about the firing one [J].
+    pub fn gross_work(&self, crankcase_pressure: f64) -> f64 {
+        let dtheta = CYCLE_ANGLE / PHASE_CELLS as f64;
+        self.cells[PHASE_CELLS / 4..3 * PHASE_CELLS / 4]
+            .iter()
+            .map(|c| c.indicated_torque(crankcase_pressure) * dtheta)
+            .sum()
+    }
+
     /// Net indicated work over the logged cycle, `integral P dV` [J].
     ///
     /// Trapezoidal over the 720 cells with `dV = (dV/dtheta) dtheta`, which is
@@ -2383,8 +2393,7 @@ impl EngineBlock {
                     0.0
                 } else {
                     let swept = self.model.geometry.displacement().max(1e-9);
-                    let imep = self.ring.indicated_work(self.crankcase_pressure) / swept;
-                    imep_cov(imep, self.master.latch.dilution)
+                    imep_cov(self.ring.gross_work(self.crankcase_pressure) / swept)
                 }
             });
             self.scatter.draw(i, cov);
@@ -2420,7 +2429,7 @@ impl EngineBlock {
         let spread: f64 = (0..self.firing.len())
             .map(|i| self.scatter.deviation(i) * self.ecu.cylinder_combustion_factor(i) as f64)
             .sum();
-        spread * self.ring.indicated_work(self.crankcase_pressure).max(0.0)
+        spread * self.ring.gross_work(self.crankcase_pressure).max(0.0)
     }
 
     /// Mean port flows of one cylinder over the angle the crank just covered.
