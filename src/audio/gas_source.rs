@@ -23,10 +23,13 @@ pub(crate) trait GasSource {
     fn wall_groups(&self) -> &[WallGroup];
     /// Advances `walls` by the sample last taken.
     fn drive_walls(&self, walls: &mut WallVoice);
+    /// Knocks so far and the last intensity of a cylinder.
+    fn knock(&self, cylinder: usize) -> (u64, f64);
     /// Crank phase of the sample last heard, 0..1.
     fn crank_phase(&self) -> f64;
     /// Phase of the next sample of a free crank; `None` when the synth leads.
     fn next_phase(&self) -> Option<f64>;
+    fn rpm(&self) -> f64;
 }
 
 /// Samples over which the solved crank closes on the synth's.
@@ -182,6 +185,11 @@ impl GasSource for SolvedSource {
         walls.step(engine.wall_pressures(), |tap| engine.wall_gas(tap));
     }
 
+    fn knock(&self, cylinder: usize) -> (u64, f64) {
+        let cylinder = &self.engine.cylinders()[cylinder];
+        (cylinder.knocks(), cylinder.knock_intensity())
+    }
+
     fn crank_phase(&self) -> f64 {
         (self.heard_angle() / CYCLE_ANGLE).rem_euclid(1.0)
     }
@@ -190,5 +198,9 @@ impl GasSource for SolvedSource {
         self.free.as_ref()?;
         let angle = self.angle_at(self.heard_time(self.taken));
         Some((angle / CYCLE_ANGLE).rem_euclid(1.0))
+    }
+
+    fn rpm(&self) -> f64 {
+        self.engine.rpm()
     }
 }
