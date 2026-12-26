@@ -3422,3 +3422,163 @@ fn a_solved_cylinders_knock_strikes_the_voice_in_it() {
     assert!(knocks[..8].iter().zip(&start).all(|(now, then)| now > then));
     assert_eq!(struck, [true; 8]);
 }
+
+/// Leaving out what nobody hears under a coupled engine may not move a bit of
+/// what is heard: each case is rendered by a synth that computes everything and
+/// by one that does not, side by side.
+mod unheard_inputs {
+    use super::*;
+    use crate::audio::SnapshotSource;
+    use crate::bench::EnginePreset;
+    use crate::environment::Environment;
+    use crate::physics::engine_block::EngineBlock;
+    use crate::physics::pipework::build::Grid;
+
+    const NA: &str = "inline_4";
+    const TURBO: &str = "turbo_inline_4";
+    /// Physics steps a second, and the frames rendered after each.
+    const STEPS: usize = 240;
+    const FRAMES: usize = 200;
+
+    /// One stretch of a render.
+    struct Leg {
+        /// The engine whose coupled path is fitted as the leg starts; `None`
+        /// leaves the synth as it is.
+        path: Option<&'static str>,
+        steps: usize,
+    }
+
+    fn whole(path: &'static str) -> [Leg; 1] {
+        [Leg {
+            path: Some(path),
+            steps: STEPS,
+        }]
+    }
+
+    fn engine(name: &str) -> (EnginePreset, EngineBlock) {
+        let preset = EnginePreset::from_file(format!("engines/{name}.toml")).unwrap();
+        let mut block = preset.block(Environment::default());
+        block.throttle = 1.0;
+        for _ in 0..600 {
+            block.update(1.0 / STEPS as f64, 3000.0);
+        }
+        (preset, block)
+    }
+
+    fn assert_same_bits(everything: &[f32], normal: &[f32], what: &str, step: usize) {
+        assert_eq!(everything.len(), normal.len(), "{what}: length");
+        for (i, (a, b)) in everything.iter().zip(normal).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{what}: step {step}, sample {i}");
+        }
+    }
+
+    /// Renders `legs` in a synth built for `built_for`, speeding up and closing
+    /// the throttle throughout, and compares the two synths' every sample.
+    fn compare(built_for: &str, legs: &[Leg], grouped: bool, stems: bool) {
+        let case = format!("{built_for}, grouped {grouped}");
+        let (preset, mut block) = engine(built_for);
+        let mut config = preset.synth_config(&block, FS);
+        config.group_sources = grouped;
+        let mut synths = [
+            EngineSynth::new(config.clone()),
+            EngineSynth::new(config.clone()),
+        ];
+        synths[0].compute_everything = true;
+        let mut induction = preset.induction;
+        let mut source = SnapshotSource::with_induction(&block, induction);
+
+        let total: usize = legs.iter().map(|leg| leg.steps).sum();
+        let mut step = 0;
+        for leg in legs {
+            let rpm_at = |step: usize| 3000.0 + 3000.0 * step as f64 / total as f64;
+            if let Some(name) = leg.path {
+                let (fitted, fitted_block) = engine(name);
+                block = fitted_block;
+                induction = fitted.induction;
+                source = SnapshotSource::with_induction(&block, induction);
+                for synth in &mut synths {
+                    let grid = Grid {
+                        cell_length: 0.08,
+                        cfl: 0.8,
+                    };
+                    let mut path = EnginePath::new(&block, FS, grid).unwrap();
+                    path.prime(rpm_at(step));
+                    assert_eq!(path.mouths().0 > 0, name != TURBO, "{name}: intake mouths");
+                    synth.set_engine_path(path);
+                }
+            }
+            let (mut loudest, mut stem, mut bus) = (0.0f32, 0.0f32, 0.0f32);
+            for _ in 0..leg.steps {
+                let rpm = rpm_at(step);
+                let throttle = 1.0 - 0.7 * step as f32 / total as f32;
+                block.throttle = f64::from(throttle);
+                block.update(1.0 / STEPS as f64, rpm);
+                let mut snapshot =
+                    source.sample(&block, rpm, 1.0 / STEPS as f64, Default::default());
+                snapshot.throttle = throttle;
+
+                let [everything, normal] = &mut synths;
+                let [a, b] = [everything, normal].map(|synth| {
+                    synth.set_snapshot(&snapshot);
+                    synth.update_gas_exhaust(&block);
+                    let mut out = vec![0.0f32; FRAMES * 2];
+                    let mut per_source = vec![Vec::new(); synth.source_names().len()];
+                    let mut bus = Vec::new();
+                    if stems {
+                        synth.render_with_stems(&mut out, 2, &mut per_source, &mut bus);
+                    } else {
+                        synth.render(&mut out, 2);
+                    }
+                    assert!(synth.gas_exhaust_failure().is_none());
+                    (out, per_source, bus)
+                });
+                assert_same_bits(&a.0, &b.0, &format!("{case}: output"), step);
+                assert_eq!(a.1.len(), b.1.len(), "{case}: stems");
+                for (i, (x, y)) in a.1.iter().zip(&b.1).enumerate() {
+                    assert_same_bits(x, y, &format!("{case}: stem {i}"), step);
+                }
+                assert_same_bits(&a.2, &b.2, &format!("{case}: bus"), step);
+                stem = a.1.iter().fold(stem, |m, s| m.max(peak(s)));
+                bus = bus.max(peak(&a.2));
+                loudest = loudest.max(peak(&a.0));
+                step += 1;
+            }
+            assert!(loudest > 1e-3, "{case}: nothing was heard, {loudest}");
+            if stems {
+                assert!(stem > 0.0 && bus > 0.0, "{case}: silent stems or bus");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_with_an_intake_mouth_sounds_the_same_bit_for_bit() {
+        for grouped in [true, false] {
+            compare(NA, &whole(NA), grouped, false);
+        }
+    }
+
+    #[test]
+    fn a_path_without_an_intake_mouth_sounds_the_same_bit_for_bit() {
+        for grouped in [true, false] {
+            compare(TURBO, &whole(TURBO), grouped, false);
+        }
+    }
+
+    #[test]
+    fn stems_and_the_bus_are_the_same_bit_for_bit() {
+        for name in [NA, TURBO] {
+            compare(name, &whole(name), false, true);
+        }
+    }
+
+    /// The API fits and replaces a path but never removes one. The legs end
+    /// inside a control block, so nothing is retuned as the next begins.
+    #[test]
+    fn fitting_and_replacing_a_path_mid_stream_keeps_every_bit() {
+        for [first, second] in [[NA, TURBO], [TURBO, NA]] {
+            let legs = [(None, 81), (Some(first), 80), (Some(second), 79)]
+                .map(|(path, steps)| Leg { path, steps });
+            compare(NA, &legs, true, false);
+        }
+    }
+}
