@@ -40,18 +40,12 @@ fn s65() -> PropagationModel {
     PropagationModel::from_sources(Listener::new([1.5, 3.0, 1.2]), sources, FS).with_body(body)
 }
 
-fn with_kernel(mut model: PropagationModel, kernel: Kernel) -> PropagationModel {
-    for rays in rays_of(&mut model) {
-        rays.kernel = kernel;
+fn one_by_one(mut model: PropagationModel) -> PropagationModel {
+    for source in &mut model.sources {
+        let shadow = source.path.shadow.as_mut().expect("a body");
+        shadow.rays.one_by_one = true;
     }
     model
-}
-
-fn rays_of(model: &mut PropagationModel) -> impl Iterator<Item = &mut Rays> {
-    model
-        .sources
-        .iter_mut()
-        .map(|s| &mut s.path.shadow.as_mut().expect("a body").rays)
 }
 
 fn environment(model: PropagationModel, name: &str) -> PropagationModel {
@@ -145,15 +139,15 @@ fn the_s65_is_the_scalar_path_to_the_bit() {
     ];
     for (i, (name, place, event)) in cases.into_iter().enumerate() {
         let model = environment(s65(), place);
-        let want = heard(with_kernel(model.clone(), Kernel::Scalar), event);
-        let got = heard(with_kernel(model.clone(), Kernel::detect()), event);
+        let want = heard(one_by_one(model.clone()), event);
+        let got = heard(model.clone(), event);
         if let Some(at) = got.iter().zip(&want).position(|(a, b)| a != b) {
             let row = model.sources.len() + 2;
             panic!("{name}: sample {}, output {}", at / row, at % row);
         }
         // Each event does something to the sound, or its row proves nothing.
         if i >= 2 {
-            let undisturbed = heard(with_kernel(model, Kernel::Scalar), still);
+            let undisturbed = heard(one_by_one(model), still);
             assert!(want != undisturbed, "{name} changed nothing");
         }
     }
@@ -189,7 +183,39 @@ fn retune(rays: &mut Rays, counts: [Option<usize>; 4], salt: usize) {
 
 const LINE: usize = 500;
 
-/// Both kernels against [`Fan::read`] itself, called fan by fan.
+fn lines() -> [[DelayLine; 2]; 2] {
+    std::array::from_fn(|_| std::array::from_fn(|_| DelayLine::with_max_delay(LINE + 4)))
+}
+
+/// What every ray of the source remembers, heard or not.
+fn states(rays: &mut Rays) -> Vec<[u32; 8]> {
+    rays.fans_mut()
+        .iter()
+        .flatten()
+        .flat_map(|fan| fan.rays)
+        .map(|ray| {
+            let [a, b, c] = ray.body.state;
+            let poles = [ray.road.value(), ray.beam.value(), ray.air.value()];
+            let [road, beam, air] = poles;
+            [ray.allpass.x, ray.allpass.y, road, beam, air, a, b, c].map(f32::to_bits)
+        })
+        .collect()
+}
+
+/// How loud the lines' input is at sample `i` of a turn: full, then down
+/// through the denormal floor to a level far below it, nothing at all, and full
+/// again before the next turn, which then finds states worth keeping.
+fn fade(i: usize) -> f32 {
+    match i {
+        0..700 => 1.0,
+        700..1_000 => 1.0e-20,
+        1_000..2_000 => 10f32.powf(-20.0 - (i - 1_000) as f32 / 100.0),
+        2_000..3_300 => 0.0,
+        _ => 1.0,
+    }
+}
+
+/// The lanes against [`Fan::read`] itself, called fan by fan.
 #[test]
 fn every_number_of_rays_gives_the_sums_of_its_fans() {
     let n = Some;
@@ -206,88 +232,47 @@ fn every_number_of_rays_gives_the_sums_of_its_fans() {
         [None, n(6), n(6), n(5)],
         [n(6); 4],
     ];
-    // Silent until every state has passed the denormal floor, and loud again
-    // before the next turn, which then finds states worth keeping.
-    const SILENT: std::ops::Range<usize> = 700..3_200;
-    const LENGTH: usize = 3_900;
+    const LENGTH: usize = 4_000;
     for (c, &counts) in cases.iter().enumerate() {
         // Then other counts, then the first again: a ray that goes and comes
         // back finds its filters as it left them.
         let turns = [counts, cases[(c + 3) % cases.len()], counts];
         for directivity in [true, false] {
-            for kernel in [Kernel::Scalar, Kernel::detect()] {
-                let mut rays = Rays::new(FS);
-                rays.kernel = kernel;
-                let mut alone = Rays::new(FS);
-                alone.kernel = Kernel::Scalar;
-                let mut lines: [[DelayLine; 2]; 2] = std::array::from_fn(|_| {
-                    std::array::from_fn(|_| DelayLine::with_max_delay(LINE + 4))
-                });
-                for (turn, counts) in turns.into_iter().enumerate() {
-                    retune(&mut rays, counts, c + turn);
-                    retune(&mut alone, counts, c + turn);
-                    for i in 0..LENGTH {
-                        for (l, line) in lines.iter_mut().flatten().enumerate() {
-                            line.push(if SILENT.contains(&i) {
-                                0.0
-                            } else {
-                                noise(4 * i + l)
-                            });
-                        }
-                        // The road stops within the loud part and comes back.
-                        let off_road = !(200..400).contains(&i);
-                        let got = rays.step(
-                            lines.each_ref().map(|pair| pair.each_ref()),
-                            off_road,
-                            directivity,
+            let mut rays = Rays::new(FS);
+            let mut alone = Rays::new(FS);
+            let mut lines = lines();
+            for (turn, counts) in turns.into_iter().enumerate() {
+                retune(&mut rays, counts, c + turn);
+                retune(&mut alone, counts, c + turn);
+                for i in 0..LENGTH {
+                    for (l, line) in lines.iter_mut().flatten().enumerate() {
+                        line.push(fade(i) * noise(4 * i + l));
+                    }
+                    // The road stops within the loud part and comes back.
+                    let off_road = !(200..400).contains(&i);
+                    let got = rays.step(
+                        lines.each_ref().map(|pair| pair.each_ref()),
+                        off_road,
+                        directivity,
+                    );
+                    let at = || format!("{counts:?}, turn {turn}, sample {i}");
+                    for (f, fan) in alone.fans.iter_mut().flatten().enumerate() {
+                        let (road, ear) = (f / 2 == 1, f % 2);
+                        let want = (!fan.free && (off_road || !road))
+                            .then(|| fan.read(&lines[f / 2][ear], road, directivity));
+                        assert_eq!(
+                            got[f / 2][ear].map(f32::to_bits),
+                            want.map(f32::to_bits),
+                            "{}, fan {f}",
+                            at()
                         );
-                        for (f, fan) in alone.fans.iter_mut().flatten().enumerate() {
-                            let (road, ear) = (f / 2 == 1, f % 2);
-                            let want = (!fan.free && (off_road || !road))
-                                .then(|| fan.read(&lines[f / 2][ear], road, directivity));
-                            assert_eq!(
-                                got[f / 2][ear].map(f32::to_bits),
-                                want.map(f32::to_bits),
-                                "{kernel:?}, {counts:?}, turn {turn}, sample {i}, fan {f}"
-                            );
-                        }
+                    }
+                    // Not a round number, so that it falls on no edge above.
+                    if i % 97 == 96 {
+                        assert_eq!(states(&mut rays), states(&mut alone), "{}", at());
                     }
                 }
             }
         }
-    }
-}
-
-#[test]
-fn a_forced_scalar_path_runs_no_lanes() {
-    let mut model = with_kernel(environment(s65(), "asphalt"), Kernel::Scalar);
-    for stretch in 1..STRETCHES {
-        model = move_far(environment(model, "asphalt"), stretch);
-        model.reset();
-        let inputs = vec![1.0; model.sources.len()];
-        model.step_sources(&inputs, None);
-        for rays in rays_of(&mut model) {
-            assert_eq!((rays.kernel, rays.lane_steps), (Kernel::Scalar, 0));
-        }
-    }
-}
-
-/// Equal bits prove nothing about the lanes if every step took the scalar path.
-#[test]
-#[ignore = "the lanes are not written yet"]
-fn the_lanes_run_where_the_processor_has_them() {
-    let mut model = environment(s65(), "asphalt");
-    let inputs = vec![1.0; model.sources.len()];
-    let steps = 100;
-    for _ in 0..steps {
-        model.step_sources(&inputs, None);
-    }
-    #[cfg(target_arch = "x86_64")]
-    let lanes = std::arch::is_x86_feature_detected!("avx2");
-    #[cfg(not(target_arch = "x86_64"))]
-    let lanes = false;
-    for rays in rays_of(&mut model) {
-        assert!(rays.fans.iter().flatten().any(|fan| fan.count > 0));
-        assert_eq!(rays.lane_steps, if lanes { steps } else { 0 });
     }
 }

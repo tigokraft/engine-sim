@@ -689,14 +689,14 @@ impl Route {
 /// First-order shelves in the filter, and where they turn [Hz]. A diffraction
 /// loss is a smooth curve of at most 3 dB an octave between its two ends, and
 /// three of them follow every such curve within 1 dB.
-const SHELVES: usize = 3;
+pub(super) const SHELVES: usize = 3;
 const CORNERS_HZ: [f32; SHELVES] = [300.0, 1_200.0, 4_500.0];
 
 #[derive(Debug, Clone, Copy)]
-struct Shelf {
-    b0: f32,
-    b1: f32,
-    a1: f32,
+pub(super) struct Shelf {
+    pub(super) b0: f32,
+    pub(super) b1: f32,
+    pub(super) a1: f32,
 }
 
 impl Shelf {
@@ -723,9 +723,9 @@ impl Shelf {
 /// An IIR filter with a given gain at each band centre.
 #[derive(Debug, Clone, Copy)]
 pub struct DiffractionFilter {
-    gain: f32,
-    shelves: [Shelf; SHELVES],
-    state: [f32; SHELVES],
+    pub(super) gain: f32,
+    pub(super) shelves: [Shelf; SHELVES],
+    pub(super) state: [f32; SHELVES],
 }
 
 impl Default for DiffractionFilter {

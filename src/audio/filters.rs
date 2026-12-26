@@ -203,7 +203,7 @@ impl Biquad {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OnePole {
     a: f32,
-    z: f32,
+    pub(super) z: f32,
 }
 
 impl OnePole {
@@ -538,8 +538,8 @@ pub struct DelayLine {
 /// other's samples.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AllpassState {
-    x: f32,
-    y: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
 }
 
 impl DelayLine {

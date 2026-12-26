@@ -390,8 +390,9 @@ struct Fan {
     count: usize,
 }
 
+/// The rays one at a time, as the definition [`Rays::step`] is held to.
+#[cfg(test)]
 impl Fan {
-    #[inline]
     fn read(&mut self, delay: &DelayLine, road: bool, directivity: bool) -> f32 {
         let mut sum = 0.0;
         for ray in &mut self.rays[..self.count] {
