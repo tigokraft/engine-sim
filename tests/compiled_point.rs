@@ -11,6 +11,8 @@
 //!     --test compiled_point -- --ignored --nocapture
 //! ```
 //!
+//! `T3_LEAD=S` drops the first `S` seconds of the solved engine, 4 by default.
+//!
 //! The two runs do not solve the same cycles, so they are compared by level:
 //! in each octave, at each engine order and in total. What a level may differ
 //! by is read off the solved engine alone, before the file is played.
@@ -48,6 +50,7 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::compiled::format::{encode, Compiled, FormatError, Settings};
 use rust_engine_sim::compiled::key::key;
 use rust_engine_sim::compiled::record::{compile, write_atomic};
+use rust_engine_sim::compiled::settings::presets;
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::pipework::build::Grid;
 
@@ -55,7 +58,16 @@ const FS: f64 = OFFLINE_RATE as f64;
 /// Share of the normal master gain both are rendered at, to stay clear of the
 /// synth's clipper.
 const GAIN: f64 = 1e-4;
-/// Seconds rendered before anything is measured.
+/// The point compared, and the preset its file is compiled with. The solved
+/// engine is run at these before the file is read, so a file may still be
+/// compiling when the test starts.
+const RPM: f64 = 4_100.0;
+const THROTTLE: f64 = 1.0;
+const PRESET: &str = "standard";
+/// The cycles a path runs to prime, before either run's first cycle.
+const PRIMING: f64 = 20.0;
+/// Seconds rendered before anything is measured; `T3_LEAD` gives the solved
+/// engine another.
 const LEAD: f64 = 4.0;
 /// Solved segments, none overlapping: this many references of the first
 /// length, then as many of the second [s].
@@ -441,15 +453,11 @@ fn s65() -> EnginePreset {
 fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
     let path = std::env::var_os("ENGINE_COMPILED_FILE")
         .expect("set ENGINE_COMPILED_FILE to a file of engines/bmw_s65.toml");
+    let lead = std::env::var("T3_LEAD").map_or(LEAD, |s| s.parse().expect("T3_LEAD"));
     let preset = s65();
-    let file = read_compiled(Path::new(&path), &preset, &Environment::default()).unwrap();
-    let point = &file.points[0];
-    let (rpm, throttle) = (point.rpm, point.throttle);
+    let settings = presets(include_str!("../compile.toml")).unwrap()[PRESET].clone();
+    let (rpm, throttle) = (RPM, THROTTLE);
     let cycle_hz = rpm / 120.0;
-    let looped = point.n.len() - 1;
-    // Two whole passes of the loop.
-    let window = 2.0 * looped as f64 / cycle_hz;
-    assert!(window <= FFT as f64 / FS);
 
     let held = |seconds: f64, rpm: f64| {
         RenderScript::new(
@@ -458,11 +466,17 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
             vec![Segment::hold(seconds, rpm, throttle)],
         )
     };
-    let seconds = LEAD + SEGMENTS as f64 * (LONG + SHORT);
+    let seconds = lead + SEGMENTS as f64 * (LONG + SHORT);
+    let cycle = |t: f64| PRIMING + t * cycle_hz;
+    println!(
+        "solved segments: after {lead} s, cycles {:.1} to {:.1} of the engine",
+        cycle(lead),
+        cycle(seconds)
+    );
     let script = held(seconds, rpm);
     let grid = Grid {
-        cell_length: file.header.settings.cell_length,
-        cfl: file.header.settings.cfl,
+        cell_length: settings.cell_length,
+        cfl: settings.cfl,
     };
     let (direct, direct_firing) = RenderPlan::new(&preset, &script)
         .with_induction(preset.induction)
@@ -478,8 +492,8 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
                 .map(|i| levels(stretch(x, from + i as f64 * length, length), cycle_hz))
                 .collect()
         };
-        let long = take(LEAD, LONG);
-        let short = take(LEAD + SEGMENTS as f64 * LONG, SHORT);
+        let long = take(lead, LONG);
+        let short = take(lead + SEGMENTS as f64 * LONG, SHORT);
         (bars(name, &long, &short), long, short)
     });
     let mut all = Vec::new();
@@ -498,7 +512,28 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
         "vacuous: the mix has {octaves} octaves and {orders} orders to judge"
     );
 
-    // Nothing above has looked at the file's sound.
+    // Nothing above has looked at the file.
+    let file = read_compiled(Path::new(&path), &preset, &Environment::default()).unwrap();
+    let point = &file.points[0];
+    assert_eq!(
+        (
+            point.rpm,
+            point.throttle,
+            &file.header.settings.cell_length,
+            &file.header.settings.cfl
+        ),
+        (rpm, throttle, &settings.cell_length, &settings.cfl),
+        "the file is of another point or solve"
+    );
+    let looped = point.n.len() - 1;
+    let first = PRIMING + f64::from(file.header.settings.settle_cycles) + 1.0;
+    println!(
+        "the file: cycles {first} to {} of the engine, {looped} looped and one run on",
+        first + point.n.len() as f64
+    );
+    // Two whole passes of the loop.
+    let window = 2.0 * looped as f64 / cycle_hz;
+    assert!(window <= FFT as f64 / FS);
     let play = |rpm: f64| {
         let script = held(LEAD + window + 0.1, rpm);
         RenderPlan::new(&preset, &script)
@@ -516,8 +551,8 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
     println!("\nspark [deg before top dead centre] and knocks, per 2 s after the lead:");
     let steps = |s: f64| (s * PHYSICS_HZ).round() as usize;
     let mut solved = Vec::new();
-    for i in 0..((seconds - LEAD) / 2.0) as usize {
-        let from = LEAD + 2.0 * i as f64;
+    for i in 0..((seconds - lead) / 2.0) as usize {
+        let from = lead + 2.0 * i as f64;
         let sparks = &direct_firing[steps(from)..steps(from + 2.0)];
         let mean = sparks.iter().filter_map(|f| f.spark).sum::<f64>() / sparks.len() as f64;
         solved.push(mean);
