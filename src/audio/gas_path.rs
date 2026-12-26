@@ -595,6 +595,17 @@ impl EnginePath {
         self.source.crank_phase()
     }
 
+    /// The solved crank's speed [rev/min].
+    pub(crate) fn rpm(&self) -> f64 {
+        self.source.rpm()
+    }
+
+    /// The knocks `cylinder` has counted since it was built, and how hard its
+    /// last one went.
+    pub(crate) fn knock(&self, cylinder: usize) -> (u64, f64) {
+        self.source.knock(cylinder)
+    }
+
     /// Why the gas solver stopped, if it did. The path is silent from then on.
     pub fn failure(&self) -> Option<DuctError> {
         self.failure
