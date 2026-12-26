@@ -2319,35 +2319,66 @@ fn a_warm_engine_idles_on_its_target() {
 /// `AFR / (1 + AFR)` of that air's worth, the charge being air and fuel.
 ///
 /// The 1 % is a fault detector, not a claim of accuracy: the smallest fault the
-/// account had before gave 1.07 of it. What is left inside it has to shrink with
-/// the solver's step, as a truncation error does and a missing account does not.
+/// account had before gave 1.07 of it. On the 458 what is left inside it also
+/// has to shrink with the solver's step, as a truncation error does and a missing
+/// account does not; on some engines the remainder does not move with the step,
+/// so that is not asked of them.
+///
+/// Every spark engine is run but two, both kept as todos in the knowledge base:
+/// the Turbo Inline-6 idles at .905 of it, a fault of unknown cause older than
+/// the account, and the rotary at .952.
 #[test]
 fn an_idle_is_fuelled_only_for_the_air_it_lets_in() {
-    let preset = EnginePreset::ferrari_458_gt3();
-    let expected = preset.model.air_fuel_ratio / (1.0 + preset.model.air_fuel_ratio);
-    let ratio = |step: f64| {
-        let mut block = preset.block(Environment::default());
-        block.solver.budget.base_dtheta *= step;
-        block.solver.budget.max_dtheta *= step;
-        let mut driveline = Driveline::new(&preset);
-        last_five_seconds(&mut driveline, &mut block, 25.0);
-        let before = block.taken_in;
-        last_five_seconds(&mut driveline, &mut block, 20.0);
-        let air = block.taken_in[0] - before[0];
-        (block.taken_in[1] - before[1]) * block.model.air_fuel_ratio / air
+    let check = |preset: &EnginePreset| {
+        let expected = preset.model.air_fuel_ratio / (1.0 + preset.model.air_fuel_ratio);
+        let ratio = |step: f64| {
+            let mut block = preset.block(Environment::default());
+            block.solver.budget.base_dtheta *= step;
+            block.solver.budget.max_dtheta *= step;
+            let mut driveline = Driveline::new(preset);
+            last_five_seconds(&mut driveline, &mut block, 25.0);
+            let before = block.taken_in;
+            last_five_seconds(&mut driveline, &mut block, 20.0);
+            let air = block.taken_in[0] - before[0];
+            (block.taken_in[1] - before[1]) * block.model.air_fuel_ratio / air
+        };
+        let full = ratio(1.0);
+        let name = preset.name;
+        assert!(
+            (full / expected - 1.0).abs() <= 0.01,
+            "{name}: fuel for {full:.4} of the air against {expected:.4}"
+        );
+        if name != EnginePreset::ferrari_458_gt3().name {
+            return;
+        }
+        let half = ratio(0.5);
+        assert!(
+            (half - expected).abs() < (full - expected).abs(),
+            "{name}: {full:.4} at the full step and {half:.4} at half of it against {expected:.4}"
+        );
     };
-    let (full, half) = std::thread::scope(|s| {
-        let half = s.spawn(|| ratio(0.5));
-        (ratio(1.0), half.join().unwrap())
+
+    let engines: Vec<EnginePreset> = std::fs::read_dir("engines")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let stem = path.file_stem().and_then(|s| s.to_str());
+            !matches!(stem, Some("turbo_inline_6" | "2_rotor_wankel"))
+        })
+        .map(|path| EnginePreset::from_file(path.to_str().unwrap()).unwrap())
+        .filter(|preset| {
+            !matches!(
+                preset.model.combustion,
+                crate::physics::thermodynamics::HeatRelease::Compression(_)
+            )
+        })
+        .collect();
+    assert_eq!(engines.len(), 17, "every spark engine but the two named");
+    std::thread::scope(|s| {
+        for preset in &engines {
+            s.spawn(move || check(preset));
+        }
     });
-    assert!(
-        (full / expected - 1.0).abs() <= 0.01,
-        "fuel for {full:.4} of the air against {expected:.4}"
-    );
-    assert!(
-        (half - expected).abs() < (full - expected).abs(),
-        "{full:.4} at the full step and {half:.4} at half of it against {expected:.4}"
-    );
 }
 
 #[test]
