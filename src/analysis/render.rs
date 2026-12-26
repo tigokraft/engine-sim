@@ -112,6 +112,16 @@ pub fn read_compiled(
     format::read(path, |settings| key(preset, environment, settings))
 }
 
+/// What the engine's cylinders did in one physics step of a render.
+#[derive(Debug, Clone, Copy)]
+pub struct Firing {
+    /// The commanded spark, the mean of the cylinders [deg before firing top
+    /// dead centre]; `None` where there is no solved engine to command it.
+    pub spark: Option<f64>,
+    /// Knocks counted by all cylinders since the path was built.
+    pub knocks: u64,
+}
+
 impl<'a> RenderPlan<'a> {
     /// A plan to run `preset` through `script` exactly as the catalogue has it.
     pub fn new(preset: &'a EnginePreset, script: &'a RenderScript) -> Self {
@@ -243,8 +253,19 @@ impl<'a> RenderPlan<'a> {
         Ok(self.render_with_block()?.0)
     }
 
+    /// [`Self::render`], and what the cylinders did in each physics step of it,
+    /// empty without a coupled engine.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::render`].
+    pub fn render_firing(&self) -> Result<(Render, Vec<Firing>)> {
+        let (render, _, firing) = self.render_with_block()?;
+        Ok((render, firing))
+    }
+
     /// [`Self::render`], and the block it drove, as the script left it.
-    fn render_with_block(&self) -> Result<(Render, EngineBlock)> {
+    fn render_with_block(&self) -> Result<(Render, EngineBlock, Vec<Firing>)> {
         let dt = 1.0 / PHYSICS_HZ;
         let mut block = self.preset.block(self.environment);
 
@@ -297,6 +318,7 @@ impl<'a> RenderPlan<'a> {
 
         let started = Instant::now();
         let mut synth_seconds = 0.0f64;
+        let mut firing = Vec::new();
 
         for step in 0..steps {
             let (rpm, controls) = self.script.at(step as f64 * dt);
@@ -329,6 +351,12 @@ impl<'a> RenderPlan<'a> {
             synth_seconds += entered.elapsed().as_secs_f64();
 
             samples.extend_from_slice(&chunk);
+            if let Some(path) = synth.engine_path() {
+                firing.push(Firing {
+                    spark: path.engine().map(mean_spark),
+                    knocks: path.knocks().iter().sum(),
+                });
+            }
         }
         let wall_seconds = started.elapsed().as_secs_f64();
         if let Some(error) = synth.gas_exhaust_failure() {
@@ -352,8 +380,19 @@ impl<'a> RenderPlan<'a> {
             stems: stem_names.into_iter().zip(stem_buffers).collect(),
             pre_nonlinear_mix,
         };
-        Ok((render, block))
+        Ok((render, block, firing))
     }
+}
+
+/// The commanded spark of `engine`'s cylinders [deg before firing top dead
+/// centre].
+fn mean_spark(engine: &GasEngine) -> f64 {
+    let cylinders = engine.cylinders();
+    let sum: f64 = cylinders
+        .iter()
+        .map(|c| 360.0 - c.model().combustion.commanded_angle().to_degrees())
+        .sum();
+    sum / cylinders.len() as f64
 }
 
 // ---------------------------------------------------------------------------
@@ -1492,7 +1531,7 @@ mod tests {
         let mut preset = EnginePreset::inline_four();
         preset.model.knock.octane_number = 40.0;
         let script = RenderScript::new("knock", "knock", vec![Segment::hold(0.5, 4000.0, 1.0)]);
-        let (_, block) = idling(&preset, &script).render_with_block().unwrap();
+        let (_, block, _) = idling(&preset, &script).render_with_block().unwrap();
         // Only a report puts a cylinder on a spark of its own.
         assert!(block.cylinder_spark_angle(0).is_some(), "no knock reported");
         let retard = block.ecu.cylinder_knock_retard;
