@@ -727,3 +727,18 @@ fn a_falling_engine_does_not_find_the_idle_valve_shut() {
     assert!(command(950.0) < command(900.0));
     assert_eq!(command(1_700.0), command(990.0));
 }
+
+/// Cold, a stoichiometric charge is commanded at 14.7 / 1.45 = 10.1 and the
+/// port film lets 0.2 of it in, an air-fuel ratio of 51. The delivery
+/// `1 - 0.8 exp(-t / 0.9)` passes the lean limit of 20.5 after 0.41 s.
+#[test]
+fn a_cold_port_keeps_the_first_charges_too_lean_to_light() {
+    let mut ecu = EngineControlUnit::default();
+    let commanded = ecu.cold_enriched_afr(14.7, 1.0);
+    let dt = 1.0 / 480.0;
+    let frames = (1..=480)
+        .find(|_| commanded / ecu.update_wall_film(1.0, 1.0, dt) <= LEAN_MISFIRE_AFR)
+        .expect("never lit");
+    let seconds = f64::from(frames) * dt;
+    assert!((seconds - 0.41).abs() <= 0.02, "lit after {seconds} s");
+}
