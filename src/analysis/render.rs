@@ -916,7 +916,18 @@ impl Idle {
         let peak = self.cylinder_mean(|c| c.peak_pressure, self.block.environment.pressure);
         let torque = self.block.resisting_torque(peak, rpm, self.load) + self.extra_load
             - self.starter.torque(rpm);
-        self.starter.update(rpm, dt);
+        // The engine runs by itself once every cylinder has lit and it holds a
+        // speed the motor cannot give it. Until then no speed counts, however
+        // it was come by.
+        let lit = self
+            .engine()
+            .cylinders()
+            .iter()
+            .enumerate()
+            .all(|(i, c)| !self.block.is_cylinder_live(i) || c.totals().heat > 0.0);
+        if lit {
+            self.starter.update(rpm, dt);
+        }
         if let Some(path) = self.synth.engine_path_mut() {
             path.set_resisting_torque(torque);
             if self.starter.engaged && rpm < PINION_RPM {
@@ -1538,6 +1549,39 @@ mod tests {
             dry(&idle);
         }
         panic!("the crank never reached {CRANK_SYNC_RPM} rpm");
+    }
+
+    #[test]
+    fn the_starter_stays_in_until_the_cylinders_have_lit() {
+        use crate::physics::control::STARTER_RELEASE_HOLD;
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        // No spark, and something else turning the shaft faster than the
+        // motor can.
+        idle.block.ignition_cut = true;
+        idle.extra_load = -60.0;
+        idle.starter.engage();
+        idle.synth
+            .engine_path_mut()
+            .expect("fitted")
+            .set_rpm(PINION_RPM);
+        // Longer over the motor's free speed than it takes to be thrown out.
+        let long = (2.0 * STARTER_RELEASE_HOLD * PHYSICS_HZ) as usize;
+        let mut over = 0;
+        for _ in 0..(10.0 * PHYSICS_HZ) as usize {
+            idle.frame();
+            assert!(idle.starter.engaged, "out at {} rpm", idle.rpm());
+            over = if idle.rpm() > idle.starter.free_speed {
+                over + 1
+            } else {
+                0
+            };
+            if over == long {
+                return;
+            }
+        }
+        panic!("never held over {} rpm", idle.starter.free_speed);
     }
 
     #[test]
