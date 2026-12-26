@@ -579,3 +579,47 @@ fn a_compiled_path_keeps_each_wall_in_its_place() {
         assert_eq!(sounding, [wall], "the signal of wall {wall}");
     }
 }
+
+/// Settling leaves out the first cycles: a point settled for `SETTLE` is, cycle
+/// for cycle, what an unsettled one holds `SETTLE` cycles later.
+#[test]
+fn a_point_is_recorded_after_its_settling_cycles() {
+    const SETTLE: u32 = 4;
+    let preset = fixture("turbo_inline_4");
+    let cycles = |settle_cycles: u32, min_cycles: u32| -> Vec<f64> {
+        let settings = Settings {
+            cell_length: 0.08,
+            cfl: Grid::default().cfl,
+            settle_cycles,
+            min_cycles,
+            seconds: 0.0,
+        };
+        let file = compile(
+            &preset,
+            Environment::default(),
+            &settings,
+            4_100.0,
+            1.0,
+            |_| {},
+        )
+        .unwrap();
+        let samples = channel(&file, "cylinder0.work");
+        (0..file.points[0].n.len())
+            .map(|i| samples.value(i))
+            .collect()
+    };
+    let settled = cycles(SETTLE, 2);
+    let from_the_start = cycles(0, SETTLE + 2);
+    let at = SETTLE as usize;
+    assert_eq!(from_the_start.len(), at + settled.len());
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-5 * a.abs();
+    for (i, &work) in settled.iter().enumerate() {
+        assert!(
+            near(work, from_the_start[at + i]),
+            "cycle {i}: {work} against {}",
+            from_the_start[at + i]
+        );
+    }
+    // Or the cycles could not be told apart and the above would say nothing.
+    assert!(!near(settled[0], from_the_start[0]), "{from_the_start:?}");
+}
