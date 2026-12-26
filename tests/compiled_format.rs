@@ -1,7 +1,12 @@
 //! The compiled engine file: what it holds comes back as it went in, and a
 //! file that is stale, damaged or absurd is refused.
 
+use rust_engine_sim::audio::listening::{Listening, ListeningPosition};
+use rust_engine_sim::audio::propagation::SourceOverride;
+use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::compiled::format::*;
+use rust_engine_sim::compiled::key::{key, key_with, FINGERPRINT};
+use rust_engine_sim::environment::Environment;
 
 const KEY: u64 = 7;
 
@@ -389,4 +394,112 @@ fn absurd_counts_are_refused() {
     for (what, file, wanted) in cases {
         assert_eq!(decode(&file, k), Err(wanted), "{what}");
     }
+}
+
+const S65: &str = include_str!("../engines/bmw_s65.toml");
+
+fn s65() -> EnginePreset {
+    EnginePreset::from_toml(S65).unwrap()
+}
+
+/// The key of `preset` in the default air with [`tiny`]'s settings.
+fn key_of(preset: &EnginePreset) -> u64 {
+    key(preset, &Environment::default(), &tiny().header.settings)
+}
+
+#[test]
+fn a_comment_only_engine_change_keeps_the_key() {
+    let text = format!("# tuned by ear\n{}", S65.replace("\r\n", "\n")).replace('\n', "\r\n");
+    let edited = EnginePreset::from_toml(&text).unwrap();
+    assert_eq!(key_of(&edited), key_of(&s65()));
+}
+
+#[test]
+fn a_changed_engine_value_is_stale() {
+    assert_eq!(S65.matches("bore = 0.092").count(), 1);
+    let bored = EnginePreset::from_toml(&S65.replace("bore = 0.092", "bore = 0.093")).unwrap();
+    assert_ne!(key_of(&bored), key_of(&s65()));
+
+    let (env, preset) = (Environment::default(), s65());
+    let bytes = encode(&tiny(), key_of(&preset)).unwrap();
+    assert!(decode(&bytes, |s| key(&preset, &env, s)).is_ok());
+    assert_eq!(
+        decode(&bytes, |s| key(&bored, &env, s)),
+        Err(FormatError::Stale)
+    );
+}
+
+#[test]
+fn a_changed_environment_or_setting_is_stale() {
+    let (preset, settings) = (s65(), tiny().header.settings);
+    let env = Environment::default();
+    let base = key(&preset, &env, &settings);
+
+    let warmer = Environment {
+        temperature: env.temperature + 1.0,
+        ..env
+    };
+    assert_ne!(key(&preset, &warmer, &settings), base);
+
+    assert_eq!(settings.cell_length, 0.02);
+    let finer = Settings {
+        cell_length: 0.01,
+        ..settings
+    };
+    assert_ne!(key(&preset, &env, &finer), base);
+}
+
+#[test]
+fn a_changed_fingerprint_is_stale() {
+    let (preset, env, settings) = (s65(), Environment::default(), tiny().header.settings);
+    let of = |fingerprint: &str| key_with(fingerprint, &preset, &env, &settings);
+    let base = of("s65 rpm 4.000e3\n");
+    assert_ne!(of("s65 rpm 4.001e3\n"), base);
+    assert_eq!(of("# a note\n\n  s65 rpm 4.000e3  \r\n"), base);
+    assert_eq!(of(FINGERPRINT), key_of(&preset));
+}
+
+#[test]
+fn playback_only_fields_keep_the_key() {
+    let base = s65();
+    let changed = |change: fn(&mut EnginePreset)| {
+        let mut preset = base.clone();
+        change(&mut preset);
+        key_of(&preset)
+    };
+    let wanted = key_of(&base);
+    let source = changed(|p| {
+        let over = SourceOverride {
+            area: Some(0.01),
+            ..SourceOverride::default()
+        };
+        p.sources.insert("intake".to_owned(), over);
+    });
+    assert_eq!(source, wanted, "source override");
+    let listening = changed(|p| {
+        assert_ne!(p.listening.position, ListeningPosition::Chase);
+        p.listening = Listening {
+            position: ListeningPosition::Chase,
+            ..p.listening.clone()
+        };
+    });
+    assert_eq!(listening, wanted, "listening position");
+    assert_eq!(changed(|p| p.note = "another line"), wanted, "note");
+    // Nor what only the mechanical voices and the driveline read.
+    assert_eq!(
+        changed(|p| p.mechanical.float_rpm = Some(1234.0)),
+        wanted,
+        "mechanical"
+    );
+    assert_eq!(changed(|p| p.gearbox.final_drive += 1.0), wanted, "gearbox");
+    assert_eq!(
+        changed(|p| p.road_load.vehicle_mass += 1.0),
+        wanted,
+        "road load"
+    );
+    assert_eq!(
+        changed(|p| p.clutch.torque_capacity += 1.0),
+        wanted,
+        "clutch"
+    );
 }
