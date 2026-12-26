@@ -5,13 +5,16 @@ use std::fs;
 use rust_engine_sim::analysis::render::{PHYSICS_HZ, PRIME_STEPS};
 use rust_engine_sim::audio::gas_path::EnginePath;
 use rust_engine_sim::bench::{Driveline, EnginePreset};
-use rust_engine_sim::compiled::format::{decode, encode, Compiled, Rate, SampleType, Samples};
+use rust_engine_sim::compiled::format::{
+    decode, encode, Compiled, Point, Rate, SampleType, Samples,
+};
 use rust_engine_sim::compiled::record::{
     compile, header, payload_bytes, write_atomic, Capture, CaptureError, SAMPLE_RATE,
 };
 use rust_engine_sim::compiled::settings::{presets, Settings, SettingsError};
 use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::engine_block::EngineBlock;
+use rust_engine_sim::physics::gas_exhaust::walls::WallGroup;
 use rust_engine_sim::physics::pipework::build::Grid;
 
 const PRESET_FILE: &str = include_str!("../compile.toml");
@@ -484,4 +487,95 @@ fn the_stored_exhaust_flow_holds_the_mass_the_cylinders_expelled() {
         100.0 * off
     );
     assert!(off.abs() <= 0.005, "off by {:.3} %", 100.0 * off);
+}
+
+/// What tells one stretch of wall from another.
+fn stretches(groups: &[WallGroup]) -> Vec<String> {
+    groups
+        .iter()
+        .map(|g| {
+            format!(
+                "{:?} {} {} {} {} {} {} {}",
+                g.part,
+                g.branch,
+                g.wall.metal.name,
+                g.wall.thickness,
+                g.diameter,
+                g.length,
+                g.area,
+                g.along
+            )
+        })
+        .collect()
+}
+
+/// The head `header` writes and the compiled path it is played under keep the
+/// solver's walls in the solver's order, and channel `wall{j}` sounds wall `j`.
+#[test]
+fn a_compiled_path_keeps_each_wall_in_its_place() {
+    let preset = fixture("bmw_s65");
+    let (block, solved) = primed("bmw_s65", 4_100.0, 1.0);
+    let expected = stretches(solved.walls().groups());
+    for (i, one) in expected.iter().enumerate() {
+        assert!(!expected[..i].contains(one), "two walls alike: {one}");
+    }
+    let environment = Environment::default();
+    let settings = Settings {
+        cell_length: 0.08,
+        cfl: Grid::default().cfl,
+        settle_cycles: 0,
+        min_cycles: 1,
+        seconds: 0.0,
+    };
+    let head = header(preset.name, &environment, &settings, SAMPLE_RATE, &solved).unwrap();
+
+    let n = [1405_u32; 2];
+    for wall in 0..expected.len() {
+        // Still gas everywhere, and a tone behind one wall alone.
+        let channels = head
+            .channels
+            .iter()
+            .map(|channel| {
+                let count: usize = match channel.rate {
+                    Rate::Angle => n.iter().map(|&n| n as usize).sum(),
+                    Rate::Fixed64 => 64 * n.len(),
+                    Rate::Cycle => n.len(),
+                };
+                let value = |i: usize| match channel.name.rsplit('.').next().unwrap() {
+                    "density" => 0.5,
+                    "sound_speed" => 500.0,
+                    "pressure" if channel.name == format!("wall{wall}.pressure") => {
+                        1_000.0 * (i as f64 / 20.0).sin()
+                    }
+                    _ => 0.0,
+                };
+                let values: Vec<f64> = (0..count).map(value).collect();
+                match channel.sample {
+                    SampleType::F32 => Samples::F32(values.iter().map(|&v| v as f32).collect()),
+                    SampleType::I16 => Samples::quantise(&values).unwrap(),
+                }
+            })
+            .collect();
+        let file = Compiled {
+            header: head.clone(),
+            points: vec![Point {
+                rpm: 4_100.0,
+                throttle: 1.0,
+                n: n.to_vec(),
+                knocks: Vec::new(),
+                channels,
+            }],
+        };
+        let mut path = EnginePath::compiled(&block, SAMPLE_RATE as f32, &file, 0).unwrap();
+        assert_eq!(stretches(path.walls().groups()), expected);
+        let mut loudest = vec![0.0_f32; expected.len()];
+        for _ in 0..500 {
+            step(&mut path, 1.0 / 1405.0);
+            for (most, &p) in loudest.iter_mut().zip(path.walls().pressures()) {
+                *most = most.max(p.abs());
+            }
+        }
+        let sounding: Vec<usize> = (0..loudest.len()).filter(|&i| loudest[i] > 0.0).collect();
+        assert_eq!(sounding, [wall], "the signal of wall {wall}");
+    }
 }
