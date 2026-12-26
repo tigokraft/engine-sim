@@ -37,7 +37,9 @@ use crate::physics::control::{
     CylinderHealth, EngineControlUnit, LimiterCut, SequentialValve, IDLE_ACTUATOR_LAG,
     MAX_CYLINDERS,
 };
-use crate::physics::cylinder::{deg, wrap_cycle, CylinderGeometry, GasProperties, CYCLE_ANGLE};
+use crate::physics::cylinder::{
+    deg, wrap_cycle, CylinderGeometry, CylinderState, GasProperties, CYCLE_ANGLE,
+};
 use crate::physics::intake::{ForcedInduction, IntakePlenum, ThrottleBody, ValveDraw};
 use crate::physics::plumbing::{ExhaustSystem, IntakeSystem, ThrottleLayout};
 use crate::physics::scatter::{imep_cov, CombustionScatter, BACKFLOW_BURNED_SHARE};
@@ -1405,15 +1407,23 @@ struct PortFlows {
     intake_reversion: f64,
     /// Backflow times its temperature [kg K/s].
     reversion_enthalpy: f64,
+    /// Backflow times its burned mass fraction [kg/s].
+    reversion_burned: f64,
 }
 
 impl PortFlows {
     /// The master's mean flows over an interval, from the solver's own steps.
     ///
-    /// Takes a step's mean flux through each valve, the temperature of the
-    /// gas and the step's share of the interval. Exhaust out is at the port's
+    /// Takes a step's mean flux through each valve, the temperature and
+    /// burned fraction of the gas and the step's share of the interval. Exhaust out is at the port's
     /// exit; the intake's backflow is at the cylinder's.
-    fn add_step(&mut self, ports: ValveFlows, cylinder: f64, port_exit: f64, weight: f64) {
+    fn add_step(
+        &mut self,
+        ports: ValveFlows,
+        cylinder: &CylinderState,
+        port_exit: f64,
+        weight: f64,
+    ) {
         let out = -ports.exhaust * weight;
         self.exhaust_net += out;
         if out > 0.0 {
@@ -1425,7 +1435,8 @@ impl PortFlows {
             self.intake_forward += into;
         } else {
             self.intake_reversion += into;
-            self.reversion_enthalpy += into * cylinder;
+            self.reversion_enthalpy += into * cylinder.temperature;
+            self.reversion_burned += into * cylinder.burned_fraction;
         }
     }
 }
@@ -2009,6 +2020,7 @@ impl EngineBlock {
         let mut ports = PortConditions::from_environment(&self.environment, &self.model.gas);
         ports.intake.pressure = self.intake.pressure();
         ports.intake.temperature = self.intake.temperature;
+        ports.intake.burned_fraction = self.intake.burned_fraction();
         // The master is cylinder 1, which lives on bank 0.
         if let Some(bank) = self.exhaust_banks.first() {
             ports.exhaust.pressure = bank.port_pressure();
@@ -2294,7 +2306,7 @@ impl EngineBlock {
                         -ports_mean.exhaust,
                         st.cylinder.temperature,
                     );
-                    own.add_step(ports_mean, st.cylinder.temperature, exit, share);
+                    own.add_step(ports_mean, &st.cylinder, exit, share);
                     ring.record_step(previous_theta, theta, sample);
                     ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
                 },
@@ -2327,12 +2339,7 @@ impl EngineBlock {
                             -ports_mean.exhaust,
                             st.cylinder.temperature,
                         );
-                        motored_own.add_step(
-                            ports_mean,
-                            st.cylinder.temperature,
-                            exit,
-                            travelled / take,
-                        );
+                        motored_own.add_step(ports_mean, &st.cylinder, exit, travelled / take);
                         ring.record_step(previous_theta, theta, sample);
                         ring.record_intake_pressure(previous_theta, theta, ports.intake.pressure);
                     },
@@ -2499,6 +2506,7 @@ impl EngineBlock {
                 let back = sample.intake_flow * weight;
                 flows.intake_reversion += back;
                 flows.reversion_enthalpy += back * sample.temperature;
+                flows.reversion_burned += back * sample.burned_fraction;
             }
         }
         flows
@@ -2770,9 +2778,14 @@ impl EngineBlock {
         } else {
             self.environment.temperature
         };
+        let reversion_burned = if reversion_flow.abs() > 1e-9 {
+            flows.iter().map(|f| f.reversion_burned).sum::<f64>() / reversion_flow
+        } else {
+            0.0
+        };
         let intake_draws = [
             ValveDraw::new(forward_flow, self.environment.temperature),
-            ValveDraw::new(reversion_flow, reversion_temperature),
+            ValveDraw::new(reversion_flow, reversion_temperature).with_burned(reversion_burned),
         ];
 
         // Plate clearance and the idle valve are two holes in parallel round
