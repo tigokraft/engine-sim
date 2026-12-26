@@ -425,6 +425,29 @@ fn print_levels(of: &str, levels: &Levels) {
     );
 }
 
+/// The file against the solved engine over the cycles the file was recorded
+/// from, which the solved render passes through `from` seconds in: reported,
+/// not judged.
+fn compare_same_cycles(solved: &Render, played: &Render, from: f64, length: f64, cycle_hz: f64) {
+    println!(
+        "
+file against the solved engine over the file's own cycles, per octave [dB]:"
+    );
+    let pairs: Vec<_> = signals(solved).into_iter().zip(signals(played)).collect();
+    let rows = side_by_side(&pairs, |&((name, a), (_, b))| {
+        let a = levels(stretch(a, from, length), cycle_hz);
+        let b = levels(stretch(b, LEAD, length), cycle_hz);
+        let row: String = a
+            .octaves
+            .iter()
+            .zip(b.octaves)
+            .map(|(&a, b)| format!(" {:+6.2}", db(b) - db(a)))
+            .collect();
+        format!("{name:>22}:{row} | total {:+.2}", db(b.total) - db(a.total))
+    });
+    rows.iter().for_each(|row| println!("{row}"));
+}
+
 fn knocks_between(firing: &[Firing], from: f64, to: f64) -> u64 {
     let step = |s: f64| (s * PHYSICS_HZ).round() as usize;
     firing[step(to) - 1].knocks - firing[step(from) - 1].knocks
@@ -547,6 +570,10 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
     let (played, played_firing) = play(rpm);
     println!("\nfile against the solved mean [dB], over two passes of its loop ({window:.2} s):");
     let mut failed = compare(&all, &played, window, cycle_hz, true);
+    let from = (first - PRIMING) / cycle_hz;
+    if from + window / 2.0 <= seconds {
+        compare_same_cycles(&direct, &played, from, window / 2.0, cycle_hz);
+    }
 
     println!("\nspark [deg before top dead centre] and knocks, per 2 s after the lead:");
     let steps = |s: f64| (s * PHYSICS_HZ).round() as usize;
