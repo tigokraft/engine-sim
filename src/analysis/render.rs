@@ -10,7 +10,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
@@ -1191,6 +1191,31 @@ pub struct StartTimeline {
     pub blips: Vec<Blip>,
 }
 
+impl StartTimeline {
+    /// Refuses a blip that could not be played as written.
+    fn check(&self) -> Result<()> {
+        let mut blips = self.blips.clone();
+        blips.sort_by(|a, b| a.at.total_cmp(&b.at));
+        // Sums of seconds land a hair either side of where they were meant.
+        let slack = 1e-9;
+        for blip in &blips {
+            let (at, end) = (blip.at, blip.at + blip.seconds);
+            if at < self.key_on {
+                bail!("the blip at {at} s is before the key at {} s", self.key_on);
+            }
+            if end > self.seconds + slack {
+                bail!("the blip at {at} s runs past the end at {} s", self.seconds);
+            }
+        }
+        for pair in blips.windows(2) {
+            if pair[0].at + pair[0].seconds > pair[1].at + slack {
+                bail!("the blips at {} s and {} s overlap", pair[0].at, pair[1].at);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A frame of a [`RenderPlan::render_start`].
 #[derive(Debug, Clone, Copy)]
 pub struct StartFrame {
@@ -1217,8 +1242,10 @@ impl RenderPlan<'_> {
     ///
     /// # Errors
     ///
-    /// As [`Self::render_idle`].
+    /// As [`Self::render_idle`], and for a blip before the key, past the end
+    /// or over another.
     pub fn render_start(&self, timeline: &StartTimeline) -> Result<StartRender> {
+        timeline.check()?;
         let started = Instant::now();
         let mut idle = Idle::cold(self)?;
         for _ in 0..(REST_SECONDS * PHYSICS_HZ) as usize {
@@ -1549,6 +1576,41 @@ mod tests {
             dry(&idle);
         }
         panic!("the crank never reached {CRANK_SYNC_RPM} rpm");
+    }
+
+    #[test]
+    fn a_blip_that_cannot_be_played_is_refused() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let blip = |at, seconds| Blip {
+            at,
+            seconds,
+            throttle: 0.2,
+        };
+        for (blips, says) in [
+            (vec![blip(0.2, 0.2)], "before the key"),
+            (vec![blip(2.0, 0.5), blip(1.0, 1.2)], "overlap"),
+            (vec![blip(2.9, 0.2)], "past the end"),
+        ] {
+            let timeline = StartTimeline {
+                seconds: 3.0,
+                key_on: 0.5,
+                blips,
+            };
+            let error = idling(&preset, &script)
+                .render_start(&timeline)
+                .err()
+                .unwrap_or_else(|| panic!("{says}: accepted"))
+                .to_string();
+            assert!(error.contains(says), "{error}");
+        }
+        // Blips that touch each other, the key and the end can be played.
+        let timeline = StartTimeline {
+            seconds: 3.0,
+            key_on: 0.5,
+            blips: vec![blip(0.5, 0.2), blip(0.7, 0.1), blip(2.8, 0.2)],
+        };
+        timeline.check().unwrap();
     }
 
     #[test]
