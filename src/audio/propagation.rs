@@ -30,7 +30,7 @@ use std::f32::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::car_body::{CarBody, DiffractionFilter, Radiators, MAX_ARRIVALS};
-use crate::audio::filters::{DelayLine, OnePole};
+use crate::audio::filters::{AllpassState, DelayLine, OnePole};
 use crate::audio::ground::SoftGround;
 use crate::audio::listening::{AcousticEnvironment, EnvironmentKind, GroundSpec};
 use crate::audio::reflections::RoomAcoustics;
@@ -341,6 +341,11 @@ const RAYS: usize = 2 * MAX_ARRIVALS;
 struct Ray {
     delay: f32,
     gain: f32,
+    /// This ray's own read of the line the rays share.
+    allpass: AllpassState,
+    /// Set when the ray starts or its delay jumps: the state then belongs to
+    /// some other stretch of the line and is taken afresh.
+    unsettled: bool,
     road: OnePole,
     beam: OnePole,
     air: OnePole,
@@ -352,6 +357,8 @@ impl Ray {
         Self {
             delay: 1.0,
             gain: 0.0,
+            allpass: AllpassState::default(),
+            unsettled: true,
             road: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
             beam: OnePole::new(sample_rate, 0.45 * sample_rate),
             air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
@@ -360,6 +367,8 @@ impl Ray {
     }
 
     fn reset(&mut self) {
+        self.allpass = AllpassState::default();
+        self.unsettled = true;
         self.road.reset();
         self.beam.reset();
         self.air.reset();
@@ -379,10 +388,14 @@ struct Fan {
 
 impl Fan {
     #[inline]
-    fn read(&mut self, delay: &mut DelayLine, road: bool, directivity: bool) -> f32 {
+    fn read(&mut self, delay: &DelayLine, road: bool, directivity: bool) -> f32 {
         let mut sum = 0.0;
         for ray in &mut self.rays[..self.count] {
-            let mut x = delay.read(ray.delay);
+            if ray.unsettled {
+                ray.allpass = delay.settled(ray.delay);
+                ray.unsettled = false;
+            }
+            let mut x = delay.read_with(ray.delay, &mut ray.allpass);
             if road {
                 x = ray.road.process(x);
             }
@@ -445,6 +458,7 @@ impl Shadow {
                 } else {
                     ear
                 };
+                let in_use = fan.count;
                 fan.free = inside;
                 fan.count = 0;
                 if inside {
@@ -465,10 +479,15 @@ impl Shadow {
                         }
                         let ray = &mut fan.rays[fan.count];
                         let lag = if bounced { road_lag } else { 0.0 };
-                        ray.delay = (1.0
+                        let samples = (1.0
                             + path_delay_samples(path.length, SPEED_OF_SOUND_AIR, sample_rate)
                             - lag)
                             .clamp(1.0, max_delay[usize::from(bounced)]);
+                        // Further in one solve than the allpass can follow.
+                        if fan.count >= in_use || (samples - ray.delay).abs() > 1.0 {
+                            ray.unsettled = true;
+                        }
+                        ray.delay = samples;
                         ray.gain = distance_attenuation(path.length) * point.amplitude;
                         if directivity {
                             let to_edge = normalize(std::array::from_fn(|i| {
@@ -692,8 +711,13 @@ impl AperturePath {
             };
             air.process(x) * gain
         };
+        // Behind the body the straight line's read carries on unheard, so that
+        // its allpass state is current when the body stops standing in the way.
         let mut left = match &mut around[0] {
-            Some(fan) => fan.read(&mut self.left_delay, false, directivity),
+            Some(fan) => {
+                self.left_delay.read(geometry.delay[0]);
+                fan.read(&self.left_delay, false, directivity)
+            }
             None => direct(
                 geometry.gain[0],
                 self.left_delay.read(geometry.delay[0]),
@@ -702,7 +726,10 @@ impl AperturePath {
             ),
         };
         let mut right = match &mut around[1] {
-            Some(fan) => fan.read(&mut self.right_delay, false, directivity),
+            Some(fan) => {
+                self.right_delay.read(geometry.delay[1]);
+                fan.read(&self.right_delay, false, directivity)
+            }
             None => direct(
                 geometry.gain[1],
                 self.right_delay.read(geometry.delay[1]),
@@ -729,7 +756,8 @@ impl AperturePath {
             left += match &mut around_road[0] {
                 Some(fan) => {
                     self.left_ground.push(sample);
-                    GROUND_REFLECTION_COEFF * fan.read(&mut self.left_ground, true, directivity)
+                    self.left_ground.read(geometry.ground_delay[0]);
+                    GROUND_REFLECTION_COEFF * fan.read(&self.left_ground, true, directivity)
                 }
                 None => bounce(
                     geometry.ground_delay[0],
@@ -743,7 +771,8 @@ impl AperturePath {
             right += match &mut around_road[1] {
                 Some(fan) => {
                     self.right_ground.push(sample);
-                    GROUND_REFLECTION_COEFF * fan.read(&mut self.right_ground, true, directivity)
+                    self.right_ground.read(geometry.ground_delay[1]);
+                    GROUND_REFLECTION_COEFF * fan.read(&self.right_ground, true, directivity)
                 }
                 None => bounce(
                     geometry.ground_delay[1],
@@ -2151,6 +2180,220 @@ mod tests {
                 "{} kept ground reflection",
                 s.name
             );
+        }
+    }
+
+    /// A fan of open rays, one per delay, each at unit gain.
+    fn fan_of(delays: &[f32]) -> Fan {
+        let mut fan = Fan {
+            free: false,
+            rays: [Ray::new(48_000.0); RAYS],
+            count: delays.len(),
+        };
+        for (ray, &delay) in fan.rays.iter_mut().zip(delays) {
+            ray.delay = delay;
+            ray.gain = 1.0;
+        }
+        fan
+    }
+
+    #[test]
+    fn each_rays_impulse_arrives_at_its_own_delay() {
+        let delays = [300.3, 360.8];
+        let mut fan = fan_of(&delays);
+        let mut line = DelayLine::with_max_delay(512);
+        let out: Vec<f32> = (0..512)
+            .map(|n| {
+                line.push(if n == 0 { 1.0 } else { 0.0 });
+                fan.read(&line, false, false)
+            })
+            .collect();
+        for delay in delays {
+            // The sample just pushed is one sample back, so a delay of `d`
+            // arrives `d - 1` samples after it went in.
+            let want = delay - 1.0;
+            let near = (want as usize - 20)..(want as usize + 20);
+            let peak = near
+                .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+                .unwrap();
+            assert!(
+                (peak as f32 - want).abs() <= 1.0,
+                "ray of {delay} samples peaked at {peak}, not near {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_ray_that_starts_or_jumps_takes_its_state_afresh() {
+        let fs = 48_000.0;
+        let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
+        let mut shadow = Shadow::new(CarBody::default(), aperture, false, fs);
+        let line = DelayLine::with_max_delay(4_096);
+        // Behind the car and below its roof, so the engine bay is in shadow.
+        let mut solve_and_read = |x: f32, y: f32| {
+            let ears = [[x - 0.1, y, 0.8], [x + 0.1, y, 0.8]];
+            shadow.solve(aperture.position, ears, true, fs, 0.0, [4_000.0; 2]);
+            let fan = &mut shadow.fans[0][0];
+            assert!(!fan.free && fan.count > 0);
+            let unsettled: Vec<bool> = fan.rays[..fan.count].iter().map(|r| r.unsettled).collect();
+            fan.read(&line, false, false);
+            unsettled
+        };
+        assert!(solve_and_read(0.3, -4.0).iter().all(|&u| u), "new rays");
+        // A millimetre is 0.14 of a sample.
+        assert!(solve_and_read(0.3, -4.001).iter().all(|&u| !u), "crept");
+        // A metre is 140 samples.
+        assert!(solve_and_read(0.3, -5.0).iter().all(|&u| u), "jumped");
+    }
+
+    /// 1 kHz at 48 kHz, `n` samples in.
+    fn tone(n: f64) -> f32 {
+        (std::f64::consts::TAU * n / 48.0).sin() as f32
+    }
+
+    /// Pushes the tone up to sample `last`, going on from `next`.
+    fn push_tone(line: &mut DelayLine, next: &mut u32, last: u32) {
+        while *next <= last {
+            line.push(tone(f64::from(*next)));
+            *next += 1;
+        }
+    }
+
+    /// How far a fan's read of the tone at sample `now` is from what the exact
+    /// delayed tone gives through the same filters, as a share of what a read
+    /// wrong by the whole tone would give.
+    fn miss(fan: &mut Fan, line: &DelayLine, now: u32) -> f32 {
+        let (mut exact, mut whole) = (0.0, 0.0);
+        for ray in &fan.rays[..fan.count] {
+            let (mut air, mut body) = (ray.air, ray.body);
+            // The sample just pushed is one sample back.
+            let x = tone(f64::from(now) - f64::from(ray.delay) + 1.0);
+            exact += body.process(air.process(x)) * ray.gain;
+            air.reset();
+            body.reset();
+            whole += (body.process(air.process(1.0)) * ray.gain).abs();
+        }
+        (fan.read(line, false, false) - exact).abs() / whole
+    }
+
+    /// A settled read is out by .0007 of a 1 kHz tone at most (the linear
+    /// read's (2 pi / 48)^2 / 8 = .0021, times the allpass coefficient's third),
+    /// and a state left over or cleared by about the tone's own size.
+    const SETTLED: f32 = 0.01;
+
+    #[test]
+    fn a_ray_that_jumps_or_appears_reads_the_delayed_tone_at_once() {
+        let mut fan = fan_of(&[100.3]);
+        let mut line = DelayLine::with_max_delay(512);
+        let mut next = 0;
+        for now in 0..1_000 {
+            push_tone(&mut line, &mut next, now);
+            fan.read(&line, false, false);
+        }
+        // Both reads fall near a crest of the delayed tone, where a cleared
+        // state is furthest out.
+        fan.rays[0].delay = 151.3;
+        fan.rays[0].unsettled = true;
+        push_tone(&mut line, &mut next, 1_170);
+        let jumped = miss(&mut fan, &line, 1_170);
+        assert!(jumped < SETTLED, "jumped: {jumped}");
+        fan.rays[1].delay = 220.8;
+        fan.rays[1].gain = 1.0;
+        fan.count = 2;
+        push_tone(&mut line, &mut next, 1_218);
+        let appeared = miss(&mut fan, &line, 1_218);
+        assert!(appeared < SETTLED, "appeared: {appeared}");
+    }
+
+    #[test]
+    fn a_ray_back_in_its_slot_does_not_keep_its_old_state() {
+        let fs = 48_000.0;
+        let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
+        let mut shadow = Shadow::new(CarBody::default(), aperture, false, fs);
+        let mut line = DelayLine::with_max_delay(4_096);
+        let mut next = 0;
+        let solve = |shadow: &mut Shadow, y: f32| {
+            let ears = [[0.2, y, 0.8], [0.4, y, 0.8]];
+            shadow.solve(aperture.position, ears, true, fs, 0.0, [4_000.0; 2]);
+        };
+        solve(&mut shadow, -4.0);
+        for now in 0..2_000 {
+            push_tone(&mut line, &mut next, now);
+            shadow.fans[0][0].read(&line, false, false);
+        }
+        let used = shadow.fans[0][0].count;
+        // Inside the car there are no rays; back at the same place they have
+        // the same delays as before.
+        solve(&mut shadow, 0.0);
+        assert_eq!(shadow.fans[0][0].count, 0);
+        solve(&mut shadow, -4.0);
+        assert_eq!(shadow.fans[0][0].count, used);
+        // Half a period on from the last read.
+        let now = 1_999 + 24 + 20 * 48;
+        push_tone(&mut line, &mut next, now);
+        let back = miss(&mut shadow.fans[0][0], &line, now);
+        assert!(back < SETTLED, "back: {back}");
+    }
+
+    #[test]
+    fn the_straight_and_road_reads_stay_current_behind_the_body() {
+        let fs = 48_000.0;
+        let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
+        let mut path = AperturePath::new(aperture, fs).with_body(Some(CarBody::default()), false);
+        let listener = Listener::new([0.3, -4.0, 0.8]);
+        // Direct left and right, then off the road left and right.
+        let mut twins = vec![DelayLine::with_max_delay(8_192); 4];
+        let mut delays = [1.0; 4];
+        for n in 0..2_000 {
+            let x = (n as f32 * 0.9).sin();
+            path.step_propagated(x, &listener);
+            let g = path.geometry.unwrap();
+            delays = [g.delay[0], g.delay[1], g.ground_delay[0], g.ground_delay[1]];
+            for (twin, delay) in twins.iter_mut().zip(delays) {
+                twin.push(x);
+                twin.read(delay);
+            }
+        }
+        let fans = &path.shadow.as_ref().unwrap().fans;
+        assert!(fans.iter().flatten().all(|fan| !fan.free));
+        // One more read from copies of each pair: the same only if the states are.
+        let lines = [
+            &path.left_delay,
+            &path.right_delay,
+            &path.left_ground,
+            &path.right_ground,
+        ];
+        for (i, ((line, twin), delay)) in lines.into_iter().zip(&mut twins).zip(delays).enumerate()
+        {
+            assert_eq!(line.clone().read(delay), twin.read(delay), "line {i}");
+        }
+    }
+
+    #[test]
+    fn a_fan_is_the_sum_of_its_rays_each_on_its_own_line() {
+        let delays = [40.3, 61.8, 97.1, 150.6, 233.4];
+        let mut fan = fan_of(&delays);
+        let mut line = DelayLine::with_max_delay(512);
+        let mut alone: Vec<(Fan, DelayLine)> = delays
+            .iter()
+            .map(|&d| (fan_of(&[d]), DelayLine::with_max_delay(512)))
+            .collect();
+        for n in 0..4_000 {
+            let t = n as f32;
+            let x = (t * 0.37).sin() + 0.5 * (t * 1.91).sin();
+            line.push(x);
+            // Both add the rays in the same order from zero, so the sums are
+            // the same to the last bit.
+            let mut want = 0.0;
+            for (i, (single, own)) in alone.iter_mut().enumerate() {
+                let delay = delays[i] + 3.0 * (t * 0.003 * (i + 1) as f32).sin();
+                fan.rays[i].delay = delay;
+                single.rays[0].delay = delay;
+                own.push(x);
+                want += single.read(own, false, false);
+            }
+            let got = fan.read(&line, false, false);
+            assert_eq!(got, want, "sample {n}");
         }
     }
 }
