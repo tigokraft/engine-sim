@@ -30,7 +30,7 @@ use std::f32::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::car_body::{CarBody, DiffractionFilter, Radiators, MAX_ARRIVALS};
-use crate::audio::filters::{DelayLine, OnePole};
+use crate::audio::filters::{AllpassState, DelayLine, OnePole};
 use crate::audio::ground::SoftGround;
 use crate::audio::listening::{AcousticEnvironment, EnvironmentKind, GroundSpec};
 use crate::audio::reflections::RoomAcoustics;
@@ -341,6 +341,8 @@ const RAYS: usize = 2 * MAX_ARRIVALS;
 struct Ray {
     delay: f32,
     gain: f32,
+    /// This ray's own read of the line the rays share.
+    allpass: AllpassState,
     road: OnePole,
     beam: OnePole,
     air: OnePole,
@@ -352,6 +354,7 @@ impl Ray {
         Self {
             delay: 1.0,
             gain: 0.0,
+            allpass: AllpassState::default(),
             road: OnePole::new(sample_rate, GROUND_ABSORPTION_CUTOFF_HZ),
             beam: OnePole::new(sample_rate, 0.45 * sample_rate),
             air: OnePole::new(sample_rate, AIR_ABSORPTION_BASE_HZ),
@@ -360,6 +363,7 @@ impl Ray {
     }
 
     fn reset(&mut self) {
+        self.allpass = AllpassState::default();
         self.road.reset();
         self.beam.reset();
         self.air.reset();
@@ -379,10 +383,10 @@ struct Fan {
 
 impl Fan {
     #[inline]
-    fn read(&mut self, delay: &mut DelayLine, road: bool, directivity: bool) -> f32 {
+    fn read(&mut self, delay: &DelayLine, road: bool, directivity: bool) -> f32 {
         let mut sum = 0.0;
         for ray in &mut self.rays[..self.count] {
-            let mut x = delay.read(ray.delay);
+            let mut x = delay.read_with(ray.delay, &mut ray.allpass);
             if road {
                 x = ray.road.process(x);
             }
@@ -693,7 +697,7 @@ impl AperturePath {
             air.process(x) * gain
         };
         let mut left = match &mut around[0] {
-            Some(fan) => fan.read(&mut self.left_delay, false, directivity),
+            Some(fan) => fan.read(&self.left_delay, false, directivity),
             None => direct(
                 geometry.gain[0],
                 self.left_delay.read(geometry.delay[0]),
@@ -702,7 +706,7 @@ impl AperturePath {
             ),
         };
         let mut right = match &mut around[1] {
-            Some(fan) => fan.read(&mut self.right_delay, false, directivity),
+            Some(fan) => fan.read(&self.right_delay, false, directivity),
             None => direct(
                 geometry.gain[1],
                 self.right_delay.read(geometry.delay[1]),
@@ -729,7 +733,7 @@ impl AperturePath {
             left += match &mut around_road[0] {
                 Some(fan) => {
                     self.left_ground.push(sample);
-                    GROUND_REFLECTION_COEFF * fan.read(&mut self.left_ground, true, directivity)
+                    GROUND_REFLECTION_COEFF * fan.read(&self.left_ground, true, directivity)
                 }
                 None => bounce(
                     geometry.ground_delay[0],
@@ -743,7 +747,7 @@ impl AperturePath {
             right += match &mut around_road[1] {
                 Some(fan) => {
                     self.right_ground.push(sample);
-                    GROUND_REFLECTION_COEFF * fan.read(&mut self.right_ground, true, directivity)
+                    GROUND_REFLECTION_COEFF * fan.read(&self.right_ground, true, directivity)
                 }
                 None => bounce(
                     geometry.ground_delay[1],
