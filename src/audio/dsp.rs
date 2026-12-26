@@ -3462,6 +3462,11 @@ pub struct EngineSynth {
     gas_intake: Option<IntakePath>,
     /// The coupled engine, which then plays both sets of mouths.
     engine_path: Option<EnginePath>,
+    /// Computes what nobody hears under `engine_path` too: what a render
+    /// without those inputs is compared with, bit for bit.
+    #[cfg(test)]
+    #[allow(dead_code)] // Nothing is skipped yet.
+    compute_everything: bool,
     /// The same solved on another thread as the engine runs, crossfaded with
     /// the waveguide's.
     live: Slot,
@@ -4052,6 +4057,8 @@ impl EngineSynth {
             gas: None,
             gas_intake: None,
             engine_path: None,
+            #[cfg(test)]
+            compute_everything: false,
             live: Slot::default(),
             live_intake: 0.0,
             pops: [0.0; MAX_BANKS],
