@@ -966,3 +966,39 @@ cargo run --release --example acoustic_bench -- --engine <engine_name>
 - **Crest Factor**: Evaluates dynamic punch of limiter bangs (Target: $> 14.0\text{ dB}$).
 - **Pop Dynamic Contrast**: Ratio of backfire pop peak to pre-pop baseline floor (Target: $> 17.0\text{ dB}$).
 - **10-Octave Spectral Delta**: Energy balance across Sub-Bass, Low-Bass, Midrange, Presence, and Bite/Crack bands.
+
+---
+
+## 6. Compiled Engine
+
+A compiled file holds the gas solver's cycles of an engine, so that playing
+them does not mean solving them. What it is, plainly:
+
+- **One steady point**: one speed and one throttle.
+- **No blending** between points, so no sweeps, lifts or blips.
+- **Not used by the app.** Only the commands below play it.
+- **The quality presets are not validated**, against measurement or against
+  each other.
+- **Only a non-boosted engine has been compared** with the solver so far: the
+  BMW S65 at 4100 rpm, full throttle.
+
+Compile one point (the preset is `draft`, `standard`, `high` or `reference`,
+from `compile.toml`). The folder of `--out` has to exist:
+
+```bash
+cargo run --release --example compile -- --preset standard \
+    --engine engines/bmw_s65.toml --rpm 4100 --throttle 1.0 --out s65.engc
+```
+
+Hear it beside the same point solved, through the same sound chain at one gain:
+
+```bash
+cargo run --release --example pull -- engines/bmw_s65.toml \
+    --compiled s65.engc --env garage --out s65.wav
+```
+
+This writes `s65_direct.wav`, `s65_compiled.wav` and `s65_ab.wav` (one after
+the other). The solved side takes far longer than the file's. A file is refused
+once the engine, the settings or the solver it was made from has changed:
+compile it again. `tests/compiled_point.rs` measures the two against each other
+and says when to run it.
