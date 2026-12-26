@@ -1657,8 +1657,7 @@ mod tests {
         };
         let error = idling(&preset, &script)
             .render_start(&timeline)
-            .err()
-            .expect("accepted")
+            .expect_err("accepted")
             .to_string();
         assert!(
             error.contains("the starter cannot turn this engine"),
