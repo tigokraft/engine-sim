@@ -1251,6 +1251,7 @@ pub struct ExhaustManifold {
 impl ExhaustManifold {
     /// A bank manifold sized from a runner length and area, the collector's
     /// outlet area and its volume.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         runner_length: f64,
         runner_area: f64,
