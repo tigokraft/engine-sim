@@ -1614,6 +1614,40 @@ mod tests {
     }
 
     #[test]
+    fn the_key_is_turned_on_an_engine_at_ambient() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        for _ in 0..(REST_SECONDS * PHYSICS_HZ) as usize {
+            idle.frame();
+        }
+        let ambient = idle.block.environment.temperature;
+        let thermal = &idle.block.thermal;
+        let walls = thermal
+            .exhaust
+            .primaries
+            .iter()
+            .chain(&thermal.exhaust.secondaries)
+            .chain([&thermal.exhaust.tailpipe])
+            .map(|section| section.wall.temperature);
+        let solved = idle
+            .engine()
+            .cylinders()
+            .iter()
+            .map(|c| c.model().heat.wall_temperature);
+        for temperature in [thermal.coolant_temperature(), thermal.oil_temperature()]
+            .into_iter()
+            .chain(walls)
+            .chain(solved)
+        {
+            assert!(
+                (temperature - ambient).abs() < 0.1,
+                "{temperature} K in {ambient} K air"
+            );
+        }
+    }
+
+    #[test]
     fn the_starter_stays_in_until_the_cylinders_have_lit() {
         use crate::physics::control::STARTER_RELEASE_HOLD;
         let preset = EnginePreset::inline_four();
