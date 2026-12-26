@@ -1187,37 +1187,46 @@ fn big_cam_chopping_v8_chops_at_idle() {
 fn a_cold_engine_idles_above_a_warm_one_and_converges() {
     let preset = EnginePreset::cross_plane_v8();
     let dt = 1.0 / 120.0;
+    // The thermostat opens a little before this, so the engine is warm by then.
+    let warm_up = 240.0;
+    // How far the speed may stand from the target the governor is holding.
+    let band = 50.0;
 
     let mut block = preset.block(Environment::default());
     block.cold_start();
     let mut driveline = Driveline::cranking(&preset, &mut block);
 
-    // Ten seconds of a cold start: the governor is holding a fast idle.
-    let idle_for = |block: &mut EngineBlock, driveline: &mut Driveline, seconds: f64| {
-        for _ in 0..(seconds / dt) as usize {
-            driveline.update(block, dt);
-            block.update(dt, driveline.rpm);
+    // It follows its target from 20 s, the flare after the catch being over,
+    // to the end. No throttle input anywhere in this test.
+    let mut cold_target = 0.0;
+    for frame in 1..=(warm_up / dt) as usize {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+        let seconds = frame as f64 * dt;
+        if seconds >= 20.0 {
+            let target = driveline.idle_target(&block);
+            if cold_target == 0.0 {
+                cold_target = target;
+            }
+            assert!(
+                (driveline.rpm - target).abs() <= band,
+                "{:.0} rpm against a target of {target:.0} at {seconds:.0} s",
+                driveline.rpm
+            );
         }
-        driveline.rpm
-    };
+    }
 
-    let cold = idle_for(&mut block, &mut driveline, 10.0);
+    // A stone-cold engine is held well above the warm idle, and comes down on
+    // its own, on the block's temperature rather than on a timer.
     assert!(
-        cold > preset.idle * 1.25,
-        "a stone-cold engine idled at {cold:.0} rpm against a warm {:.0}",
+        cold_target > preset.idle * 1.25,
+        "a stone-cold engine was held at {cold_target:.0} rpm against a warm {:.0}",
         preset.idle
     );
-
-    // And it comes back down on its own, on the block's temperature rather
-    // than on a timer: no throttle input anywhere in this test.
-    let warm = idle_for(&mut block, &mut driveline, 120.0);
     assert!(
-        warm < cold,
-        "the fast idle never came down: {warm:.0} rpm after two minutes"
-    );
-    assert!(
-        (warm - preset.idle).abs() < 120.0,
-        "converged to {warm:.0} rpm rather than the {:.0} rpm it idles at warm",
+        (driveline.rpm - preset.idle).abs() < 120.0,
+        "converged to {:.0} rpm rather than the {:.0} rpm it idles at warm",
+        driveline.rpm,
         preset.idle
     );
     assert!(
