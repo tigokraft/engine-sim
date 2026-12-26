@@ -811,7 +811,8 @@ impl Idle {
         synth
             .engine_path_mut()
             .expect("an engine with cylinders has the coupled path")
-            .set_free(preset.inertia);
+            .set_free(preset.inertia)
+            .expect("the render's path is solved");
         let source = SnapshotSource::with_induction(&block, plan.induction);
         let frames = (f64::from(plan.sample_rate) / PHYSICS_HZ).round() as usize;
         Ok(Self {
@@ -830,7 +831,8 @@ impl Idle {
     }
 
     fn engine(&self) -> &GasEngine {
-        self.synth.engine_path().expect("fitted").engine()
+        let path = self.synth.engine_path().expect("fitted");
+        path.engine().expect("the render's path is solved")
     }
 
     /// The solved speed [rev/min].
@@ -867,8 +869,12 @@ impl Idle {
         self.synth.update_gas_exhaust(&self.block);
         let peak = self.cylinder_mean(|c| c.peak_pressure, self.block.environment.pressure);
         let torque = self.block.resisting_torque(peak, rpm, self.load) + self.extra_load;
-        if let Some(path) = self.synth.engine_path_mut() {
-            path.set_resisting_torque(torque);
+        if let Some(engine) = self
+            .synth
+            .engine_path_mut()
+            .and_then(EnginePath::engine_mut)
+        {
+            engine.set_resisting_torque(torque);
         }
         if self.capture {
             self.synth.render_with_stems(
@@ -1037,7 +1043,7 @@ impl RenderPlan<'_> {
             samples.extend_from_slice(&idle.chunk);
             speeds.push(idle.rpm());
             bypass += idle.block.idle_bypass;
-            let engine = idle.synth.engine_path().expect("fitted").engine();
+            let engine = idle.engine();
             for (i, (into, cylinder)) in gathered.iter_mut().zip(engine.cylinders()).enumerate() {
                 into.retard += idle.block.ecu.cylinder_knock_retard[i];
                 let angle = cylinder.model().combustion.commanded_angle();

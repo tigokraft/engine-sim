@@ -229,7 +229,7 @@ fn a_coarse_s65_point_holds_the_channels_of_the_table() {
 #[test]
 fn a_point_is_the_recorded_samples_at_their_angles() {
     let (block, mut path) = primed("bmw_s65", 4100.0, 1.0);
-    let mut capture = Capture::new(&path);
+    let mut capture = Capture::new(&path).unwrap();
     let start = path.crank_phase();
     let mut angle = start;
     let mut angles = Vec::new();
@@ -244,7 +244,7 @@ fn a_point_is_the_recorded_samples_at_their_angles() {
         capture.push(&path, turned, block.throttle);
         angle += turned;
         angles.push(angle);
-        let engine = path.engine();
+        let engine = path.engine().unwrap();
         kept[0].push(path.cylinder_pressures()[0]);
         kept[1].push(engine.exhaust_mouth(0).volume_flow);
         let wall = engine.wall_groups()[0]
@@ -261,7 +261,7 @@ fn a_point_is_the_recorded_samples_at_their_angles() {
 
     let point = capture.point(3, 4100.0, 1.0).unwrap();
     assert_eq!(point.n, [1024; 3]);
-    let head = header("s65", &Environment::default(), &COARSE, SAMPLE_RATE, &path);
+    let head = header("s65", &Environment::default(), &COARSE, SAMPLE_RATE, &path).unwrap();
     let compiled = Compiled {
         header: head,
         points: vec![point],
@@ -295,7 +295,7 @@ fn a_knock_is_stored_in_its_cylinder_cycle_and_sample() {
     // here.
     let block = primed_block("ls7_big_cam", 2000.0, 1.0);
     let mut path = EnginePath::new(&block, SAMPLE_RATE as f32, GRID).unwrap();
-    let mut capture = Capture::new(&path);
+    let mut capture = Capture::new(&path).unwrap();
     let turned = 2000.0 / 120.0 / f64::from(SAMPLE_RATE);
     let mut counted = path.knocks();
     let mut angle = path.crank_phase();
@@ -340,7 +340,7 @@ fn the_intake_chamber_is_absolute_and_falls_with_the_throttle_shut() {
     let ambient = Environment::default().pressure;
     let chamber = |throttle| {
         let (_, path) = primed("ls7_big_cam", 900.0, throttle);
-        path.engine().intake_chamber_pressure().unwrap()
+        path.engine().unwrap().intake_chamber_pressure().unwrap()
     };
     let (shut, open) = (chamber(0.0), chamber(1.0));
     println!("chamber: shut {shut:.0} Pa, open {open:.0} Pa, ambient {ambient:.0} Pa");
@@ -362,21 +362,21 @@ fn a_turned_or_a_cycle_that_cannot_be_is_an_error() {
     let (_, mut path) = primed("bmw_s65", 4100.0, 1.0);
     step(&mut path, 0.001);
     for turned in [0.0, -0.001, f64::NAN, f64::INFINITY] {
-        let mut capture = Capture::new(&path);
+        let mut capture = Capture::new(&path).unwrap();
         capture.push(&path, turned, 1.0);
         assert!(
             matches!(capture.point(1, 4100.0, 1.0), Err(CaptureError::Turned(_))),
             "{turned}"
         );
     }
-    let mut capture = Capture::new(&path);
+    let mut capture = Capture::new(&path).unwrap();
     capture.push(&path, 2.0, 1.0);
     assert!(matches!(
         capture.point(1, 4100.0, 1.0),
         Err(CaptureError::SamplesPerCycle(_))
     ));
     // Ten samples in a cycle, fewer than the format holds.
-    let mut capture = Capture::new(&path);
+    let mut capture = Capture::new(&path).unwrap();
     while capture.cycles() < 1 {
         capture.push(&path, 0.1, 1.0);
     }
@@ -435,7 +435,7 @@ fn the_stored_exhaust_flow_holds_the_mass_the_cylinders_expelled() {
     };
     let mut path = EnginePath::new(&block, SAMPLE_RATE as f32, grid).unwrap();
     path.prime(rpm);
-    let mut capture = Capture::new(&path);
+    let mut capture = Capture::new(&path).unwrap();
     let turned = rpm / 120.0 / f64::from(SAMPLE_RATE);
     let mut expelled = 0.0;
     let mut tallied = 0;
@@ -447,7 +447,7 @@ fn the_stored_exhaust_flow_holds_the_mass_the_cylinders_expelled() {
         };
         if tallied < CYCLES && capture.angle() >= origin + (tallied + 1) as f64 {
             tallied += 1;
-            for cylinder in path.engine().cylinders() {
+            for cylinder in path.engine().unwrap().cylinders() {
                 expelled += cylinder.last_cycle().unwrap().expelled;
             }
         }
@@ -455,7 +455,7 @@ fn the_stored_exhaust_flow_holds_the_mass_the_cylinders_expelled() {
     assert_eq!(tallied, CYCLES);
 
     let point = capture.point(CYCLES as u32, rpm, 1.0).unwrap();
-    let head = header("s65", &Environment::default(), &COARSE, SAMPLE_RATE, &path);
+    let head = header("s65", &Environment::default(), &COARSE, SAMPLE_RATE, &path).unwrap();
     let compiled = Compiled {
         header: head,
         points: vec![point],

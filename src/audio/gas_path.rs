@@ -450,6 +450,18 @@ pub struct CycleSpeed {
     pub max_rpm: f64,
 }
 
+/// A call that only a solved engine can answer, made of a path that has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotSolved;
+
+impl std::fmt::Display for NotSolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the path has no solved engine")
+    }
+}
+
+impl std::error::Error for NotSolved {}
+
 /// The coupled engine and all its mouths: both sets of signals from one solve,
 /// every cylinder its own, and each cylinder's pressure for the block.
 ///
@@ -525,14 +537,10 @@ impl EnginePath {
 
     /// Frees the solved crank, with a rotating inertia of `inertia`
     /// [kg m^2], from the speed it now has: see [`GasEngine::set_free`]. After
-    /// [`Self::prime`].
-    pub fn set_free(&mut self, inertia: f64) {
+    /// [`Self::prime`]. Refused by a path with no solved engine.
+    pub fn set_free(&mut self, inertia: f64) -> Result<(), NotSolved> {
         self.source.set_free(inertia);
-    }
-
-    /// See [`GasEngine::set_resisting_torque`].
-    pub fn set_resisting_torque(&mut self, torque: f64) {
-        self.source.engine.set_resisting_torque(torque);
+        Ok(())
     }
 
     /// Where a free crank is in its cycle at the next sample to be heard,
@@ -546,18 +554,6 @@ impl EnginePath {
         self.source.take_cycle_speeds()
     }
 
-    /// Turns the cycle-to-cycle scatter off or on; see
-    /// [`GasEngine::set_scatter`].
-    pub fn set_scatter(&mut self, on: bool) {
-        self.source.engine.set_scatter(on);
-    }
-
-    /// Turns the flow's noise inside the engine off or on; see
-    /// [`GasEngine::set_noise`].
-    pub fn set_noise(&mut self, on: bool) {
-        self.source.engine.set_noise(on);
-    }
-
     /// Lets the exhaust's walls be heard or not; they are from the start.
     pub fn set_walls(&mut self, on: bool) {
         self.walls.set_on(on);
@@ -567,11 +563,6 @@ impl EnginePath {
     /// sample.
     pub fn walls(&self) -> &WallVoice {
         &self.walls
-    }
-
-    /// Solves on `threads` threads; see [`GasEngine::set_threads`].
-    pub fn set_threads(&mut self, threads: usize) {
-        self.source.engine.set_threads(threads);
     }
 
     /// Takes the block's state as it now stands.
@@ -584,9 +575,15 @@ impl EnginePath {
         (self.intake_flow.len(), self.exhaust_flow.len())
     }
 
-    /// The engine being solved.
-    pub fn engine(&self) -> &GasEngine {
-        &self.source.engine
+    /// The engine being solved; `None` where there is none.
+    pub fn engine(&self) -> Option<&GasEngine> {
+        Some(&self.source.engine)
+    }
+
+    /// [`Self::engine`] to set: its noise, its scatter, the torque against a
+    /// free crank and its threads.
+    pub fn engine_mut(&mut self) -> Option<&mut GasEngine> {
+        Some(&mut self.source.engine)
     }
 
     /// Where the solved crank was in its cycle at the sample last heard,
@@ -842,14 +839,15 @@ mod tests {
             }
         }
         assert!(path.failure().is_none());
-        assert_eq!(path.engine().clamped(), 0);
+        assert_eq!(path.engine().unwrap().clamped(), 0);
         mouths
     }
 
     fn primed(block: &EngineBlock, noise: bool, scatter: bool) -> EnginePath {
         let mut path = EnginePath::new(block, 48_000.0, COARSE).unwrap();
-        path.set_noise(noise);
-        path.set_scatter(scatter);
+        let engine = path.engine_mut().unwrap();
+        engine.set_noise(noise);
+        engine.set_scatter(scatter);
         path.prime(6000.0);
         path
     }
@@ -980,7 +978,7 @@ mod tests {
         for _ in 0..CYCLE {
             path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
             for i in 0..8 {
-                let mouth = path.engine().exhaust_mouth(i);
+                let mouth = path.engine().unwrap().exhaust_mouth(i);
                 let expected = tailpipes.radiate(
                     i,
                     mouth.area,
@@ -989,7 +987,7 @@ mod tests {
                     path.exhaust_flow[i],
                 ) / PASCALS_PER_UNIT;
                 assert_eq!(exhaust[i], expected);
-                let mouth = path.engine().intake_mouth(i);
+                let mouth = path.engine().unwrap().intake_mouth(i);
                 let incident = incident(
                     mouth.volume_flow as f32,
                     trumpets.outside,
@@ -1037,7 +1035,7 @@ mod tests {
         }
         assert!(synth.gas_exhaust_failure().is_none());
         let (_, path) = synth.crank_and_path();
-        assert_eq!(path.unwrap().engine().clamped(), 0);
+        assert_eq!(path.unwrap().engine().unwrap().clamped(), 0);
         (worst, loudest)
     }
 
@@ -1103,7 +1101,10 @@ mod tests {
         let n = 4 * CYCLE;
         for _ in 0..n {
             path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
-            for (sum, &p) in inside.iter_mut().zip(path.engine().wall_pressures()) {
+            for (sum, &p) in inside
+                .iter_mut()
+                .zip(path.engine().unwrap().wall_pressures())
+            {
                 sum.0 += p;
                 sum.1 += p * p;
             }
@@ -1124,7 +1125,7 @@ mod tests {
             .iter()
             .zip(&primaries)
             .map(|(&(sum, square), tap)| {
-                let (c, rho) = path.engine().wall_gas(tap);
+                let (c, rho) = path.engine().unwrap().wall_gas(tap);
                 let swing = square / n as f64 - (sum / n as f64).powi(2);
                 swing * std::f64::consts::PI * 0.022_f64.powi(2) / (rho * c)
             })

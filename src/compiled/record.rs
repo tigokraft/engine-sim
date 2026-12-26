@@ -18,12 +18,12 @@ use super::format::{
 };
 use super::settings::SettingsError;
 use crate::analysis::render::{PHYSICS_HZ, PRIME_STEPS};
-use crate::audio::gas_path::EnginePath;
+use crate::audio::gas_path::{EnginePath, NotSolved};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
 use crate::physics::gas_duct::DuctError;
 use crate::physics::gas_engine::cylinder::CycleTally;
-use crate::physics::gas_engine::GasEngineError;
+use crate::physics::gas_engine::{GasEngine, GasEngineError};
 use crate::physics::gas_exhaust::walls::Part;
 use crate::physics::pipework::build::Grid;
 
@@ -57,6 +57,8 @@ pub enum CaptureError {
     NoCycle,
     /// A channel that could not be quantised.
     Sample(FormatError),
+    /// A path with no solved engine to record.
+    NotSolved,
 }
 
 impl fmt::Display for CaptureError {
@@ -68,6 +70,7 @@ impl fmt::Display for CaptureError {
             Self::Short { have, want } => write!(f, "{have} cycles recorded, {want} asked for"),
             Self::NoCycle => write!(f, "a cylinder had not closed a cycle"),
             Self::Sample(why) => write!(f, "{why}"),
+            Self::NotSolved => write!(f, "{}", NotSolved),
         }
     }
 }
@@ -92,14 +95,13 @@ fn checked_samples_in(turned: f64) -> Result<u32, CaptureError> {
 
 /// The channels of a recording of `path`, in the order a point holds them.
 /// [`Capture::push`] fills them in this order.
-fn channels(path: &EnginePath) -> Vec<Channel> {
+fn channels(path: &EnginePath, engine: &GasEngine) -> Vec<Channel> {
     let channel = |name: String, unit: &str, rate: Rate| Channel {
         name,
         unit: unit.to_owned(),
         sample: SampleType::F32,
         rate,
     };
-    let engine = path.engine();
     let (intakes, exhausts) = path.mouths();
     let cylinders = engine.cylinders().len();
     let mut out = Vec::new();
@@ -190,25 +192,22 @@ pub struct Capture {
 
 impl Capture {
     /// Starts at the path's present angle, [`EnginePath::crank_phase`].
-    pub fn new(path: &EnginePath) -> Self {
-        let channels = channels(path);
-        Self {
+    /// Refuses a path with no solved engine.
+    pub fn new(path: &EnginePath) -> Result<Self, CaptureError> {
+        let engine = path.engine().ok_or(CaptureError::NotSolved)?;
+        let channels = channels(path, engine);
+        Ok(Self {
             series: vec![Vec::new(); channels.len()],
             channels,
             angles: Vec::new(),
             turned: Vec::new(),
             ends: Vec::new(),
             knocks: Vec::new(),
-            counted: path
-                .engine()
-                .cylinders()
-                .iter()
-                .map(|c| c.knocks())
-                .collect(),
+            counted: engine.cylinders().iter().map(|c| c.knocks()).collect(),
             angle: path.crank_phase(),
             origin: None,
             error: None,
-        }
+        })
     }
 
     /// Takes the sample the path has just made by `step(turned, ..)`, with the
@@ -232,11 +231,14 @@ impl Capture {
             self.error = Some(CaptureError::SamplesPerCycle(samples_in(turned)));
             return;
         }
+        let Some(engine) = path.engine() else {
+            self.error = Some(CaptureError::NotSolved);
+            return;
+        };
         self.angle += turned;
         self.angles.push(self.angle);
         self.turned.push(turned);
 
-        let engine = path.engine();
         let (intakes, exhausts) = path.mouths();
         let mut series = self.series.iter_mut();
         let mut keep = |value: f64| {
@@ -515,15 +517,16 @@ fn i0(x: f64) -> f64 {
     sum
 }
 
-/// The head of a file of recordings of `path`, without its points.
+/// The head of a file of recordings of `path`, without its points. Refuses a
+/// path with no solved engine.
 pub fn header(
     engine: &str,
     environment: &Environment,
     settings: &Settings,
     sample_rate: u32,
     path: &EnginePath,
-) -> Header {
-    let solved = path.engine();
+) -> Result<Header, CaptureError> {
+    let solved = path.engine().ok_or(CaptureError::NotSolved)?;
     let (intakes, exhausts) = path.mouths();
     let walls = solved
         .wall_groups()
@@ -553,7 +556,7 @@ pub fn header(
             }
         })
         .collect();
-    Header {
+    Ok(Header {
         engine: engine.to_owned(),
         required: Vec::new(),
         sample_rate,
@@ -569,9 +572,9 @@ pub fn header(
             .collect(),
         intake_mouths: (0..intakes).map(|i| solved.intake_mouth(i).area).collect(),
         walls,
-        channels: channels(path),
+        channels: channels(path, solved),
         points: Vec::new(),
-    }
+    })
 }
 
 /// The bytes of a point of `stored_cycles` cycles at a held `rpm` in a file of
@@ -719,7 +722,7 @@ pub fn compile(
     };
     let mut path =
         EnginePath::new(&block, SAMPLE_RATE as f32, grid).map_err(CompileError::Engine)?;
-    let head = header(preset.name, &environment, settings, SAMPLE_RATE, &path);
+    let head = header(preset.name, &environment, settings, SAMPLE_RATE, &path)?;
     progress(Progress::Size {
         stored_cycles: stored,
         samples_per_cycle,
@@ -744,7 +747,7 @@ pub fn compile(
         .is_none_or(|c: &Capture| c.cycles() < stored)
     {
         if k == settle {
-            capture = Some(Capture::new(&path));
+            capture = Some(Capture::new(&path)?);
         }
         if k.is_multiple_of(control) {
             driveline.govern_idle(&mut block, dt);
