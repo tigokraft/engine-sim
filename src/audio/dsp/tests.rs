@@ -3514,6 +3514,8 @@ mod unheard_inputs {
         let mut induction = preset.induction;
         let mut source = SnapshotSource::with_induction(&block, induction);
 
+        // Whether the path now fitted has an intake mouth.
+        let mut mouth = None;
         let total: usize = legs.iter().map(|leg| leg.steps).sum();
         let mut step = 0;
         for leg in legs {
@@ -3530,6 +3532,7 @@ mod unheard_inputs {
                 let mut path = EnginePath::new(&block, FS, grid).unwrap();
                 path.prime(rpm_at(step));
                 assert_eq!(path.mouths().0 > 0, name != TURBO, "{name}: intake mouths");
+                mouth = Some(path.mouths().0 > 0);
                 for synth in &mut synths {
                     synth.set_engine_path(path.clone());
                 }
@@ -3539,6 +3542,12 @@ mod unheard_inputs {
                     synth.reset();
                 }
             }
+            // The inputs of the two linear networks, as the leg starts in the
+            // synth that skips, and whether each synth's ever leave that.
+            let inputs =
+                |synth: &EngineSynth| [synth.excitations.clone(), synth.intake_excitations.clone()];
+            let start = inputs(&synths[1]);
+            let mut moved = [[false; 2]; 2];
             let (mut loudest, mut stem, mut bus) = (0.0f32, 0.0f32, 0.0f32);
             for n in 0..leg.steps {
                 let rpm = match leg.doing {
@@ -3591,11 +3600,23 @@ mod unheard_inputs {
                 stem = a.1.iter().fold(stem, |m, s| m.max(peak(s)));
                 bus = bus.max(peak(&a.2));
                 loudest = loudest.max(peak(&a.0));
+                for (synth, moved) in synths.iter().zip(&mut moved) {
+                    for ((now, start), moved) in inputs(synth).iter().zip(&start).zip(moved) {
+                        *moved |= now != start;
+                    }
+                }
                 if leg.doing == Doing::Stopping && n + 1 == leg.steps {
                     let now = [synths[0].phase_fixed, synths[1].phase_fixed];
                     assert_eq!(now, phases, "{case}: the crank did not stand");
                 }
                 step += 1;
+            }
+            if let Some(mouth) = mouth {
+                let [everything, normal] = moved;
+                assert_eq!(normal, [false, !mouth], "{case}: what is skipped");
+                if leg.doing == Doing::Running {
+                    assert_eq!(everything, [true, true], "{case}: nothing to skip");
+                }
             }
             if leg.doing != Doing::Stopping {
                 assert!(loudest > 1e-3, "{case}: nothing was heard, {loudest}");

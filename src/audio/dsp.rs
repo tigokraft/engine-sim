@@ -3465,7 +3465,6 @@ pub struct EngineSynth {
     /// Computes what nobody hears under `engine_path` too: what a render
     /// without those inputs is compared with, bit for bit.
     #[cfg(test)]
-    #[allow(dead_code)] // Nothing is skipped yet.
     compute_everything: bool,
     /// The same solved on another thread as the engine runs, crossfaded with
     /// the waveguide's.
@@ -3558,6 +3557,13 @@ pub struct EngineSynth {
     low_band: LowBand,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
+}
+
+/// The linear networks a coupled engine supplies the sound of instead.
+#[derive(Clone, Copy, Default)]
+struct StoodIn {
+    exhaust: bool,
+    intake: bool,
 }
 
 /// Indices into [`PropagationModel::sources`] for every named voice slot.
@@ -4325,6 +4331,24 @@ impl EngineSynth {
         };
     }
 
+    /// Which linear networks a coupled engine stands in for: what only drives
+    /// them is not worked out. The noise they would have drawn still is, since
+    /// every voice after them shares the stream.
+    #[inline(always)]
+    fn stood_in_for(&self) -> StoodIn {
+        #[cfg(test)]
+        if self.compute_everything {
+            return StoodIn::default();
+        }
+        // A path is replaced but never removed, so what is left stale here is
+        // not read again. Behind a compressor the intake stays the linear one.
+        let path = self.engine_path.as_ref();
+        StoodIn {
+            exhaust: path.is_some(),
+            intake: path.is_some_and(|p| p.mouths().0 > 0),
+        }
+    }
+
     /// Control-rate work: retune every filter whose coefficients depend on state.
     fn update_control(&mut self) {
         let block = CONTROL_BLOCK;
@@ -4349,10 +4373,12 @@ impl EngineSynth {
         }
         self.stations.collector = self.collector_temperature.advance(block);
         self.stations.tailpipe = self.tailpipe_temperature.advance(block);
-        self.network.tune(gamma, gas_constant, &self.stations);
-        self.network
-            .set_mean_flow(self.snapshot.intake_mass_flow, gamma, gas_constant);
-        self.network.set_turbine_shaft_rpm(self.snapshot.turbo_rpm);
+        if !self.stood_in_for().exhaust {
+            self.network.tune(gamma, gas_constant, &self.stations);
+            self.network
+                .set_mean_flow(self.snapshot.intake_mass_flow, gamma, gas_constant);
+            self.network.set_turbine_shaft_rpm(self.snapshot.turbo_rpm);
+        }
         self.variation_depth = self.variation_depth_at(rpm);
         if let Some(gas) = &mut self.gas {
             gas.tune();
@@ -4684,6 +4710,7 @@ impl EngineSynth {
             self.force_gate.iter_mut().for_each(|g| *g = 0.0);
             return 0.0;
         }
+        let stood_in = self.stood_in_for();
         let phase = self.cycle_phase();
         let mut shake = 0.0;
         let gate_step = 1.0 / (FORCE_GATE_SECONDS * fs);
@@ -4719,14 +4746,16 @@ impl EngineSynth {
             // cylinder is — which is why a full-scale blowdown is a bar and a
             // third of pulse and not the four and a half bar of
             // [`REFERENCE_BLOWDOWN`] across the valve.
-            let amplitude = if alive {
-                (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0) * launch
-            } else {
-                0.0
-            };
             let cylinder = phase - tap.evo_phase;
-            let combustion = cylinder - variation.phase_offset;
-            self.excitations[index] = amplitude * self.cycle.exhaust_at(combustion, blend);
+            if !stood_in.exhaust {
+                let amplitude = if alive {
+                    (self.blowdown_pa[index].value() / REFERENCE_BLOWDOWN).min(2.0) * launch
+                } else {
+                    0.0
+                };
+                let combustion = cylinder - variation.phase_offset;
+                self.excitations[index] = amplitude * self.cycle.exhaust_at(combustion, blend);
+            }
             // The block is driven at the bare cylinder phase, since a late
             // flame does not move the compression stroke, plus what this
             // cycle's own burn changes. A cylinder that stops firing lets go
@@ -4768,13 +4797,18 @@ impl EngineSynth {
             // as smoothly as the cam does.
             self.exhaust_valve_areas[index] =
                 self.cycle.exhaust_valve_area_at(cylinder, blend) as f64;
-            self.intake_valve_areas[index] =
-                self.cycle.intake_valve_area_at(cylinder, blend) as f64;
+            if !stood_in.intake {
+                self.intake_valve_areas[index] =
+                    self.cycle.intake_valve_area_at(cylinder, blend) as f64;
+            }
             // The other two thirds of the boundary: what is behind the valve
             // and what is going through it. Both read at the bare cylinder
             // phase, like the areas — a piston's position and a port's flux are
             // geometry and gas dynamics, and neither waits for a flame.
-            self.cylinder_volumes[index] = self.cycle.cylinder_volume_at(cylinder, blend) as f64;
+            if !stood_in.intake {
+                self.cylinder_volumes[index] =
+                    self.cycle.cylinder_volume_at(cylinder, blend) as f64;
+            }
             self.exhaust_port_flows[index] = self.cycle.exhaust_flow_at(cylinder, blend) as f64;
 
             // The port's own jet. Gas crossing a valve seat at a few hundred
@@ -4797,7 +4831,9 @@ impl EngineSynth {
                 self.exhaust_valve_areas[index] as f32,
                 self.primary_area,
             );
-            if jet > 0.0 {
+            if jet > 0.0 && stood_in.exhaust {
+                self.noise.next_bipolar();
+            } else if jet > 0.0 {
                 let hz = crate::audio::waveguide::jet_peak_hz(
                     throat,
                     self.exhaust_valve_areas[index] as f32
@@ -4828,22 +4864,30 @@ impl EngineSynth {
             // jitter are properties of *combustion* — how long the flame takes
             // to develop, and how much that varies — and a valve opening on the
             // intake side does not wait for a flame.
-            let flow = self.cycle.intake_at(cylinder, blend);
-            self.intake_port_flows[index] = flow as f64;
-
-            let runners = &self.config.intake.runners;
-            let runner_area = if runners.is_empty() {
-                self.config.intake.runner_area() as f32
+            if stood_in.intake {
+                // The orifice's draw.
+                self.noise.next_bipolar();
             } else {
-                runners[index % runners.len()].area as f32
-            };
-            let p_rarefaction =
-                crate::audio::intake_voice::induction_rarefaction_pa(flow, runner_area, c_intake);
-            let flow_ratio = (flow / REFERENCE_INTAKE_FLOW).clamp(0.0, 1.6);
-            let p_orifice = 1_000.0
-                * crate::audio::intake_voice::dipole_orifice_amplitude(flow_ratio)
-                * self.noise.next_bipolar();
-            self.intake_excitations[index] = p_rarefaction + p_orifice;
+                let flow = self.cycle.intake_at(cylinder, blend);
+                self.intake_port_flows[index] = flow as f64;
+
+                let runners = &self.config.intake.runners;
+                let runner_area = if runners.is_empty() {
+                    self.config.intake.runner_area() as f32
+                } else {
+                    runners[index % runners.len()].area as f32
+                };
+                let p_rarefaction = crate::audio::intake_voice::induction_rarefaction_pa(
+                    flow,
+                    runner_area,
+                    c_intake,
+                );
+                let flow_ratio = (flow / REFERENCE_INTAKE_FLOW).clamp(0.0, 1.6);
+                let p_orifice = 1_000.0
+                    * crate::audio::intake_voice::dipole_orifice_amplitude(flow_ratio)
+                    * self.noise.next_bipolar();
+                self.intake_excitations[index] = p_rarefaction + p_orifice;
+            }
         }
         shake
     }
@@ -4857,16 +4901,21 @@ impl EngineSynth {
         let turning = self.advance_crank(cycle_hz, solved);
         let turned = f64::from(self.phase_fixed.wrapping_sub(before)) / f64::from(PHASE_ONE);
         let shake = self.fill_excitations(turning, cycle_hz);
-        self.network.set_valve_loads(
-            &self.exhaust_valve_areas,
-            &self.cylinder_volumes,
-            &self.exhaust_port_flows,
-        );
-        self.intake_network.set_valve_loads(
-            &self.intake_valve_areas,
-            &self.cylinder_volumes,
-            &self.intake_port_flows,
-        );
+        let stood_in = self.stood_in_for();
+        if !stood_in.exhaust {
+            self.network.set_valve_loads(
+                &self.exhaust_valve_areas,
+                &self.cylinder_volumes,
+                &self.exhaust_port_flows,
+            );
+        }
+        if !stood_in.intake {
+            self.intake_network.set_valve_loads(
+                &self.intake_valve_areas,
+                &self.cylinder_volumes,
+                &self.intake_port_flows,
+            );
+        }
 
         let exhaust_level = self.exhaust_level.next_value();
         if let Some(path) = &mut self.engine_path {
