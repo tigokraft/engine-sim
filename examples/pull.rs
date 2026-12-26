@@ -234,7 +234,6 @@ fn compare(
     let grid = Grid {
         cell_length: settings.cell_length,
         cfl: settings.cfl,
-        ..Grid::default()
     };
     println!("engine            {}", preset.name);
     println!(
