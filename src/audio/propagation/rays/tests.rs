@@ -174,7 +174,7 @@ fn retune(rays: &mut Rays, counts: [Option<usize>; 4], salt: usize) {
                 _ => 2.0 + 0.5 * LINE as f32 * vary(0),
             };
             ray.gain = 0.1 + vary(1);
-            ray.unsettled |= i >= in_use || salt % 2 == 0;
+            ray.unsettled |= i >= in_use || salt % 2 != 1;
             ray.road.set_cutoff(FS, 2_000.0 + 1_000.0 * vary(2));
             ray.beam.set_cutoff(FS, 1_000.0 + 9_000.0 * vary(3));
             ray.air.set_cutoff(FS, 5_000.0 + 9_000.0 * vary(4));
