@@ -1026,3 +1026,10 @@ fn a_cylinder_counts_one_knock_a_cycle_and_a_diesel_none() {
         }
     }
 }
+
+#[test]
+fn a_crank_leaves_rest_only_under_a_forward_torque() {
+    // 35 Nm / 0.35 kg m^2 = 100 rad/s^2, for 0.01 s.
+    assert!((speed_from_rest(35.0, 0.35, 0.01) - 1.0).abs() < 1e-12);
+    assert_eq!(speed_from_rest(-1.0, 0.35, 0.01), 0.0);
+}

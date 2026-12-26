@@ -930,9 +930,6 @@ impl Idle {
         }
         if let Some(path) = self.synth.engine_path_mut() {
             path.set_resisting_torque(torque);
-            if self.starter.engaged && rpm < PINION_RPM {
-                path.set_rpm(PINION_RPM);
-            }
         }
         if self.capture {
             self.synth.render_with_stems(
@@ -1164,8 +1161,10 @@ impl RenderPlan<'_> {
 /// Lag of the pedal's travel [s], the live driveline's.
 const PEDAL_LAG: f64 = 0.12;
 
-/// Least speed a meshed pinion turns the crank at [rev/min].
-const PINION_RPM: f64 = 5.0;
+/// Longest the starter may take over one engine cycle of the crank before the
+/// engine is given up on [s]. A starter that can turn its engine does it in
+/// under a second.
+const STARTER_GIVES_UP: f64 = 5.0;
 
 /// Time a cold engine is run at rest before it is recorded [s]: its gas and
 /// the filters behind it are built at rest but not quite settled there.
@@ -1242,8 +1241,8 @@ impl RenderPlan<'_> {
     ///
     /// # Errors
     ///
-    /// As [`Self::render_idle`], and for a blip before the key, past the end
-    /// or over another.
+    /// As [`Self::render_idle`], for a blip before the key, past the end or
+    /// over another, and for an engine the starter cannot turn.
     pub fn render_start(&self, timeline: &StartTimeline) -> Result<StartRender> {
         timeline.check()?;
         let started = Instant::now();
@@ -1263,12 +1262,13 @@ impl RenderPlan<'_> {
         let key_on = (timeline.key_on * PHYSICS_HZ).round() as usize;
         let mut samples = Vec::with_capacity(count * idle.chunk.len());
         let mut frames = Vec::with_capacity(count);
+        // Crank travel towards the next whole cycle under the starter [deg],
+        // and the frames it has taken.
+        let (mut travel, mut taken) = (0.0, 0);
         for frame in 0..count {
             let time = frame as f64 / PHYSICS_HZ;
             if frame == key_on {
                 idle.starter.engage();
-                let engine = idle.synth.engine_path_mut().expect("fitted");
-                engine.set_rpm(PINION_RPM);
             }
             idle.pedal = timeline
                 .blips
@@ -1276,6 +1276,18 @@ impl RenderPlan<'_> {
                 .find(|b| time >= b.at && time < b.at + b.seconds)
                 .map_or(0.0, |b| b.throttle);
             idle.frame();
+            if idle.starter.engaged {
+                travel += 6.0 * idle.rpm() / PHYSICS_HZ;
+                taken += 1;
+                if travel >= 720.0 {
+                    (travel, taken) = (0.0, 0);
+                } else if f64::from(taken) > STARTER_GIVES_UP * PHYSICS_HZ {
+                    bail!(
+                        "the starter cannot turn this engine: {travel:.0} degrees in \
+                         {STARTER_GIVES_UP} s, at {time:.1} s"
+                    );
+                }
+            }
             samples.extend_from_slice(&idle.chunk);
             frames.push(StartFrame {
                 rpm: idle.rpm(),
@@ -1527,9 +1539,14 @@ mod tests {
         })
     }
 
-    /// The stock four started from cold, the key at 0.5 s.
+    /// The big-cam LS7, which its starter turns briskly.
+    fn ls7() -> EnginePreset {
+        EnginePreset::from_file("engines/ls7_big_cam.toml").unwrap()
+    }
+
+    /// The LS7 started from cold, the key at 0.5 s.
     fn started(seconds: f64, blips: Vec<Blip>) -> StartRender {
-        let preset = EnginePreset::inline_four();
+        let preset = ls7();
         let script = script::idle_hold(&preset);
         idling(&preset, &script)
             .render_start(&StartTimeline {
@@ -1549,7 +1566,7 @@ mod tests {
     #[test]
     fn no_fuel_is_injected_until_the_crank_has_turned_once() {
         use crate::physics::control::SYNC_DEGREES;
-        let preset = EnginePreset::inline_four();
+        let preset = ls7();
         let script = script::idle_hold(&preset);
         let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
         let dry = |idle: &Idle| {
@@ -1562,10 +1579,6 @@ mod tests {
             dry(&idle);
         }
         idle.starter.engage();
-        idle.synth
-            .engine_path_mut()
-            .expect("fitted")
-            .set_rpm(PINION_RPM);
         let mut turned = 0.0;
         for _ in 0..(3.0 * PHYSICS_HZ) as usize {
             let step = 6.0 * idle.rpm() / PHYSICS_HZ;
@@ -1582,6 +1595,28 @@ mod tests {
             dry(&idle);
         }
         panic!("the crank never turned {SYNC_DEGREES} degrees");
+    }
+
+    #[test]
+    fn an_engine_its_starter_cannot_turn_is_an_error() {
+        let mut preset = EnginePreset::inline_four();
+        // Friction no motor gets past.
+        preset.load.0 = 10_000.0;
+        let script = script::idle_hold(&preset);
+        let timeline = StartTimeline {
+            seconds: 7.0,
+            key_on: 0.5,
+            blips: Vec::new(),
+        };
+        let error = idling(&preset, &script)
+            .render_start(&timeline)
+            .err()
+            .expect("accepted")
+            .to_string();
+        assert!(
+            error.contains("the starter cannot turn this engine"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1664,10 +1699,6 @@ mod tests {
         idle.block.ignition_cut = true;
         idle.extra_load = -60.0;
         idle.starter.engage();
-        idle.synth
-            .engine_path_mut()
-            .expect("fitted")
-            .set_rpm(PINION_RPM);
         // Longer over the motor's free speed than it takes to be thrown out.
         let long = (2.0 * STARTER_RELEASE_HOLD * PHYSICS_HZ) as usize;
         let mut over = 0;

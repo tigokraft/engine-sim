@@ -447,8 +447,9 @@ impl GasEngine {
 
     /// Frees the crank from its present speed: from now on the gas turns it,
     /// with a rotating inertia of `inertia` [kg m^2] and against the torque of
-    /// [`Self::set_resisting_torque`], none until it is given. It cannot start
-    /// from rest. Starts the totals afresh.
+    /// [`Self::set_resisting_torque`], none until it is given. From rest it
+    /// moves only forwards, when the gas and that torque together push it that
+    /// way. Starts the totals afresh.
     pub fn set_free(&mut self, inertia: f64) {
         self.alpha = 0.0;
         self.free = Some(Free {
@@ -764,7 +765,9 @@ impl GasEngine {
         let work = work - self.crankcase_pressure * swept;
         self.turn(omega * h, work);
 
-        if self.free.is_some() {
+        if self.free.is_some() && self.omega <= 0.0 {
+            self.leave_rest(h);
+        } else if self.free.is_some() {
             self.drive(omega * h, work);
         } else {
             self.omega = (self.omega + self.alpha * h).max(0.0);
@@ -781,6 +784,23 @@ impl GasEngine {
         free.gas_work += work;
         free.resisted_work += free.resisting_torque * angle;
         self.omega = speed_after(self.omega, work, free.resisting_torque, angle, free.inertia);
+    }
+
+    /// The speed of a free crank `h` seconds after standing still. It has
+    /// turned through nothing, so there is nothing to book.
+    fn leave_rest(&mut self, h: f64) {
+        let gas: f64 = self
+            .cylinders
+            .iter()
+            .map(|c| {
+                let geometry = c.model().geometry;
+                let slope = geometry.dvolume_dtheta(c.state().cylinder.theta);
+                (c.gas().pressure - self.crankcase_pressure) * slope
+            })
+            .sum();
+        if let Some(free) = &self.free {
+            self.omega = speed_from_rest(gas - free.resisting_torque, free.inertia, h);
+        }
     }
 
     /// Adds what crossed every open end over the step just taken.
@@ -856,6 +876,14 @@ fn scatter_charge(
         scatter.deviation(i),
         omega,
     );
+}
+
+/// The speed `h` seconds after standing still under `net_torque` [N m] with a
+/// rotating inertia of `inertia` [kg m^2] [rad/s]. There is no work over an
+/// angle not yet turned, so [`speed_after`] cannot leave rest; and a crank
+/// pushed backwards stays where it is.
+fn speed_from_rest(net_torque: f64, inertia: f64, h: f64) -> f64 {
+    (net_torque / inertia * h).max(0.0)
 }
 
 #[cfg(test)]
