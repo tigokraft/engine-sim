@@ -417,3 +417,66 @@ fn the_payload_estimate_is_the_encoded_length() {
         entry.length - 16 * point.knocks.len() as u64
     );
 }
+
+#[test]
+#[ignore = "slow: cargo test --release --test compiled_record -- --ignored"]
+fn the_stored_exhaust_flow_holds_the_mass_the_cylinders_expelled() {
+    const CYCLES: usize = 80;
+    let rpm = 4100.0;
+    let block = primed_block("bmw_s65", rpm, 1.0);
+    let grid = Grid {
+        cell_length: 0.020,
+        cfl: 0.8,
+    };
+    let mut path = EnginePath::new(&block, SAMPLE_RATE as f32, grid).unwrap();
+    path.prime(rpm);
+    let mut capture = Capture::new(&path);
+    let turned = rpm / 120.0 / f64::from(SAMPLE_RATE);
+    let mut expelled = 0.0;
+    let mut tallied = 0;
+    while capture.cycles() < CYCLES as u32 {
+        step(&mut path, turned);
+        capture.push(&path, turned, block.throttle);
+        let Some(origin) = capture.origin() else {
+            continue;
+        };
+        if tallied < CYCLES && capture.angle() >= origin + (tallied + 1) as f64 {
+            tallied += 1;
+            for cylinder in path.engine().cylinders() {
+                expelled += cylinder.last_cycle().unwrap().expelled;
+            }
+        }
+    }
+    assert_eq!(tallied, CYCLES);
+
+    let point = capture.point(CYCLES as u32, rpm, 1.0).unwrap();
+    let head = header("s65", &Environment::default(), &COARSE, SAMPLE_RATE, &path);
+    let compiled = Compiled {
+        header: head,
+        points: vec![point],
+    };
+    let n = &compiled.points[0].n;
+    let mut stored = 0.0;
+    for mouth in 0..compiled.header.exhaust_mouths.len() {
+        let flow = channel(&compiled, &format!("exhaust{mouth}.volume_flow"));
+        let density = channel(&compiled, &format!("exhaust{mouth}.density"));
+        let mut first = 0;
+        for (j, &n) in n.iter().enumerate() {
+            let seconds = 120.0 / channel(&compiled, "rpm").value(j) / f64::from(n);
+            for i in 0..n {
+                let at = 64.0 * (j as f64 + f64::from(i) / f64::from(n));
+                let k = (at as usize).min(density.len() - 2);
+                let rho =
+                    density.value(k) + (at - k as f64) * (density.value(k + 1) - density.value(k));
+                stored += rho * flow.value(first + i as usize) * seconds;
+            }
+            first += n as usize;
+        }
+    }
+    let off = stored / expelled - 1.0;
+    println!(
+        "stored {stored:.6} kg, expelled {expelled:.6} kg, off by {:.3} %",
+        100.0 * off
+    );
+    assert!(off.abs() <= 0.005, "off by {:.3} %", 100.0 * off);
+}
