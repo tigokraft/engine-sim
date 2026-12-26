@@ -2157,4 +2157,72 @@ mod tests {
             );
         }
     }
+
+    /// A fan of open rays, one per delay, each at unit gain.
+    fn fan_of(delays: &[f32]) -> Fan {
+        let mut fan = Fan {
+            free: false,
+            rays: [Ray::new(48_000.0); RAYS],
+            count: delays.len(),
+        };
+        for (ray, &delay) in fan.rays.iter_mut().zip(delays) {
+            ray.delay = delay;
+            ray.gain = 1.0;
+        }
+        fan
+    }
+
+    #[test]
+    fn each_rays_impulse_arrives_at_its_own_delay() {
+        let delays = [300.3, 360.8];
+        let mut fan = fan_of(&delays);
+        let mut line = DelayLine::with_max_delay(512);
+        let out: Vec<f32> = (0..512)
+            .map(|n| {
+                line.push(if n == 0 { 1.0 } else { 0.0 });
+                fan.read(&line, false, false)
+            })
+            .collect();
+        for delay in delays {
+            // The sample just pushed is one sample back, so a delay of `d`
+            // arrives `d - 1` samples after it went in.
+            let want = delay - 1.0;
+            let near = (want as usize - 20)..(want as usize + 20);
+            let peak = near
+                .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+                .unwrap();
+            assert!(
+                (peak as f32 - want).abs() <= 1.0,
+                "ray of {delay} samples peaked at {peak}, not near {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fan_is_the_sum_of_its_rays_each_on_its_own_line() {
+        let delays = [40.3, 61.8, 97.1, 150.6, 233.4];
+        let mut fan = fan_of(&delays);
+        let mut line = DelayLine::with_max_delay(512);
+        let mut alone: Vec<(Fan, DelayLine)> = delays
+            .iter()
+            .map(|&d| (fan_of(&[d]), DelayLine::with_max_delay(512)))
+            .collect();
+        for n in 0..4_000 {
+            let t = n as f32;
+            let x = (t * 0.37).sin() + 0.5 * (t * 1.91).sin();
+            line.push(x);
+            // Both add the rays in the same order from zero, so the sums are
+            // the same to the last bit.
+            let mut want = 0.0;
+            for (i, (single, own)) in alone.iter_mut().enumerate() {
+                let delay = delays[i] + 3.0 * (t * 0.003 * (i + 1) as f32).sin();
+                fan.rays[i].delay = delay;
+                single.rays[0].delay = delay;
+                own.push(x);
+                want += single.read(own, false, false);
+            }
+            let got = fan.read(&line, false, false);
+            assert_eq!(got, want, "sample {n}");
+        }
+    }
 }
