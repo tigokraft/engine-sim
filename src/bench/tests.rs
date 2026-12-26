@@ -1224,7 +1224,7 @@ fn a_cold_engine_idles_above_a_warm_one_and_converges() {
         preset.idle
     );
     assert!(
-        (driveline.rpm - preset.idle).abs() < 120.0,
+        (driveline.rpm - preset.idle).abs() <= band,
         "converged to {:.0} rpm rather than the {:.0} rpm it idles at warm",
         driveline.rpm,
         preset.idle
