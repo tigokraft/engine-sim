@@ -2701,3 +2701,26 @@ fn the_masters_knock_is_ignored_when_solved_cylinders_report() {
     }
     assert!(knocked, "the master stopped knocking");
 }
+
+/// Bernoulli by hand: 150 kPa of gas at 1150 K with R = 287 is 0.4545 kg/m^3,
+/// and 0.7 * 42.66 cm^2 * sqrt(2 * 48675 Pa * 0.4545) is 0.628 kg/s. Through
+/// one 16 cm^2 primary it would be 0.236.
+#[test]
+fn a_bank_vents_through_its_collectors_outlet() {
+    let gas = GasProperties::default();
+    let mut manifold =
+        ExhaustManifold::new(0.8, 16.0e-4, 42.66e-4, 24, 4.0e-3, 101_325.0, 1150.0, &gas);
+    manifold.plenum = Plenum::new(4.0e-3, 150_000.0, 1150.0, 287.0, 1.33);
+    approx(manifold.tailpipe_flow(1e-6), 0.628, 0.001);
+}
+
+/// The LS7's 3 inch merge collector: 73.7 mm inside, 42.7 cm^2.
+#[test]
+fn each_ls7_bank_outlet_has_the_collectors_area() {
+    let preset = crate::bench::EnginePreset::from_file("engines/ls7_big_cam.toml").unwrap();
+    let block = preset.block(Environment::default());
+    assert_eq!(block.exhaust_banks.len(), 2);
+    for bank in &block.exhaust_banks {
+        approx(bank.outlet_area * 1e4, 42.7, 0.05);
+    }
+}

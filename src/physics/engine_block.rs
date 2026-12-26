@@ -1236,6 +1236,8 @@ pub struct ExhaustManifold {
     pub plenum: Plenum,
     /// Segmented primary runner.
     pub pipe: AcousticPipe,
+    /// Area of the collector's outlet, which the whole bank vents through [m^2].
+    pub outlet_area: f64,
     /// Switching rule.
     pub transit: ManifoldTransit,
     /// Which model is currently live.
@@ -1247,10 +1249,12 @@ pub struct ExhaustManifold {
 }
 
 impl ExhaustManifold {
-    /// A bank manifold sized from a runner length, area and collector volume.
+    /// A bank manifold sized from a runner length and area, the collector's
+    /// outlet area and its volume.
     pub fn new(
         runner_length: f64,
         runner_area: f64,
+        outlet_area: f64,
         segments: usize,
         collector_volume: f64,
         ambient_pressure: f64,
@@ -1266,6 +1270,7 @@ impl ExhaustManifold {
                 gas.gamma_burned,
             ),
             pipe: AcousticPipe::new(runner_length, runner_area, segments),
+            outlet_area,
             transit: ManifoldTransit::default(),
             mode: ManifoldMode::Plenum,
             ambient_pressure,
@@ -1355,9 +1360,9 @@ impl ExhaustManifold {
             return 0.0;
         }
         let density = self.plenum.mass / self.plenum.volume;
-        // Bernoulli through the tailpipe area, taken as the runner area, rate
-        // limited so the collector cannot be pumped below ambient in one step.
-        let bernoulli = self.pipe.area * 0.7 * (2.0 * excess * density).sqrt();
+        // Bernoulli through the collector's outlet, rate limited so the
+        // collector cannot be pumped below ambient in one step.
+        let bernoulli = self.outlet_area * 0.7 * (2.0 * excess * density).sqrt();
         bernoulli.min(self.plenum.rate_limit(self.ambient_pressure, dt))
     }
 }
@@ -1684,6 +1689,7 @@ impl EngineBlock {
                 ExhaustManifold::new(
                     runner_length,
                     runner_area,
+                    exhaust.collector.outlet_area,
                     24,
                     collector,
                     environment.pressure,
@@ -1837,6 +1843,7 @@ impl EngineBlock {
                 ExhaustManifold::new(
                     runner_length,
                     runner_area,
+                    self.exhaust.collector.outlet_area,
                     24,
                     collector,
                     self.environment.pressure,
