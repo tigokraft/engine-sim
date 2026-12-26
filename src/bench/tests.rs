@@ -2310,6 +2310,42 @@ fn a_warm_engine_idles_on_its_target() {
     }
 }
 
+/// What the cylinders push back up the intake and draw in again is burned gas,
+/// so at a steady idle there is fuel only for the air the plate lets in:
+/// `AFR / (1 + AFR)` of that air's worth, the charge being air and fuel.
+///
+/// The 1 % is a fault detector, not a claim of accuracy: the smallest fault the
+/// account had before gave 1.07 of it. What is left inside it has to shrink with
+/// the solver's step, as a truncation error does and a missing account does not.
+#[test]
+fn an_idle_is_fuelled_only_for_the_air_it_lets_in() {
+    let preset = EnginePreset::ferrari_458_gt3();
+    let expected = preset.model.air_fuel_ratio / (1.0 + preset.model.air_fuel_ratio);
+    let ratio = |step: f64| {
+        let mut block = preset.block(Environment::default());
+        block.solver.budget.base_dtheta *= step;
+        block.solver.budget.max_dtheta *= step;
+        let mut driveline = Driveline::new(&preset);
+        last_five_seconds(&mut driveline, &mut block, 25.0);
+        let before = block.taken_in;
+        last_five_seconds(&mut driveline, &mut block, 20.0);
+        let air = block.taken_in[0] - before[0];
+        (block.taken_in[1] - before[1]) * block.model.air_fuel_ratio / air
+    };
+    let (full, half) = std::thread::scope(|s| {
+        let half = s.spawn(|| ratio(0.5));
+        (ratio(1.0), half.join().unwrap())
+    });
+    assert!(
+        (full / expected - 1.0).abs() <= 0.01,
+        "fuel for {full:.4} of the air against {expected:.4}"
+    );
+    assert!(
+        (half - expected).abs() < (full - expected).abs(),
+        "{full:.4} at the full step and {half:.4} at half of it against {expected:.4}"
+    );
+}
+
 #[test]
 fn a_big_single_starts_from_cold() {
     let preset = EnginePreset::big_single();

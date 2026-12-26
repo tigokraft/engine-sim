@@ -1627,6 +1627,10 @@ pub struct EngineBlock {
     motored: Option<Box<Motored>>,
     /// How each cylinder's current cycle differs from the solved one.
     pub scatter: CombustionScatter,
+    /// Air let in through the plate and fuel trapped in the cylinders since
+    /// the block was built [kg], for a test that sets one against the other.
+    #[cfg(test)]
+    pub(crate) taken_in: [f64; 2],
     /// Flow area of the idle valve at full travel [m^2], see [`idle_valve_area`].
     pub idle_valve_area: f64,
     /// Shut-plate clearance area over the plate bore area [-].
@@ -1752,6 +1756,8 @@ impl EngineBlock {
             ignition_cut: false,
             motored: None,
             scatter: CombustionScatter::default(),
+            #[cfg(test)]
+            taken_in: [0.0; 2],
             idle_valve_area: idle_valve_area(
                 model.geometry.displacement() * firing.len() as f64,
                 DEFAULT_IDLE_RPM,
@@ -3037,8 +3043,18 @@ impl EngineBlock {
             );
         }
 
+        #[cfg(test)]
+        let held = self.intake.mass;
         self.intake
             .advance(dt, self.throttle, &upstream, &intake_draws);
+        #[cfg(test)]
+        {
+            // The draws are held over the step, so what came through the plate
+            // is what the plenum gained and the cylinders took.
+            let cycles = rpm.abs() / 120.0 * dt;
+            self.taken_in[0] += self.intake.mass - held + dt * (forward_flow + reversion_flow);
+            self.taken_in[1] += self.master.latch.fuel_mass * self.firing.len() as f64 * cycles;
+        }
     }
 
     /// Sums torque over the cylinders and packages the frame's telemetry.
