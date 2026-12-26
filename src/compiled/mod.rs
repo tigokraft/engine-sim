@@ -2,6 +2,7 @@
 //! that playing an engine does not mean solving it.
 //!
 //! [`format`] is the file: its layout, and every reason to refuse one.
+//! [`key`] is what makes a file stale.
 //!
 //! # Channel names
 //!
@@ -24,3 +25,4 @@
 //! at most -88 dB in any octave.
 
 pub mod format;
+pub mod key;
