@@ -419,7 +419,6 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
     let grid = Grid {
         cell_length: file.header.settings.cell_length,
         cfl: file.header.settings.cfl,
-        ..Grid::default()
     };
     let (direct, direct_firing) = RenderPlan::new(&preset, &script)
         .with_induction(preset.induction)
