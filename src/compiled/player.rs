@@ -61,7 +61,7 @@ pub enum PlayError {
     Layout(&'static str),
     /// A value a mouth's radiator is built or tuned from that is none: an
     /// area, density or sound speed that is not above 0 and finite, or an
-    /// excess temperature that is not finite.
+    /// excess temperature or volume flow that is not finite.
     Mouth(String),
 }
 
@@ -337,9 +337,13 @@ impl Channels<'_> {
                         Err(PlayError::Mouth(format!("{side}{i}.{signal}")))
                     }
                 };
+                let volume_flow = take("volume_flow", Rate::Angle)?;
+                if !volume_flow.iter().all(|x| x.is_finite()) {
+                    return Err(PlayError::Mouth(format!("{side}{i}.volume_flow")));
+                }
                 Ok(Mouth {
                     area,
-                    volume_flow: take("volume_flow", Rate::Angle)?,
+                    volume_flow,
                     density: gas("density", &above)?,
                     sound_speed: gas("sound_speed", &above)?,
                     // Nothing or less where the mouth draws the air outside.
@@ -1079,12 +1083,17 @@ mod tests {
                 assert_eq!(changed(&|f| set(f, name, bad as f32)), refused(name));
             }
         }
-        for bad in [f32::NAN, f32::NEG_INFINITY] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(
                 changed(&|f| set(f, "exhaust1.excess", bad)),
                 refused("exhaust1.excess")
             );
+            for name in ["exhaust1.volume_flow", "intake0.volume_flow"] {
+                assert_eq!(changed(&|f| set(f, name, bad)), refused(name));
+            }
         }
+        // Air drawn in.
+        assert_eq!(changed(&|f| set(f, "exhaust1.volume_flow", -0.5)), Ok(()));
         // Gas as cold as the air outside, or colder.
         for excess in [0.0, -5.0] {
             assert_eq!(changed(&|f| set(f, "intake0.excess", excess)), Ok(()));
