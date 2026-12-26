@@ -17,7 +17,8 @@
 //! - `--idle` — no pull: the engine idles by itself and, once its speed has
 //!   settled, `--seconds` of it are recorded; not with `--from` or `--to`
 //! - `--start` — no pull: the engine is cranked from cold and left to itself
-//!   for `--seconds` (default 30), with the pedal as `--blip` says
+//!   for `--seconds` (default 30), with the pedal as `--blip` says. Ends in an
+//!   error, its files written, if the engine is not running by then
 //! - `--blip AT,SECONDS,OPENING` — with `--start`, the pedal down to OPENING
 //!   (0 to 1) from AT for SECONDS; any number of them
 //! - `--speed-csv FILE` — with `--start`, speed, pedal and starter each frame
@@ -47,7 +48,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 
 use rust_engine_sim::analysis::render::{
-    Blip, IdleRender, RenderPlan, StartRender, StartTimeline, PHYSICS_HZ,
+    start_failure, Blip, IdleRender, RenderPlan, StartRender, StartTimeline, PHYSICS_HZ,
 };
 use rust_engine_sim::analysis::render_config::{ExhaustChoice, RenderConfig};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
@@ -348,6 +349,7 @@ fn main() -> Result<()> {
     let started = Instant::now();
     // When silence starts to count as a dropout, where the key decides it.
     let mut heard_from = None;
+    let mut failed_start = None;
     let mut render = if start {
         let started = plan
             .render_start(&StartTimeline {
@@ -360,6 +362,7 @@ fn main() -> Result<()> {
             write_speeds(&started, path)?;
         }
         heard_from = Some(started.heard_from);
+        failed_start = start_failure(preset.name, &started.frames);
         started.render
     } else if idle {
         let idled = plan
@@ -409,6 +412,10 @@ fn main() -> Result<()> {
             "note              largest step between samples {:.2} of full scale",
             report.max_slew
         );
+    }
+    // Ahead of the checks on the audio: a start that failed is silent in places.
+    if let Some(message) = failed_start {
+        bail!("{message}");
     }
     if report.non_finite > 0 || report.silent_blocks > 0 {
         bail!("the render failed its continuity checks: {report:?}");

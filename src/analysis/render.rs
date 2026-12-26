@@ -1241,6 +1241,29 @@ pub struct StartFrame {
     pub cranking: bool,
 }
 
+/// What to tell the user of a start that ends with `engine` not running by
+/// itself: the pinion still in mesh, or the crank below [`STALL_RPM`] after it
+/// came out. `None` of one that runs.
+#[must_use]
+pub fn start_failure(engine: &str, frames: &[StartFrame]) -> Option<String> {
+    let last = frames.last()?;
+    let seconds = |count: usize| count as f64 / PHYSICS_HZ;
+    let happened = if last.cranking {
+        format!("still cranking at {:.1} s", seconds(frames.len()))
+    } else if last.rpm < STALL_RPM {
+        let ran = frames
+            .iter()
+            .rposition(|f| f.rpm >= STALL_RPM)
+            .map_or(0, |i| i + 1);
+        format!("stopped after {:.1} s", seconds(ran))
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{engine} did not start: {happened}; the files written hold a failed start"
+    ))
+}
+
 /// A start from cold, and what followed.
 #[derive(Debug, Clone)]
 pub struct StartRender {
@@ -1645,6 +1668,39 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_ends_without_a_running_engine_says_so() {
+        // Over before any starter has had time to start anything.
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let start = idling(&preset, &script)
+            .render_start(&StartTimeline {
+                seconds: 1.0,
+                key_on: 0.5,
+                blips: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            start_failure("four", &start.frames).unwrap(),
+            "four did not start: still cranking at 1.0 s; the files written hold a failed start"
+        );
+        // Let go by the starter, a second of running, then at rest.
+        let frame = |rpm| StartFrame {
+            rpm,
+            throttle: 0.0,
+            cranking: false,
+        };
+        let second = PHYSICS_HZ as usize;
+        let mut frames = vec![frame(900.0); second];
+        assert_eq!(start_failure("four", &frames), None);
+        frames.resize(2 * second, frame(0.0));
+        let said = start_failure("four", &frames).unwrap();
+        assert!(
+            said.contains("four did not start: stopped after 1.0 s"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn an_engine_its_starter_cannot_turn_is_an_error() {
         let mut preset = EnginePreset::inline_four();
         // Friction no motor gets past.
@@ -1795,6 +1851,7 @@ mod tests {
         println!("released at {released}, slowest {slowest:.0}, then {idle:.0} rpm");
         assert!(slowest > STALL_RPM, "{slowest} rpm");
         assert!(start.render.samples.iter().all(|s| s.is_finite()));
+        assert_eq!(start_failure("LS7", &start.frames), None);
     }
 
     #[test]
