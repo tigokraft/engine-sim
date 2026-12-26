@@ -3,6 +3,7 @@
 //!
 //! [`format`] is the file: its layout, and every reason to refuse one.
 //! [`key`] is what makes a file stale.
+//! [`settings`] is how finely an engine is solved for one.
 //!
 //! # Channel names
 //!
@@ -26,3 +27,4 @@
 
 pub mod format;
 pub mod key;
+pub mod settings;
