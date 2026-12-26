@@ -14,6 +14,28 @@
 //! The two runs do not solve the same cycles, so they are compared by level:
 //! in each octave, at each engine order and in total. What a level may differ
 //! by is read off the solved engine alone, before the file is played.
+//!
+//! # When to run it
+//!
+//! Before merging a change to the recorder, the player, the radiators or the
+//! solver, and before a release.
+//!
+//! # What a miss means
+//!
+//! One run judges some hundreds of levels, so a level may miss by chance. The
+//! rule, fixed before the second run was made:
+//!
+//! > Limits and gated signals stay unchanged. More than 10 misses fails.
+//! > Otherwise repeat T3 once with a file recorded from later cycles and later
+//! > direct segments, sharing no cycles with the first run, and limits
+//! > recomputed from them. T3 fails if any level that missed the first time
+//! > misses again with the same sign, or is no longer gated. New misses are
+//! > reported, not retested. No third run.
+//!
+//! T3 is this comparison. The test itself fails on any miss; the rule is
+//! applied to what it prints. The repeat takes a file compiled with `--settle`
+//! past every cycle of the first run, and `T3_LEAD`, the seconds of the solved
+//! engine dropped before its segments, past the file's cycles.
 
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
