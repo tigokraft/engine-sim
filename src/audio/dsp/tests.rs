@@ -3534,6 +3534,7 @@ mod unheard_inputs {
                 mouth = Some(path.mouths().0 > 0);
                 for synth in &mut synths {
                     synth.set_engine_path(path.clone());
+                    assert_eq!(synth.runner_round_trip_seconds(0), None, "{name}");
                 }
             }
             if leg.doing == Doing::Reset {
