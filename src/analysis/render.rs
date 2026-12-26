@@ -16,6 +16,7 @@ use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
 use crate::audio::gas_path::{CycleSpeed, EnginePath, GasPath, IntakePath};
+use crate::audio::propagation::distance;
 use crate::audio::{EngineControls, Induction, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset, STALL_RPM};
 use crate::environment::Environment;
@@ -53,6 +54,10 @@ pub const PRIME_STEPS: usize = 600;
 /// while it idles into the first analysis, so the opening half-second would
 /// otherwise read as a dropout.
 const CONTINUITY_LEAD_IN: f64 = 0.5;
+
+/// Speed sound is taken to travel at when saying how soon a key can be heard
+/// [m/s], and the time allowed on top of its flight [s].
+const HEARD: (f64, f64) = (340.0, 0.05);
 
 // ---------------------------------------------------------------------------
 // What to render
@@ -459,6 +464,11 @@ impl Render {
     pub fn continuity(&self) -> Continuity {
         analyse(&self.samples, self.channels, self.sample_rate)
     }
+
+    /// [`Self::continuity`], with silent blocks counted from `from` seconds.
+    pub fn continuity_from(&self, from: f64) -> Continuity {
+        analyse_from(&self.samples, self.channels, self.sample_rate, from)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +531,12 @@ impl Continuity {
 
 /// Measures the things that distinguish clean output from a glitchy one.
 pub fn analyse(samples: &[f32], channels: usize, sample_rate: f64) -> Continuity {
+    analyse_from(samples, channels, sample_rate, CONTINUITY_LEAD_IN)
+}
+
+/// [`analyse`], with silent blocks counted from `from` seconds. Everything else
+/// is measured over the whole buffer.
+pub fn analyse_from(samples: &[f32], channels: usize, sample_rate: f64, from: f64) -> Continuity {
     let channels = channels.max(1);
     let mut peak = 0.0f32;
     let mut energy = 0.0f64;
@@ -550,7 +566,7 @@ pub fn analyse(samples: &[f32], channels: usize, sample_rate: f64) -> Continuity
 
     // A dropout is a run of samples the synth failed to fill.
     let block = 256 * channels;
-    let skip = (CONTINUITY_LEAD_IN * sample_rate) as usize * channels;
+    let skip = (from * sample_rate) as usize * channels;
     let silent_blocks = samples[skip.min(samples.len())..]
         .chunks(block)
         .filter(|c| c.len() == block && c.iter().all(|s| s.abs() < 1e-7))
@@ -1231,9 +1247,26 @@ pub struct StartRender {
     pub render: Render,
     /// One a physics frame, [`PHYSICS_HZ`] a second.
     pub frames: Vec<StartFrame>,
+    /// Time before which the listener cannot have heard the key [s], so that
+    /// silence is no dropout.
+    pub heard_from: f64,
 }
 
 impl RenderPlan<'_> {
+    /// Time the first sound of a key turned at `key_on` can have reached the
+    /// listener by [s].
+    fn heard_from(&self, key_on: f64) -> f64 {
+        let apertures = &self.preset.aperture_positions;
+        let ears = self.preset.listening.position.point(apertures);
+        let nearest = apertures
+            .tailpipes
+            .iter()
+            .chain([&apertures.intake, &apertures.block])
+            .map(|p| distance(ears, p.map(|v| v as f32)))
+            .fold(f32::INFINITY, f32::min);
+        key_on + f64::from(nearest) / HEARD.0 + HEARD.1
+    }
+
     /// Cranks the cold engine from rest and records everything `timeline` says.
     /// The crank is free throughout, so every speed is the solved engine's; the
     /// block model meters fuel, spark and idle air, and says what the friction
@@ -1315,6 +1348,7 @@ impl RenderPlan<'_> {
                 },
             },
             frames,
+            heard_from: self.heard_from(timeline.key_on),
         })
     }
 }
@@ -1595,6 +1629,19 @@ mod tests {
             dry(&idle);
         }
         panic!("the crank never turned {SYNC_DEGREES} degrees");
+    }
+
+    #[test]
+    fn silence_is_counted_from_when_the_key_can_be_heard() {
+        let rate = 48_000.0;
+        let mut tone: Vec<f32> = (0..48_000)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        // Silent from 0.7 to 0.8 s, and before 0.5 s: (38400 - 28800) / 256
+        // blocks from 0.6 s, of which the gap fills 18.
+        tone[..24_000].fill(0.0);
+        tone[33_600..38_400].fill(0.0);
+        assert_eq!(analyse_from(&tone, 1, rate, 0.6).silent_blocks, 18);
     }
 
     #[test]

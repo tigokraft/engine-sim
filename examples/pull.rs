@@ -346,6 +346,8 @@ fn main() -> Result<()> {
     }
 
     let started = Instant::now();
+    // When silence starts to count as a dropout, where the key decides it.
+    let mut heard_from = None;
     let mut render = if start {
         let started = plan
             .render_start(&StartTimeline {
@@ -357,6 +359,7 @@ fn main() -> Result<()> {
         if let Some(path) = &speed_csv {
             write_speeds(&started, path)?;
         }
+        heard_from = Some(started.heard_from);
         started.render
     } else if idle {
         let idled = plan
@@ -379,7 +382,10 @@ fn main() -> Result<()> {
         let files = render.stems.len() + usize::from(!render.pre_nonlinear_mix.is_empty());
         println!("stems             {dir} ({files} files)");
     }
-    let report = render.continuity();
+    let report = match heard_from {
+        Some(from) => render.continuity_from(from),
+        None => render.continuity(),
+    };
 
     println!("file              {out}");
     println!("audio             {:.2} s", render.seconds());
