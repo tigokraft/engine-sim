@@ -2306,6 +2306,36 @@ mod tests {
     }
 
     #[test]
+    fn a_ray_back_in_its_slot_does_not_keep_its_old_state() {
+        let fs = 48_000.0;
+        let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
+        let mut shadow = Shadow::new(CarBody::default(), aperture, false, fs);
+        let mut line = DelayLine::with_max_delay(4_096);
+        let mut next = 0;
+        let solve = |shadow: &mut Shadow, y: f32| {
+            let ears = [[0.2, y, 0.8], [0.4, y, 0.8]];
+            shadow.solve(aperture.position, ears, true, fs, 0.0, [4_000.0; 2]);
+        };
+        solve(&mut shadow, -4.0);
+        for now in 0..2_000 {
+            push_tone(&mut line, &mut next, now);
+            shadow.fans[0][0].read(&line, false, false);
+        }
+        let used = shadow.fans[0][0].count;
+        // Inside the car there are no rays; back at the same place they have
+        // the same delays as before.
+        solve(&mut shadow, 0.0);
+        assert_eq!(shadow.fans[0][0].count, 0);
+        solve(&mut shadow, -4.0);
+        assert_eq!(shadow.fans[0][0].count, used);
+        // Half a period on from the last read.
+        let now = 1_999 + 24 + 20 * 48;
+        push_tone(&mut line, &mut next, now);
+        let back = miss(&mut shadow.fans[0][0], &line, now);
+        assert!(back < SETTLED, "back: {back}");
+    }
+
+    #[test]
     fn the_straight_line_stays_current_behind_the_body() {
         let fs = 48_000.0;
         let aperture = Aperture::new([0.0, 1.5, 0.6], 0.003, [0.0, -1.0, 0.0]);
