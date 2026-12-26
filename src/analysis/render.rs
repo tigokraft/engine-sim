@@ -1509,6 +1509,38 @@ mod tests {
     }
 
     #[test]
+    fn no_fuel_is_injected_until_the_crank_turns() {
+        use crate::physics::control::CRANK_SYNC_RPM;
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        let dry = |idle: &Idle| {
+            assert!(idle.block.model.fuel_cut);
+            assert_eq!(idle.block.ecu.wall_film, 0.0);
+            assert_eq!(idle.block.ecu.fuel_delivery, 0.0);
+        };
+        for _ in 0..(1.5 * PHYSICS_HZ) as usize {
+            idle.frame();
+            dry(&idle);
+        }
+        idle.starter.engage();
+        idle.synth
+            .engine_path_mut()
+            .expect("fitted")
+            .set_rpm(PINION_RPM);
+        for _ in 0..(3.0 * PHYSICS_HZ) as usize {
+            let rpm = idle.rpm();
+            idle.frame();
+            if rpm >= CRANK_SYNC_RPM {
+                assert!(idle.block.ecu.wall_film > 0.0);
+                return;
+            }
+            dry(&idle);
+        }
+        panic!("the crank never reached {CRANK_SYNC_RPM} rpm");
+    }
+
+    #[test]
     fn a_cold_engine_starts_from_rest_and_idles() {
         let start = started(6.0, Vec::new());
         let before = &start.frames[..(0.5 * PHYSICS_HZ) as usize];
