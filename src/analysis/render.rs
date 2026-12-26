@@ -19,6 +19,8 @@ use crate::audio::gas_path::{CycleSpeed, EnginePath, GasPath, IntakePath};
 use crate::audio::propagation::distance;
 use crate::audio::{EngineControls, Induction, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset, STALL_RPM};
+use crate::compiled::format::{self, Compiled, FormatError};
+use crate::compiled::key::key;
 use crate::environment::Environment;
 use crate::physics::control::Starter;
 use crate::physics::engine_block::EngineBlock;
@@ -95,6 +97,35 @@ pub struct RenderPlan<'a> {
     pub car_around_engine: bool,
     /// Whether to capture per-source pre-nonlinear stems alongside the mix.
     pub stems: bool,
+    /// A compiled file and the point of it that stands in for the gas solver,
+    /// or `None` to solve. The script is still what drives the synth: a file
+    /// holds one speed and load, so it should ask for those.
+    pub compiled: Option<(&'a Compiled, usize)>,
+}
+
+/// The compiled file at `path`, refused unless it was made from `preset` as it
+/// now is, in the air of `environment`, by this solver.
+///
+/// # Errors
+///
+/// For a file that is stale, damaged, of another engine or air, or not a
+/// compiled file at all.
+pub fn read_compiled(
+    path: &Path,
+    preset: &EnginePreset,
+    environment: &Environment,
+) -> Result<Compiled, FormatError> {
+    format::read(path, |settings| key(preset, environment, settings))
+}
+
+/// What the engine's cylinders did in one physics step of a render.
+#[derive(Debug, Clone, Copy)]
+pub struct Firing {
+    /// The commanded spark, the mean of the cylinders [deg before firing top
+    /// dead centre]; `None` where there is no solved engine to command it.
+    pub spark: Option<f64>,
+    /// Knocks counted by all cylinders since the path was built.
+    pub knocks: u64,
 }
 
 impl<'a> RenderPlan<'a> {
@@ -112,6 +143,7 @@ impl<'a> RenderPlan<'a> {
             mix: (1.0, 1.0),
             car_around_engine: true,
             stems: false,
+            compiled: None,
         }
     }
 
@@ -124,6 +156,14 @@ impl<'a> RenderPlan<'a> {
     /// [`GasPath`] and, unboosted, [`IntakePath`].
     pub fn with_gas_exhaust(mut self, grid: Grid) -> Self {
         self.gas_exhaust = Some(grid);
+        self
+    }
+
+    /// Plays the exhaust, the intake and the walls from point `point` of
+    /// `file`, under the radiators [`Self::with_gas_exhaust`] solves for, which
+    /// this takes the place of.
+    pub fn with_compiled(mut self, file: &'a Compiled, point: usize) -> Self {
+        self.compiled = Some((file, point));
         self
     }
 
@@ -176,7 +216,12 @@ impl<'a> RenderPlan<'a> {
         config.car_around_engine = self.car_around_engine;
         let master_gain = config.master_gain;
         let mut synth = EngineSynth::new(config);
-        if let Some(grid) = self.gas_exhaust {
+        if let Some((file, point)) = self.compiled {
+            let mut path = EnginePath::compiled(block, self.sample_rate, file, point)?;
+            path.set_walls(self.walls);
+            path.prime(rpm);
+            synth.set_engine_path(path);
+        } else if let Some(grid) = self.gas_exhaust {
             match EnginePath::new(block, self.sample_rate, grid) {
                 Ok(mut path) => {
                     path.set_walls(self.walls);
@@ -214,8 +259,19 @@ impl<'a> RenderPlan<'a> {
         Ok(self.render_with_block()?.0)
     }
 
+    /// [`Self::render`], and what the cylinders did in each physics step of it,
+    /// empty without a coupled engine.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::render`].
+    pub fn render_firing(&self) -> Result<(Render, Vec<Firing>)> {
+        let (render, _, firing) = self.render_with_block()?;
+        Ok((render, firing))
+    }
+
     /// [`Self::render`], and the block it drove, as the script left it.
-    fn render_with_block(&self) -> Result<(Render, EngineBlock)> {
+    fn render_with_block(&self) -> Result<(Render, EngineBlock, Vec<Firing>)> {
         let dt = 1.0 / PHYSICS_HZ;
         let mut block = self.preset.block(self.environment);
 
@@ -268,6 +324,7 @@ impl<'a> RenderPlan<'a> {
 
         let started = Instant::now();
         let mut synth_seconds = 0.0f64;
+        let mut firing = Vec::new();
 
         for step in 0..steps {
             let (rpm, controls) = self.script.at(step as f64 * dt);
@@ -300,6 +357,12 @@ impl<'a> RenderPlan<'a> {
             synth_seconds += entered.elapsed().as_secs_f64();
 
             samples.extend_from_slice(&chunk);
+            if let Some(path) = synth.engine_path() {
+                firing.push(Firing {
+                    spark: path.engine().map(mean_spark),
+                    knocks: path.knocks().iter().sum(),
+                });
+            }
         }
         let wall_seconds = started.elapsed().as_secs_f64();
         if let Some(error) = synth.gas_exhaust_failure() {
@@ -323,8 +386,19 @@ impl<'a> RenderPlan<'a> {
             stems: stem_names.into_iter().zip(stem_buffers).collect(),
             pre_nonlinear_mix,
         };
-        Ok((render, block))
+        Ok((render, block, firing))
     }
+}
+
+/// The commanded spark of `engine`'s cylinders [deg before firing top dead
+/// centre].
+fn mean_spark(engine: &GasEngine) -> f64 {
+    let cylinders = engine.cylinders();
+    let sum: f64 = cylinders
+        .iter()
+        .map(|c| 360.0 - c.model().combustion.commanded_angle().to_degrees())
+        .sum();
+    sum / cylinders.len() as f64
 }
 
 // ---------------------------------------------------------------------------
@@ -857,7 +931,8 @@ impl Idle {
         synth
             .engine_path_mut()
             .expect("an engine with cylinders has the coupled path")
-            .set_free(preset.inertia);
+            .set_free(preset.inertia)
+            .expect("the render's path is solved");
         let source = SnapshotSource::with_induction(&block, plan.induction);
         let frames = (f64::from(plan.sample_rate) / PHYSICS_HZ).round() as usize;
         Ok(Self {
@@ -879,7 +954,8 @@ impl Idle {
     }
 
     fn engine(&self) -> &GasEngine {
-        self.synth.engine_path().expect("fitted").engine()
+        let path = self.synth.engine_path().expect("fitted");
+        path.engine().expect("the render's path is solved")
     }
 
     /// The solved speed [rev/min].
@@ -944,8 +1020,12 @@ impl Idle {
         if lit {
             self.starter.update(rpm, dt);
         }
-        if let Some(path) = self.synth.engine_path_mut() {
-            path.set_resisting_torque(torque);
+        if let Some(engine) = self
+            .synth
+            .engine_path_mut()
+            .and_then(EnginePath::engine_mut)
+        {
+            engine.set_resisting_torque(torque);
         }
         if self.capture {
             self.synth.render_with_stems(
@@ -1114,7 +1194,7 @@ impl RenderPlan<'_> {
             samples.extend_from_slice(&idle.chunk);
             speeds.push(idle.rpm());
             bypass += idle.block.idle_bypass;
-            let engine = idle.synth.engine_path().expect("fitted").engine();
+            let engine = idle.engine();
             for (i, (into, cylinder)) in gathered.iter_mut().zip(engine.cylinders()).enumerate() {
                 into.retard += idle.block.ecu.cylinder_knock_retard[i];
                 let angle = cylinder.model().combustion.commanded_angle();
@@ -2026,7 +2106,7 @@ mod tests {
         let mut preset = EnginePreset::inline_four();
         preset.model.knock.octane_number = 40.0;
         let script = RenderScript::new("knock", "knock", vec![Segment::hold(0.5, 4000.0, 1.0)]);
-        let (_, block) = idling(&preset, &script).render_with_block().unwrap();
+        let (_, block, _) = idling(&preset, &script).render_with_block().unwrap();
         // Only a report puts a cylinder on a spark of its own.
         assert!(block.cylinder_spark_angle(0).is_some(), "no knock reported");
         let retard = block.ecu.cylinder_knock_retard;

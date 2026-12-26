@@ -4882,12 +4882,12 @@ impl EngineSynth {
             }
             // A cylinder that has counted a knock strikes the voice in it, as
             // hard as its own integral went.
-            let cylinders = path.engine().cylinders();
-            for (i, (heard, cylinder)) in self.heard_knocks.iter_mut().zip(cylinders).enumerate() {
-                if cylinder.knocks() != *heard {
-                    *heard = cylinder.knocks();
-                    self.knock
-                        .set_intensity(cylinder.knock_intensity().min(50.0) as f32);
+            let cylinders = path.cylinder_pressures().len();
+            for (i, heard) in self.heard_knocks.iter_mut().enumerate().take(cylinders) {
+                let (knocks, intensity) = path.knock(i);
+                if knocks != *heard {
+                    *heard = knocks;
+                    self.knock.set_intensity(intensity.min(50.0) as f32);
                     self.knock.trigger();
                     self.knocking = i;
                 }
@@ -5177,7 +5177,7 @@ impl EngineSynth {
         if intake > 0 {
             assert_eq!(intake, self.intake_mouths.len(), "intake mouths");
         }
-        self.cycle_hz.snap((path.engine().rpm() / 120.0) as f32);
+        self.cycle_hz.snap((path.rpm() / 120.0) as f32);
         self.phase_fixed = (path.crank_phase() * f64::from(PHASE_ONE)) as u32;
         self.block_gain = BLOCK_PASCALS;
         let pascals = self.intake_network.pascals(self.config.sample_rate);

@@ -1,0 +1,38 @@
+# Quality presets for compiling an engine (examples/compile.rs).
+#
+# These are proposals. None of them has been validated, against measurement or
+# against each other.
+#
+# cell_length    cells of the gas solver [m]
+# cfl            the solver's time step as a share of its stability limit [-]
+# settle_cycles  engine cycles run, after priming, before recording
+# min_cycles     fewest cycles in a point's loop
+# seconds        shortest loop in time; a point stores one cycle more
+
+[draft]
+cell_length = 0.020
+cfl = 0.8
+settle_cycles = 20
+min_cycles = 64
+seconds = 2.0
+
+[standard]
+cell_length = 0.010
+cfl = 0.8
+settle_cycles = 20
+min_cycles = 64
+seconds = 2.0
+
+[high]
+cell_length = 0.005
+cfl = 0.8
+settle_cycles = 20
+min_cycles = 64
+seconds = 2.0
+
+[reference]
+cell_length = 0.0025
+cfl = 0.8
+settle_cycles = 20
+min_cycles = 64
+seconds = 2.0

@@ -40,6 +40,17 @@
 //! at one level; a gain that would go over full scale is an error, and the file
 //! is written at the largest gain that fits.
 //!
+//! With `--compiled FILE`, a file made by `examples/compile.rs` from this
+//! engine, the file's one speed and throttle is held, once solved and once
+//! played from the file, through the same synth, air, surroundings and ear, at
+//! one gain for both. `--out NAME.wav` then writes `NAME_direct.wav`,
+//! `NAME_compiled.wav` and `NAME_ab.wav` (up to 4 s of the first, 0.3 s of
+//! silence, the same seconds of the second), and `--stems DIR` writes
+//! `DIR/direct` and `DIR/compiled`. The first 4 s of both are rendered and
+//! dropped, for the solved engine's knock retard to settle. `--seconds` is the
+//! length kept (default 8). The cell length is the file's, and a file of
+//! another engine, exhaust or solver is refused.
+//!
 //! The render time printed is the wall clock of the render alone, warming the
 //! engine up included and compiling the program not.
 
@@ -51,19 +62,22 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 
 use rust_engine_sim::analysis::render::{
-    start_failure, Blip, IdleRender, RenderPlan, StartRender, StartTimeline, PHYSICS_HZ,
+    read_compiled, start_failure, write_wav, Blip, Firing, IdleRender, Render, RenderPlan,
+    StartRender, StartTimeline, CHANNELS, OFFLINE_RATE, PHYSICS_HZ,
 };
 use rust_engine_sim::analysis::render_config::{ExhaustChoice, RenderConfig};
 use rust_engine_sim::analysis::script::{RenderScript, Segment};
 use rust_engine_sim::analysis::strip::{strip, Case};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, ListeningPosition};
 use rust_engine_sim::bench::EnginePreset;
+use rust_engine_sim::environment::Environment;
 use rust_engine_sim::physics::pipework::build::Grid;
 
 const USAGE: &str = "pull [<engine file>] [--config FILE] [--straight] [--seconds S] \
                      [--from RPM] [--to RPM] [--cell-mm L] [--out FILE] [--stems DIR] \
                      [--listen NAME|x,y,z] [--env NAME|FILE] [--gain-db DB] [--idle] \
-                     [--start] [--blip AT,SECONDS,OPENING]... [--speed-csv FILE]";
+                     [--start] [--blip AT,SECONDS,OPENING]... [--speed-csv FILE] \
+                     [--compiled FILE]";
 /// Seconds of silence before the key with `--start`.
 const KEY_ON: f64 = 0.5;
 /// Seconds held at the start speed before the ramp, and at the end speed after.
@@ -176,6 +190,149 @@ fn write_speeds(start: &StartRender, path: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("writing {path}"))
 }
 
+/// Seconds rendered ahead of what a comparison keeps.
+const LEAD: f64 = 4.0;
+/// Seconds of each side in the file that plays one after the other, the silence
+/// between them, and the fade at each cut [s].
+const AB: (f64, f64, f64) = (4.0, 0.3, 0.005);
+
+/// Drops the first `seconds` of a render, stems included.
+fn drop_start(render: &mut Render, seconds: f64) {
+    let samples = (seconds * render.sample_rate).round() as usize * render.channels;
+    let stems = render.stems.iter_mut().map(|(_, buffer)| buffer);
+    for buffer in stems.chain([&mut render.samples, &mut render.pre_nonlinear_mix]) {
+        buffer.drain(..samples.min(buffer.len()));
+    }
+}
+
+/// The mean spark and the knocks of each 2 s of `firing` after the lead.
+fn report_firing(side: &str, firing: &[Firing]) {
+    let steps = |seconds: f64| (seconds * PHYSICS_HZ).round() as usize;
+    let lead = steps(LEAD);
+    for (i, window) in firing[lead..].chunks_exact(steps(2.0)).enumerate() {
+        let before = firing[lead + i * steps(2.0) - 1].knocks;
+        let knocks = window[window.len() - 1].knocks - before;
+        let sparks: Vec<f64> = window.iter().filter_map(|f| f.spark).collect();
+        let spark = match sparks.len() {
+            0 => String::new(),
+            n => format!(
+                "mean spark {:.2} deg, ",
+                sparks.iter().sum::<f64>() / n as f64
+            ),
+        };
+        println!(
+            "{side:<9} {:>2}-{:<2} s       {spark}{knocks} knocks",
+            2 * i,
+            2 * i + 2
+        );
+    }
+}
+
+/// The two sides, one after the other with silence between them.
+fn one_after_the_other(direct: &[f32], compiled: &[f32]) -> Vec<f32> {
+    let frames = |seconds: f64| (seconds * f64::from(OFFLINE_RATE)).round() as usize;
+    let fade = frames(AB.2);
+    let part = |side: &[f32]| {
+        let mut part = side[..side.len().min(frames(AB.0) * CHANNELS)].to_vec();
+        let length = part.len() / CHANNELS;
+        for (i, frame) in part.chunks_mut(CHANNELS).enumerate() {
+            let gain = (i.min(length - 1 - i) as f32 / fade as f32).min(1.0);
+            frame.iter_mut().for_each(|sample| *sample *= gain);
+        }
+        part
+    };
+    let mut both = part(direct);
+    both.resize(both.len() + frames(AB.1) * CHANNELS, 0.0);
+    both.extend(part(compiled));
+    both
+}
+
+/// The point of the compiled file at `file`, solved and played, written beside
+/// `out`, both at one gain.
+fn compare(
+    preset: &EnginePreset,
+    file: &str,
+    seconds: f64,
+    out: &Path,
+    stems_dir: Option<&str>,
+    gain_db: Option<f64>,
+) -> Result<()> {
+    let environment = Environment::default();
+    let compiled = read_compiled(Path::new(file), preset, &environment)
+        .with_context(|| format!("{file} cannot stand in for {}", preset.name))?;
+    let point = compiled
+        .points
+        .first()
+        .with_context(|| format!("{file} holds no point"))?;
+    let settings = &compiled.header.settings;
+    let script = RenderScript::new(
+        "point",
+        "one operating point held",
+        vec![Segment::hold(LEAD + seconds, point.rpm, point.throttle)],
+    );
+    let plan = RenderPlan::new(preset, &script)
+        .with_induction(preset.induction)
+        .with_gain(RENDER_GAIN)
+        .with_stems(stems_dir.is_some());
+    let grid = Grid {
+        cell_length: settings.cell_length,
+        cfl: settings.cfl,
+    };
+    println!("engine            {}", preset.name);
+    println!(
+        "point             {:.0} rpm, throttle {}",
+        point.rpm, point.throttle
+    );
+    println!("surroundings      {:?}", preset.listening.environment);
+    println!("ear               {:?}", preset.listening.position);
+
+    let started = Instant::now();
+    let (mut played, played_firing) = plan.clone().with_compiled(&compiled, 0).render_firing()?;
+    println!("compiled render   {:.1} s", started.elapsed().as_secs_f64());
+    let started = Instant::now();
+    let (mut direct, direct_firing) = plan.with_gas_exhaust(grid).render_firing()?;
+    println!("direct render     {:.1} s", started.elapsed().as_secs_f64());
+    report_firing("direct", &direct_firing);
+    report_firing("compiled", &played_firing);
+
+    // One gain, from the louder of the two.
+    drop_start(&mut direct, LEAD);
+    drop_start(&mut played, LEAD);
+    let peak = direct
+        .samples
+        .iter()
+        .chain(&played.samples)
+        .fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    let room = -1.0 - 20.0 * (f64::from(peak) / RENDER_GAIN).log10();
+    let gain = gain_db.unwrap_or(room.min(0.0));
+    for (side, render) in [("direct", &mut direct), ("compiled", &mut played)] {
+        let applied = render.level(RENDER_GAIN, Some(gain));
+        if applied < gain {
+            bail!("--gain-db {gain} goes over full scale");
+        }
+        let report = render.continuity();
+        if report.non_finite > 0 || report.silent_blocks > 0 {
+            bail!("the {side} render failed its continuity checks: {report:?}");
+        }
+    }
+    println!("level             {gain:+.2} dB, both");
+
+    let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("pull");
+    let named = |side: &str| out.with_file_name(format!("{stem}_{side}.wav"));
+    let both = one_after_the_other(&direct.samples, &played.samples);
+    write_wav(&named("ab"), &both, CHANNELS as u16, OFFLINE_RATE as u32)?;
+    for (side, render) in [("direct", &direct), ("compiled", &played)] {
+        render.write_wav(&named(side))?;
+        if let Some(dir) = stems_dir {
+            render.write_stems(&Path::new(dir).join(side))?;
+        }
+    }
+    for side in ["direct", "compiled", "ab"] {
+        println!("file              {}", named(side).display());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut cli_engine: Option<String> = None;
     let mut cli_config: Option<String> = None;
@@ -193,6 +350,7 @@ fn main() -> Result<()> {
     let mut start = false;
     let mut blips: Vec<Blip> = Vec::new();
     let mut speed_csv: Option<String> = None;
+    let mut cli_compiled: Option<String> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -203,6 +361,7 @@ fn main() -> Result<()> {
             "--start" => start = true,
             "--blip" => blips.push(blip(&args.next().context("--blip needs a value")?)?),
             "--speed-csv" => speed_csv = Some(args.next().context("--speed-csv needs a file")?),
+            "--compiled" => cli_compiled = Some(args.next().context("--compiled needs a file")?),
             "--seconds" => cli_seconds = Some(number(&mut args, "--seconds", 0.5..=600.0)?),
             "--from" => cli_from = Some(number(&mut args, "--from", 100.0..=25_000.0)?),
             "--to" => cli_to = Some(number(&mut args, "--to", 100.0..=25_000.0)?),
@@ -224,6 +383,24 @@ fn main() -> Result<()> {
     }
     if idle && (cli_from.is_some() || cli_to.is_some() || cli_config.is_some()) {
         bail!("--idle takes neither --from, --to nor --config\nusage: {USAGE}");
+    }
+
+    if cli_compiled.is_some()
+        && (idle
+            || start
+            || !blips.is_empty()
+            || speed_csv.is_some()
+            || cli_straight
+            || cli_config.is_some()
+            || cli_from.is_some()
+            || cli_to.is_some()
+            || cli_cell_mm.is_some())
+    {
+        bail!(
+            "--compiled holds one steady speed and throttle, taken with the cells from the file: \
+             it takes neither --start, --blip, --speed-csv, --idle, --straight, --config, --from, \
+             --to nor --cell-mm\nusage: {USAGE}"
+        );
     }
 
     if start && (idle || cli_from.is_some() || cli_to.is_some() || cli_config.is_some()) {
@@ -280,6 +457,17 @@ fn main() -> Result<()> {
     }
     preset.listening = listening.clone();
     listening.listener(&preset.aperture_positions)?;
+
+    if let Some(file) = &cli_compiled {
+        return compare(
+            &preset,
+            file,
+            cli_seconds.unwrap_or(8.0),
+            Path::new(cli_out.as_deref().unwrap_or("pull.wav")),
+            cli_stems.as_deref(),
+            gain_db,
+        );
+    }
 
     let cell_mm = cli_cell_mm
         .or_else(|| config.as_ref().map(|c| c.cell_mm))

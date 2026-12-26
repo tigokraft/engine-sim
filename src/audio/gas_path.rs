@@ -22,10 +22,13 @@
 use std::f32::consts::TAU;
 
 use crate::audio::dsp::MAX_CYLINDERS;
+use crate::audio::gas_source::{GasSource, SolvedSource, Source};
 use crate::audio::radiation::{
     reference_transmission, Mouth, REFERENCE_DISTANCE, REFERENCE_MOUTH_RADIUS,
 };
 use crate::audio::wall_noise::WallVoice;
+use crate::compiled::format::Compiled;
+use crate::compiled::player::{CompiledSource, PlayError};
 use crate::physics::cylinder::CYCLE_ANGLE;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_duct::DuctError;
@@ -439,9 +442,6 @@ impl IntakePath {
 /// 850 rpm and at 7000; at 7000 they are after 12.
 const SETTLING_CYCLES: u64 = 20;
 
-/// Samples over which the solved crank closes on the synth's.
-const CRANK_SERVO: f64 = 32.0;
-
 /// What a free crank did over one engine cycle [rev/min].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CycleSpeed {
@@ -452,49 +452,17 @@ pub struct CycleSpeed {
     pub max_rpm: f64,
 }
 
-/// The speeds of a free crank, cycle by cycle.
-#[derive(Debug, Clone)]
-struct Speeds {
-    /// Cycles the engine had completed at the last sample.
-    cycles: u64,
-    /// Angle [rad] and time [s] the present cycle was first seen at; `None`
-    /// until one has been seen to begin.
-    begun: Option<(f64, f64)>,
-    slowest: f64,
-    fastest: f64,
-    done: Vec<CycleSpeed>,
-}
+/// A call that only a solved engine can answer, made of a path that has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotSolved;
 
-impl Speeds {
-    fn new(cycles: u64) -> Self {
-        Self {
-            cycles,
-            begun: None,
-            slowest: f64::INFINITY,
-            fastest: 0.0,
-            done: Vec::new(),
-        }
-    }
-
-    /// Takes the engine as it is after one more sample.
-    fn push(&mut self, engine: &GasEngine) {
-        if engine.cycles() != self.cycles {
-            self.cycles = engine.cycles();
-            if let Some((angle, time)) = self.begun {
-                let omega = (engine.angle() - angle) / (engine.time() - time);
-                self.done.push(CycleSpeed {
-                    mean_rpm: omega * 30.0 / std::f64::consts::PI,
-                    min_rpm: self.slowest,
-                    max_rpm: self.fastest,
-                });
-            }
-            self.begun = Some((engine.angle(), engine.time()));
-            (self.slowest, self.fastest) = (f64::INFINITY, 0.0);
-        }
-        self.slowest = self.slowest.min(engine.rpm());
-        self.fastest = self.fastest.max(engine.rpm());
+impl std::fmt::Display for NotSolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the path has no solved engine")
     }
 }
+
+impl std::error::Error for NotSolved {}
 
 /// The coupled engine and all its mouths: both sets of signals from one solve,
 /// every cylinder its own, and each cylinder's pressure for the block.
@@ -506,23 +474,17 @@ impl Speeds {
 /// is the other way round: the synth takes its crank from
 /// [`Self::next_phase`].
 ///
-/// Offline renders only: it is far from real time.
+/// Solving as it is heard is for offline renders only: it is far from real
+/// time. A path of [`Self::compiled`] plays a recording of such a solve under
+/// the same mouths and walls, and has no engine.
 #[derive(Debug, Clone)]
 pub struct EnginePath {
-    engine: GasEngine,
+    source: Source,
     tailpipes: Tailpipes,
     trumpets: Trumpets,
     walls: WallVoice,
     intake_flow: Vec<f64>,
     exhaust_flow: Vec<f64>,
-    /// Seconds a sample.
-    period: f64,
-    /// Samples taken from the engine, and the crank angle of the last one as
-    /// the synth has it [rad].
-    taken: u64,
-    target: f64,
-    /// `None` while the synth's crank is the master.
-    free: Option<Speeds>,
     failure: Option<DuctError>,
 }
 
@@ -534,97 +496,158 @@ impl EnginePath {
         let mut engine = GasEngine::new(block, f64::from(sample_rate), grid)?;
         engine.set_noise(true);
         engine.set_scatter(true);
-        let (intake, exhaust) = engine.mouths();
+        let source = Source::Solved(Box::new(SolvedSource::new(engine, sample_rate)));
+        Ok(Self::around(block, sample_rate, source))
+    }
+
+    /// Point `point` of `file` for the engine of `block`, heard at
+    /// `sample_rate`, at its start: see [`Self::prime`].
+    pub fn compiled(
+        block: &EngineBlock,
+        sample_rate: f32,
+        file: &Compiled,
+        point: usize,
+    ) -> Result<Self, PlayError> {
+        let source = CompiledSource::new(block, sample_rate, file, point)?;
+        Ok(Self::around(
+            block,
+            sample_rate,
+            Source::Compiled(Box::new(source)),
+        ))
+    }
+
+    /// The mouths and walls of `source`.
+    fn around(block: &EngineBlock, sample_rate: f32, source: Source) -> Self {
+        let (intake, exhaust) = source.mouths();
         let lip = |mouth: MouthState| (mouth.area, mouth.gas);
-        Ok(Self {
+        Self {
             walls: WallVoice::new(
-                engine.wall_groups(),
+                source.wall_groups(),
                 f64::from(sample_rate),
                 block.environment.pressure,
             ),
             tailpipes: Tailpipes::new(
                 block,
                 sample_rate,
-                (0..exhaust).map(|i| lip(engine.exhaust_mouth(i))),
+                (0..exhaust).map(|i| lip(source.exhaust_mouth(i))),
             ),
             trumpets: Trumpets::new(
                 block,
                 sample_rate,
-                (0..intake).map(|i| lip(engine.intake_mouth(i))),
+                (0..intake).map(|i| lip(source.intake_mouth(i))),
             ),
-            engine,
+            source,
             intake_flow: vec![0.0; intake],
             exhaust_flow: vec![0.0; exhaust],
-            period: 1.0 / f64::from(sample_rate),
-            taken: 0,
-            target: 0.0,
-            free: None,
             failure: None,
-        })
+        }
     }
 
     /// Runs the engine at `rpm` until it has settled, ending just past the
     /// start of a cycle. Once, before the first [`Self::step`]; the synth takes
     /// its crank from [`Self::crank_phase`].
+    ///
+    /// A compiled path takes no notice of `rpm`: it plays the last looped
+    /// cycle at the point's own pace to the end of the first pass, so that the
+    /// mouths and walls start in step, and counts its knocks from there.
     pub fn prime(&mut self, rpm: f64) {
-        self.engine.set_rpm(rpm);
+        match self.source {
+            Source::Solved(_) => self.prime_solved(rpm),
+            Source::Compiled(_) => self.prime_compiled(),
+        }
+    }
+
+    fn prime_solved(&mut self, rpm: f64) {
+        let Some(source) = self.solved_mut() else {
+            return;
+        };
+        source.engine.set_rpm(rpm);
         let end = SETTLING_CYCLES as f64 * CYCLE_ANGLE;
-        let turning = self.engine.rpm() > 0.0;
-        while turning && self.failure.is_none() && self.heard_angle() < end {
+        let turning = source.engine.rpm() > 0.0;
+        while turning
+            && self.failure.is_none()
+            && self.solved().is_some_and(|s| s.heard_angle() < end)
+        {
             // The mouths are run too, so that they start in step.
             self.sample();
-            if self.taken.is_multiple_of(64) {
+            if self.solved().is_some_and(|s| s.taken.is_multiple_of(64)) {
                 self.tune();
             }
         }
-        self.target = self.heard_angle();
+        if let Some(source) = self.solved_mut() {
+            source.target = source.heard_angle();
+        }
+    }
+
+    fn prime_compiled(&mut self) {
+        let Some(turned) = self.compiled_mut().map(|s| s.rewind()) else {
+            return;
+        };
+        let mut taken = 0_u64;
+        while self.compiled_mut().is_some_and(|s| !s.has_looped()) {
+            self.source.turn(turned);
+            self.sample();
+            taken += 1;
+            if taken.is_multiple_of(64) {
+                self.tune();
+            }
+        }
+        if let Some(source) = self.compiled_mut() {
+            source.forget_knocks();
+        }
+    }
+
+    /// Plays `source` from `position` [cycles] under the mouths and walls
+    /// this path has, its knock counts carried on from the old source's.
+    #[cfg(test)]
+    pub(crate) fn replace_source(&mut self, mut source: CompiledSource, position: f64) {
+        let cylinders = self.source.cylinder_pressures().len();
+        let knocked: Vec<_> = (0..cylinders).map(|c| self.source.knock(c)).collect();
+        source.continue_from(position, &knocked);
+        self.source = Source::Compiled(Box::new(source));
+    }
+
+    fn solved(&self) -> Option<&SolvedSource> {
+        match &self.source {
+            Source::Solved(source) => Some(source),
+            Source::Compiled(_) => None,
+        }
+    }
+
+    fn solved_mut(&mut self) -> Option<&mut SolvedSource> {
+        match &mut self.source {
+            Source::Solved(source) => Some(source),
+            Source::Compiled(_) => None,
+        }
+    }
+
+    fn compiled_mut(&mut self) -> Option<&mut CompiledSource> {
+        match &mut self.source {
+            Source::Solved(_) => None,
+            Source::Compiled(source) => Some(source),
+        }
     }
 
     /// Frees the solved crank, with a rotating inertia of `inertia`
     /// [kg m^2], from the speed it now has: see [`GasEngine::set_free`]. After
-    /// [`Self::prime`].
-    pub fn set_free(&mut self, inertia: f64) {
-        self.engine.set_free(inertia);
-        self.free = Some(Speeds::new(self.engine.cycles()));
-    }
-
-    /// The speed a free crank goes on from, see [`GasEngine::set_rpm`]: a
-    /// crank at rest turns through no angle, so no torque can move it, and
-    /// whatever takes it up has to give it a first speed.
-    pub fn set_rpm(&mut self, rpm: f64) {
-        self.engine.set_rpm(rpm);
-    }
-
-    /// See [`GasEngine::set_resisting_torque`].
-    pub fn set_resisting_torque(&mut self, torque: f64) {
-        self.engine.set_resisting_torque(torque);
+    /// [`Self::prime`]. Refused by a path with no solved engine.
+    pub fn set_free(&mut self, inertia: f64) -> Result<(), NotSolved> {
+        let source = self.solved_mut().ok_or(NotSolved)?;
+        source.set_free(inertia);
+        Ok(())
     }
 
     /// Where a free crank is in its cycle at the next sample to be heard,
     /// `0..1`; `None` while the crank is not free.
     pub fn next_phase(&self) -> Option<f64> {
-        self.free.as_ref()?;
-        let angle = self.angle_at(self.heard_time(self.taken));
-        Some((angle / CYCLE_ANGLE).rem_euclid(1.0))
+        self.source.next_phase()
     }
 
     /// A free crank's cycles completed since the last call.
+    /// Always empty on a compiled path, which has no free crank.
     pub fn take_cycle_speeds(&mut self) -> Vec<CycleSpeed> {
-        self.free
-            .as_mut()
-            .map_or_else(Vec::new, |free| std::mem::take(&mut free.done))
-    }
-
-    /// Turns the cycle-to-cycle scatter off or on; see
-    /// [`GasEngine::set_scatter`].
-    pub fn set_scatter(&mut self, on: bool) {
-        self.engine.set_scatter(on);
-    }
-
-    /// Turns the flow's noise inside the engine off or on; see
-    /// [`GasEngine::set_noise`].
-    pub fn set_noise(&mut self, on: bool) {
-        self.engine.set_noise(on);
+        self.solved_mut()
+            .map_or_else(Vec::new, SolvedSource::take_cycle_speeds)
     }
 
     /// Lets the exhaust's walls be heard or not; they are from the start.
@@ -638,14 +661,12 @@ impl EnginePath {
         &self.walls
     }
 
-    /// Solves on `threads` threads; see [`GasEngine::set_threads`].
-    pub fn set_threads(&mut self, threads: usize) {
-        self.engine.set_threads(threads);
-    }
-
     /// Takes the block's state as it now stands.
+    /// Does nothing on a compiled path: its recording has the state.
     pub fn update(&mut self, block: &EngineBlock) {
-        self.engine.update(block);
+        if let Some(source) = self.solved_mut() {
+            source.engine.update(block);
+        }
     }
 
     /// Number of intake mouths, none behind a compressor, and of tailpipes.
@@ -653,15 +674,32 @@ impl EnginePath {
         (self.intake_flow.len(), self.exhaust_flow.len())
     }
 
-    /// The engine being solved.
-    pub fn engine(&self) -> &GasEngine {
-        &self.engine
+    /// The engine being solved; `None` where there is none.
+    pub fn engine(&self) -> Option<&GasEngine> {
+        self.solved().map(|source| &source.engine)
+    }
+
+    /// [`Self::engine`] to set: its noise, its scatter, the torque against a
+    /// free crank and its threads.
+    pub fn engine_mut(&mut self) -> Option<&mut GasEngine> {
+        self.solved_mut().map(|source| &mut source.engine)
     }
 
     /// Where the solved crank was in its cycle at the sample last heard,
     /// `0..1`.
     pub fn crank_phase(&self) -> f64 {
-        (self.heard_angle() / CYCLE_ANGLE).rem_euclid(1.0)
+        self.source.crank_phase()
+    }
+
+    /// The solved crank's speed [rev/min].
+    pub(crate) fn rpm(&self) -> f64 {
+        self.source.rpm()
+    }
+
+    /// The knocks `cylinder` has counted since it was built, and how hard its
+    /// last one went.
+    pub(crate) fn knock(&self, cylinder: usize) -> (u64, f64) {
+        self.source.knock(cylinder)
     }
 
     /// Why the gas solver stopped, if it did. The path is silent from then on.
@@ -673,16 +711,17 @@ impl EnginePath {
     /// [Pa], in cylinder order, band-limited and delayed as the mouths are:
     /// what drives the block (see [`crate::audio::gas_force`]).
     pub fn cylinder_pressures(&self) -> &[f64] {
-        self.engine.cylinder_pressures()
+        self.source.cylinder_pressures()
     }
 
-    /// Each solved cylinder's knocks since it was built, in cylinder order,
+    /// Each cylinder's knocks since it was built, in cylinder order,
     /// zero past the last: what
     /// [`EngineBlock::report_cylinder_knocks`] takes. Allocates nothing.
     pub fn knocks(&self) -> [u64; MAX_CYLINDERS] {
         let mut knocks = [0; MAX_CYLINDERS];
-        for (out, cylinder) in knocks.iter_mut().zip(self.engine.cylinders()) {
-            *out = cylinder.knocks();
+        let cylinders = self.source.cylinder_pressures().len();
+        for (i, out) in knocks.iter_mut().enumerate().take(cylinders) {
+            *out = self.source.knock(i).0;
         }
         knocks
     }
@@ -690,11 +729,11 @@ impl EnginePath {
     /// Retunes each mouth to the gas now in it.
     pub fn tune(&mut self) {
         for i in 0..self.exhaust_flow.len() {
-            let gas = self.engine.exhaust_mouth(i).gas;
+            let gas = self.source.exhaust_mouth(i).gas;
             self.tailpipes.tune(i, &gas);
         }
         for i in 0..self.intake_flow.len() {
-            let gas = self.engine.intake_mouth(i).gas;
+            let gas = self.source.intake_mouth(i).gas;
             self.trumpets.tune(i, &gas);
         }
     }
@@ -712,23 +751,9 @@ impl EnginePath {
         if self.failure.is_some() {
             return;
         }
-        if self.free.is_none() {
-            let turned = turned * CYCLE_ANGLE;
-            self.target += turned;
-            // The speed the synth has, and what closes what the solved crank
-            // is off by, taking it on from the sample to be heard to where it
-            // is now.
-            let omega = turned / self.period;
-            let ahead = self.engine.time() - self.heard_time(self.taken);
-            let off = self.target + omega * ahead - self.engine.angle();
-            let omega = omega + off / (CRANK_SERVO * self.period);
-            self.engine.set_rpm(omega * 30.0 / std::f64::consts::PI);
-        }
+        self.source.turn(turned);
         if !self.run() {
             return;
-        }
-        if let Some(free) = &mut self.free {
-            free.push(&self.engine);
         }
         let places = exhaust.len();
         let mouths = self.exhaust_flow.len();
@@ -741,40 +766,19 @@ impl EnginePath {
         }
     }
 
-    /// When the engine's sample `k` falls [s].
-    fn heard_time(&self, k: u64) -> f64 {
-        k as f64 * self.period - self.engine.delay()
-    }
-
-    /// The solved crank angle of the sample last taken [rad].
-    fn heard_angle(&self) -> f64 {
-        self.angle_at(self.heard_time(self.taken.saturating_sub(1)))
-    }
-
-    /// The solved crank angle at `time` [rad], at the speed it now has.
-    fn angle_at(&self, time: f64) -> f64 {
-        let omega = self.engine.rpm() * std::f64::consts::PI / 30.0;
-        self.engine.angle() - omega * (self.engine.time() - time)
-    }
-
     fn run(&mut self) -> bool {
         let done = self
-            .engine
+            .source
             .next_sample(&mut self.intake_flow, &mut self.exhaust_flow);
         match done {
-            Ok(()) => {
-                self.taken += 1;
-                let engine = &self.engine;
-                self.walls
-                    .step(engine.wall_pressures(), |tap| engine.wall_gas(tap));
-            }
+            Ok(()) => self.source.drive_walls(&mut self.walls),
             Err(error) => self.failure = Some(error),
         }
         self.failure.is_none()
     }
 
     fn radiate_exhaust(&mut self, i: usize) -> f32 {
-        let mouth = self.engine.exhaust_mouth(i);
+        let mouth = self.source.exhaust_mouth(i);
         self.tailpipes.radiate(
             i,
             mouth.area,
@@ -785,7 +789,7 @@ impl EnginePath {
     }
 
     fn radiate_intake(&mut self, i: usize) -> f32 {
-        let mouth = self.engine.intake_mouth(i);
+        let mouth = self.source.intake_mouth(i);
         self.trumpets
             .radiate(i, mouth.area, &mouth.gas, mouth.volume_flow)
     }
@@ -935,16 +939,61 @@ mod tests {
             }
         }
         assert!(path.failure().is_none());
-        assert_eq!(path.engine().clamped(), 0);
+        assert_eq!(path.engine().unwrap().clamped(), 0);
         mouths
     }
 
     fn primed(block: &EngineBlock, noise: bool, scatter: bool) -> EnginePath {
         let mut path = EnginePath::new(block, 48_000.0, COARSE).unwrap();
-        path.set_noise(noise);
-        path.set_scatter(scatter);
+        let engine = path.engine_mut().unwrap();
+        engine.set_noise(noise);
+        engine.set_scatter(scatter);
         path.prime(6000.0);
         path
+    }
+
+    #[test]
+    fn the_solved_source_hands_over_what_its_engine_holds() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let block = preset.block(Environment::default());
+        let path = primed(&block, true, true);
+        let Source::Solved(source) = &path.source else {
+            panic!("a solved path");
+        };
+        let engine = &source.engine;
+
+        assert_eq!(source.mouths(), (1, 2));
+        assert_eq!(source.cylinder_pressures().len(), 8);
+        assert_eq!(source.wall_groups().len(), 14);
+        let taps: usize = source.wall_groups().iter().map(|g| g.taps.len()).sum();
+        assert_eq!(taps, 20);
+        assert!((source.rpm() - 6000.0).abs() < 1.0e-6, "{}", source.rpm());
+        for i in 0..8 {
+            let cylinder = &engine.cylinders()[i];
+            let held = (cylinder.knocks(), cylinder.knock_intensity());
+            assert_eq!(source.knock(i), held, "cylinder {i}");
+        }
+        let (mut driven, mut stepped) = (path.walls.clone(), path.walls.clone());
+        source.drive_walls(&mut driven);
+        stepped.step(engine.wall_pressures(), |tap| engine.wall_gas(tap));
+        assert_eq!(driven.pressures(), stepped.pressures());
+    }
+
+    #[test]
+    fn the_path_turns_with_the_synths_crank() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let block = preset.block(Environment::default());
+        let mut path = primed(&block, true, true);
+        let from = path.crank_phase();
+        let (mut exhaust, mut intake) = ([0.0f32; 2], [0.0f32; 1]);
+        // 6600 rpm for 2400 samples is 2.75 cycles; at the primed 6000 it
+        // would be 2.5.
+        for _ in 0..2400 {
+            path.step(1.1 / CYCLE as f64, &mut exhaust, &mut intake);
+        }
+        assert!(path.failure().is_none());
+        let advanced = (path.crank_phase() - from).rem_euclid(1.0);
+        assert!((advanced - 0.75).abs() < 0.001, "{advanced}");
     }
 
     /// The rms of `a - b` over that of `a`.
@@ -1031,7 +1080,7 @@ mod tests {
         for _ in 0..CYCLE {
             path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
             for i in 0..8 {
-                let mouth = path.engine.exhaust_mouth(i);
+                let mouth = path.engine().unwrap().exhaust_mouth(i);
                 let expected = tailpipes.radiate(
                     i,
                     mouth.area,
@@ -1040,7 +1089,7 @@ mod tests {
                     path.exhaust_flow[i],
                 ) / PASCALS_PER_UNIT;
                 assert_eq!(exhaust[i], expected);
-                let mouth = path.engine.intake_mouth(i);
+                let mouth = path.engine().unwrap().intake_mouth(i);
                 let incident = incident(
                     mouth.volume_flow as f32,
                     trumpets.outside,
@@ -1088,7 +1137,7 @@ mod tests {
         }
         assert!(synth.gas_exhaust_failure().is_none());
         let (_, path) = synth.crank_and_path();
-        assert_eq!(path.unwrap().engine().clamped(), 0);
+        assert_eq!(path.unwrap().engine().unwrap().clamped(), 0);
         (worst, loudest)
     }
 
@@ -1154,7 +1203,10 @@ mod tests {
         let n = 4 * CYCLE;
         for _ in 0..n {
             path.step(1.0 / CYCLE as f64, &mut exhaust, &mut intake);
-            for (sum, &p) in inside.iter_mut().zip(path.engine().wall_pressures()) {
+            for (sum, &p) in inside
+                .iter_mut()
+                .zip(path.engine().unwrap().wall_pressures())
+            {
                 sum.0 += p;
                 sum.1 += p * p;
             }
@@ -1175,7 +1227,7 @@ mod tests {
             .iter()
             .zip(&primaries)
             .map(|(&(sum, square), tap)| {
-                let (c, rho) = path.engine().wall_gas(tap);
+                let (c, rho) = path.engine().unwrap().wall_gas(tap);
                 let swing = square / n as f64 - (sum / n as f64).powi(2);
                 swing * std::f64::consts::PI * 0.022_f64.powi(2) / (rho * c)
             })
