@@ -1,4 +1,5 @@
-//! The compiled engine file: what it holds comes back as it went in.
+//! The compiled engine file: what it holds comes back as it went in, and a
+//! file that is stale, damaged or absurd is refused.
 
 use rust_engine_sim::compiled::format::*;
 
@@ -260,4 +261,132 @@ fn f32_comes_back_bit_for_bit() {
     };
     let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(y), bits(&x));
+}
+
+/// The length of the header's text.
+fn header_len(bytes: &[u8]) -> usize {
+    u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize
+}
+
+/// `bytes` with `patch` written at `at` and the checksum made to match.
+fn patched(bytes: &[u8], at: usize, patch: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    out[at..at + patch.len()].copy_from_slice(patch);
+    seal(&mut out);
+    out
+}
+
+/// `bytes` with its header changed by `change`, sealed again.
+fn with_header(bytes: &[u8], change: impl FnOnce(&mut Header)) -> Vec<u8> {
+    let payload = 40 + header_len(bytes);
+    let text = std::str::from_utf8(&bytes[40..payload]).unwrap();
+    let mut header: Header = toml::from_str(text).unwrap();
+    change(&mut header);
+    let text = toml::to_string(&header).unwrap();
+    let mut out = bytes[..40].to_vec();
+    out[16..20].copy_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend(text.as_bytes());
+    out.extend(&bytes[payload..]);
+    seal(&mut out);
+    out
+}
+
+#[test]
+fn a_wrong_version_or_unknown_feature_is_refused() {
+    let bytes = encode(&tiny(), KEY).unwrap();
+    let newer = patched(&bytes, 4, &2u32.to_le_bytes());
+    assert_eq!(decode(&newer, k), Err(FormatError::Version(2)));
+    let needy = with_header(&bytes, |h| h.required = vec!["x".to_owned()]);
+    assert_eq!(decode(&needy, k), Err(FormatError::Feature("x".to_owned())));
+}
+
+#[test]
+fn a_truncated_file_is_refused() {
+    let bytes = encode(&tiny(), KEY).unwrap();
+    for length in [0, 39, 40, bytes.len() / 2, bytes.len() - 1] {
+        assert_eq!(
+            decode(&bytes[..length], k),
+            Err(FormatError::Truncated),
+            "{length} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_flipped_byte_is_refused() {
+    let bytes = encode(&tiny(), KEY).unwrap();
+    // The key, the header's first byte and the payload's last: without the
+    // checksum these would be read as stale, a bad header and a good file.
+    for at in [8, 40, bytes.len() - 1] {
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 0x01;
+        assert_eq!(decode(&damaged, k), Err(FormatError::Checksum), "byte {at}");
+        let file = TempFile::new("flipped", &damaged);
+        assert_eq!(read(&file.0, k), Err(FormatError::Checksum), "byte {at}");
+    }
+}
+
+#[test]
+fn absurd_counts_are_refused() {
+    let bytes = encode(&tiny(), KEY).unwrap();
+    let payload = 40 + header_len(&bytes);
+    let max = u32::MAX.to_le_bytes();
+    let mut two = tiny();
+    two.points.push(two.points[0].clone());
+    let two = encode(&two, KEY).unwrap();
+
+    use FormatError::{Limit, Truncated};
+    let cases = [
+        ("header_len", patched(&bytes, 16, &max), Truncated),
+        ("payload_len", patched(&bytes, 24, &[0xff; 8]), Truncated),
+        (
+            "reserved",
+            patched(&bytes, 20, &1u32.to_le_bytes()),
+            Limit("reserved word that is not zero"),
+        ),
+        (
+            "cycles",
+            with_header(&bytes, |h| h.points[0].cycles = 4_000_000_000),
+            Limit("cycles"),
+        ),
+        (
+            "samples in a cycle",
+            patched(&bytes, payload, &max),
+            Limit("samples per cycle"),
+        ),
+        (
+            "knock count",
+            patched(&bytes, payload + 8, &max),
+            Limit("knock count"),
+        ),
+        (
+            "offset",
+            with_header(&bytes, |h| h.points[0].offset = 1),
+            Limit("point offset"),
+        ),
+        (
+            "length against the payload",
+            with_header(&bytes, |h| h.points[0].length += 1),
+            Limit("point lengths against the payload"),
+        ),
+        (
+            "length against the block",
+            with_header(&two, |h| {
+                h.points[0].length += 1;
+                h.points[1].offset += 1;
+                h.points[1].length -= 1;
+            }),
+            Limit("point length"),
+        ),
+        (
+            "channel name",
+            with_header(&bytes, |h| {
+                h.channels[3].name = h.channels[0].name.clone();
+            }),
+            Limit("duplicate channel name"),
+        ),
+    ];
+    for (what, file, wanted) in cases {
+        assert_eq!(decode(&file, k), Err(wanted), "{what}");
+    }
 }
