@@ -36,6 +36,9 @@ impl Kernel {
 pub(super) struct Rays {
     fans: [[Fan; 2]; 2],
     kernel: Kernel,
+    /// Steps worked out in lanes, counted where the lanes are.
+    #[cfg(test)]
+    lane_steps: usize,
 }
 
 impl Rays {
@@ -48,6 +51,8 @@ impl Rays {
         Self {
             fans: [[fan; 2]; 2],
             kernel: Kernel::detect(),
+            #[cfg(test)]
+            lane_steps: 0,
         }
     }
 
@@ -98,3 +103,6 @@ impl Rays {
         heard
     }
 }
+
+#[cfg(test)]
+mod tests;
