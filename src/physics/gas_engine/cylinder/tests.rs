@@ -751,3 +751,40 @@ fn a_scattered_burn_where_heat_barely_works_stays_within_its_fuel() {
         );
     }
 }
+
+/// McKenzie's factor belongs to the residual the charge trapped, 0.4 here, not
+/// to the burnt fraction that runs on to 0.68 as the flame goes: the one-way
+/// solver reads it off the latch, and the coupled one has to agree.
+#[test]
+fn both_solvers_delay_a_diluted_charges_knock_alike() {
+    let mut model = model();
+    model.valves.intake.duration = 0.0;
+    model.valves.exhaust.duration = 0.0;
+    model.valves.exhaust.open_angle = deg(370.0);
+    let mut cylinder = trapped(model, deg(300.0), 3.0e5, 650.0, 0.4);
+    let mut state = *cylinder.state();
+    let ports = PortConditions::from_environment(&Environment::default(), &model.gas);
+    let solver = Rk4Solver::default();
+    for _ in 0..138 {
+        cylinder.advance(
+            deg(0.5) / OMEGA,
+            OMEGA,
+            ValveFlow::default(),
+            ValveFlow::default(),
+        );
+        state = solver.substep(&model, &state, OMEGA, deg(0.5), &ports);
+    }
+    assert!(state.knock_integral > 0.0);
+    // The rate goes as `p^1.7 exp(-3800 K / T_u)` with `T_u` on the isentrope
+    // of `p`, about three times the relative error in `p`, which the closed
+    // cycle above holds to 2e-4: 6e-4. The coupled solver's midpoint rule
+    // against RK4, `(h / L)^2 / 24` for half a degree on the ten over which the
+    // rate changes by `e`, adds 1e-4. So 1e-3.
+    close(
+        cylinder.state().knock_integral,
+        state.knock_integral,
+        1e-3,
+        "knock integral",
+    );
+    println!("knock integral {}", state.knock_integral);
+}
