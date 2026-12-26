@@ -2338,6 +2338,9 @@ impl Driveline {
         // compression at all and the whole sequence is over before the first
         // cell is written.
         block.prime_ring(Self::SEED_RPM);
+        // The crank is at rest, though the first update already finds it
+        // turning.
+        block.ecu.lose_sync();
         let mut driveline = Self::new(preset);
         driveline.rpm = 0.0;
         driveline.starter = Starter::for_engine(

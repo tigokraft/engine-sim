@@ -115,13 +115,12 @@ pub const COLD_ENRICHMENT: f64 = 0.45;
 /// firings, and the fuel that makes it pop once the pipe has warmed up.
 pub const LEAN_MISFIRE_AFR: f64 = 20.5;
 
-/// Crank speed below which the ECU has no signal to meter fuel against [rev/min].
+/// Crank travel from rest before the ECU knows where the crank is [deg].
 ///
-/// An engine that is barely moving has no usable crank signal, so nothing is
-/// injected and the cylinders are pure gas springs. Past it the ECU has sync,
-/// fuel is metered on every cycle, and the first charge to find a spark at a
-/// fireable condition is the one that catches.
-pub const CRANK_SYNC_RPM: f64 = 80.0;
+/// Until then it injects nothing and fires nothing, and the cylinders are pure
+/// gas springs. A 60-2 wheel with a cam sensor places the crank (US7624712B1),
+/// and does so within one turn (CN106499532B).
+pub const SYNC_DEGREES: f64 = 360.0;
 
 /// Limiter cut mechanism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -787,10 +786,11 @@ pub struct EngineControlUnit {
     // --- Cranking ---
     /// Whether the engine is being turned by the starter rather than running.
     ///
-    /// Below [`CRANK_SYNC_RPM`] the ECU has no crank signal to fuel against, so
-    /// while this is set and the engine is that slow, nothing is metered and
-    /// the cylinders are pure gas springs.
+    /// An engine on its starter is never cut for overrun.
     pub cranking: bool,
+    /// Crank travel counted since it last stood still [deg], up to
+    /// [`SYNC_DEGREES`].
+    pub turned_deg: f64,
     /// Whether the engine is being turned with the fuel deliberately off.
     ///
     /// What a compression test is, and what
@@ -871,8 +871,27 @@ impl EngineControlUnit {
             fuel_delivery: 1.0,
             misfiring: false,
             cranking: false,
+            // A new ECU is one that is running.
+            turned_deg: SYNC_DEGREES,
             motoring: false,
         }
+    }
+
+    /// The crank has stood still: its position is to be found again.
+    pub fn lose_sync(&mut self) {
+        self.turned_deg = 0.0;
+    }
+
+    /// Counts the crank's travel over `dt` seconds at `rpm`, and says whether
+    /// the ECU knows where the crank is. Once it does, only standing still
+    /// makes it forget.
+    pub fn update_sync(&mut self, rpm: f64, dt: f64) -> bool {
+        if rpm == 0.0 {
+            self.lose_sync();
+        } else {
+            self.turned_deg = (self.turned_deg + 6.0 * rpm.abs() * dt).min(SYNC_DEGREES);
+        }
+        self.turned_deg >= SYNC_DEGREES
     }
 
     /// Trims the spark advance by delta degrees, clamped to +/- 15 deg.

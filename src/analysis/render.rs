@@ -1547,8 +1547,8 @@ mod tests {
     }
 
     #[test]
-    fn no_fuel_is_injected_until_the_crank_turns() {
-        use crate::physics::control::CRANK_SYNC_RPM;
+    fn no_fuel_is_injected_until_the_crank_has_turned_once() {
+        use crate::physics::control::SYNC_DEGREES;
         let preset = EnginePreset::inline_four();
         let script = script::idle_hold(&preset);
         let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
@@ -1566,16 +1566,22 @@ mod tests {
             .engine_path_mut()
             .expect("fitted")
             .set_rpm(PINION_RPM);
+        let mut turned = 0.0;
         for _ in 0..(3.0 * PHYSICS_HZ) as usize {
-            let rpm = idle.rpm();
+            let step = 6.0 * idle.rpm() / PHYSICS_HZ;
+            // A crank that stops against a compression is to be found again.
+            turned = if step == 0.0 { 0.0 } else { turned + step };
             idle.frame();
-            if rpm >= CRANK_SYNC_RPM {
-                assert!(idle.block.ecu.wall_film > 0.0);
+            if idle.block.ecu.wall_film > 0.0 {
+                // On the frame the turn was completed in, give or take
+                // rounding.
+                let past = turned - SYNC_DEGREES;
+                assert!((-1e-6..=step).contains(&past), "fuelled at {turned}");
                 return;
             }
             dry(&idle);
         }
-        panic!("the crank never reached {CRANK_SYNC_RPM} rpm");
+        panic!("the crank never turned {SYNC_DEGREES} degrees");
     }
 
     #[test]
