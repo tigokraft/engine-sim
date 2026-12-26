@@ -9,7 +9,7 @@ use rust_engine_sim::compiled::format::{
     decode, encode, Compiled, Point, Rate, SampleType, Samples,
 };
 use rust_engine_sim::compiled::record::{
-    compile, header, payload_bytes, write_atomic, Capture, CaptureError, SAMPLE_RATE,
+    compile, compile_file, header, payload_bytes, write_atomic, Capture, CaptureError, SAMPLE_RATE,
 };
 use rust_engine_sim::compiled::settings::{presets, Settings, SettingsError};
 use rust_engine_sim::environment::Environment;
@@ -622,4 +622,22 @@ fn a_point_is_recorded_after_its_settling_cycles() {
     }
     // Or the cycles could not be told apart and the above would say nothing.
     assert!(!near(settled[0], from_the_start[0]), "{from_the_start:?}");
+}
+
+#[test]
+fn a_folder_that_is_not_there_is_refused_before_anything_is_solved() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no such folder");
+    let mut solving = false;
+    let refused = compile_file(
+        &fixture("bmw_s65"),
+        Environment::default(),
+        &COARSE,
+        4_100.0,
+        1.0,
+        &folder.join("s65.engc"),
+        |_| solving = true,
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("no such folder"), "{refused}");
+    assert!(!solving, "the engine was solved first");
 }

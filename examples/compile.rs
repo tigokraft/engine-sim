@@ -23,9 +23,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 
 use rust_engine_sim::bench::EnginePreset;
-use rust_engine_sim::compiled::format::encode;
-use rust_engine_sim::compiled::key::key;
-use rust_engine_sim::compiled::record::{compile, write_atomic, Progress};
+use rust_engine_sim::compiled::record::{compile, compile_file, Progress};
 use rust_engine_sim::compiled::settings::{presets, Settings};
 use rust_engine_sim::environment::Environment;
 
@@ -124,45 +122,56 @@ fn main() -> Result<()> {
     );
 
     let started = Instant::now();
-    let compiled = compile(
+    let estimate_only = a.estimate_only;
+    let progress = |progress| match progress {
+        Progress::Size {
+            stored_cycles,
+            samples_per_cycle,
+            payload_bytes,
+        } => println!(
+            "estimate: {stored_cycles} cycles of {samples_per_cycle} samples, \
+             {payload_bytes} bytes of samples"
+        ),
+        Progress::Time {
+            per_cycle,
+            cycles_left,
+        } => {
+            let left = per_cycle.as_secs_f64() * f64::from(cycles_left);
+            println!(
+                "estimate: {left:.0} s more ({cycles_left} cycles at {:.2} s), \
+                 after {:.0} s of priming and one cycle already spent",
+                per_cycle.as_secs_f64(),
+                started.elapsed().as_secs_f64()
+            );
+            if estimate_only {
+                std::process::exit(0);
+            }
+        }
+    };
+    // Without a file to write, the estimate alone was asked for.
+    let Some(out) = a.out else {
+        compile(
+            &preset,
+            environment,
+            &a.settings,
+            a.rpm,
+            a.throttle,
+            progress,
+        )?;
+        return Ok(());
+    };
+    let bytes = compile_file(
         &preset,
         environment,
         &a.settings,
         a.rpm,
         a.throttle,
-        |progress| match progress {
-            Progress::Size {
-                stored_cycles,
-                samples_per_cycle,
-                payload_bytes,
-            } => println!(
-                "estimate: {stored_cycles} cycles of {samples_per_cycle} samples, \
-                 {payload_bytes} bytes of samples"
-            ),
-            Progress::Time {
-                per_cycle,
-                cycles_left,
-            } => {
-                let left = per_cycle.as_secs_f64() * f64::from(cycles_left);
-                println!(
-                    "estimate: {left:.0} s more ({cycles_left} cycles at {:.2} s), \
-                     after {:.0} s of priming and one cycle already spent",
-                    per_cycle.as_secs_f64(),
-                    started.elapsed().as_secs_f64()
-                );
-                if a.estimate_only {
-                    std::process::exit(0);
-                }
-            }
-        },
+        &out,
+        progress,
     )?;
-    let bytes = encode(&compiled, key(&preset, &environment, &a.settings))?;
-    let out = a.out.context("--out is needed")?;
-    write_atomic(&out, &bytes).with_context(|| format!("writing {}", out.display()))?;
     println!(
-        "wrote {}: {} bytes, {:.0} s in all",
+        "wrote {}: {bytes} bytes, {:.0} s in all",
         out.display(),
-        bytes.len(),
         started.elapsed().as_secs_f64()
     );
     Ok(())

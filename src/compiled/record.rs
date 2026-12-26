@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use super::format::{
-    Channel, Compiled, EnvironmentRecord, FormatError, Header, Knock, Point, Rate, SampleType,
-    Samples, Settings, WallRecord, MAX_CYCLES, SAMPLES_PER_CYCLE,
+    encode, Channel, Compiled, EnvironmentRecord, FormatError, Header, Knock, Point, Rate,
+    SampleType, Samples, Settings, WallRecord, MAX_CYCLES, SAMPLES_PER_CYCLE,
 };
+use super::key::key;
 use super::settings::SettingsError;
 use crate::analysis::render::{PHYSICS_HZ, PRIME_STEPS};
 use crate::audio::gas_path::{EnginePath, NotSolved};
@@ -659,6 +660,8 @@ pub enum CompileError {
     Argument(&'static str),
     Engine(GasEngineError),
     Capture(CaptureError),
+    /// Where [`compile_file`] cannot write its file.
+    Write(String),
 }
 
 impl fmt::Display for CompileError {
@@ -668,6 +671,7 @@ impl fmt::Display for CompileError {
             Self::Argument(what) => write!(f, "refused: {what}"),
             Self::Engine(why) => write!(f, "{why}"),
             Self::Capture(why) => write!(f, "{why}"),
+            Self::Write(why) => write!(f, "{why}"),
         }
     }
 }
@@ -678,6 +682,40 @@ impl From<CaptureError> for CompileError {
     fn from(why: CaptureError) -> Self {
         Self::Capture(why)
     }
+}
+
+/// [`compile`] written to `out`, and the length of what was written. A folder
+/// that is not there is refused before anything is solved, not after.
+///
+/// # Errors
+///
+/// As [`compile`], and for a file that cannot be written.
+pub fn compile_file(
+    preset: &EnginePreset,
+    environment: Environment,
+    settings: &Settings,
+    rpm: f64,
+    throttle: f64,
+    out: &Path,
+    progress: impl FnMut(Progress),
+) -> Result<usize, CompileError> {
+    let folder = match out.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    if !folder.is_dir() {
+        return Err(CompileError::Write(format!(
+            "there is no folder {} to write {} in",
+            folder.display(),
+            out.display()
+        )));
+    }
+    let compiled = compile(preset, environment, settings, rpm, throttle, progress)?;
+    let failed = |why: String| CompileError::Write(format!("writing {}: {why}", out.display()));
+    let bytes = encode(&compiled, key(preset, &environment, settings))
+        .map_err(|why| failed(why.to_string()))?;
+    write_atomic(out, &bytes).map_err(|why| failed(why.to_string()))?;
+    Ok(bytes.len())
 }
 
 /// `preset` solved at `rpm` and `throttle` and recorded as a file of one point
