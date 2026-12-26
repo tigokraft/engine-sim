@@ -879,6 +879,23 @@ mod tests {
         assert_eq!(driven.pressures(), stepped.pressures());
     }
 
+    #[test]
+    fn the_path_turns_with_the_synths_crank() {
+        let preset = EnginePreset::from_file("engines/bmw_s65.toml").unwrap();
+        let block = preset.block(Environment::default());
+        let mut path = primed(&block, true, true);
+        let from = path.crank_phase();
+        let (mut exhaust, mut intake) = ([0.0f32; 2], [0.0f32; 1]);
+        // 6600 rpm for 2400 samples is 2.75 cycles; at the primed 6000 it
+        // would be 2.5.
+        for _ in 0..2400 {
+            path.step(1.1 / CYCLE as f64, &mut exhaust, &mut intake);
+        }
+        assert!(path.failure().is_none());
+        let advanced = (path.crank_phase() - from).rem_euclid(1.0);
+        assert!((advanced - 0.75).abs() < 0.001, "{advanced}");
+    }
+
     /// The rms of `a - b` over that of `a`.
     fn apart(a: &[f32], b: &[f32]) -> f32 {
         let square = |v: f32| v * v;
