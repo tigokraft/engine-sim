@@ -1204,7 +1204,15 @@ mod tests {
     #[test]
     fn nonsense_in_a_file_stops_nothing() {
         for bad in [f64::NAN, f64::INFINITY, -1.0e38, 0.0] {
-            let mut file = compiled(&[16, 16], |name, _, _| if is_gas(name) { 1.0 } else { bad });
+            // But a mouth's flow is a number: one that is not is refused.
+            let mut file = compiled(&[16, 16], |name, _, _| {
+                let refused = name.ends_with("volume_flow") && !bad.is_finite();
+                if is_gas(name) || refused {
+                    1.0
+                } else {
+                    bad
+                }
+            });
             file.points[0].rpm = bad;
             file.points[0].knocks = vec![Knock {
                 cycle: 0,
