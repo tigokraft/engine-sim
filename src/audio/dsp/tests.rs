@@ -3674,4 +3674,39 @@ mod unheard_inputs {
         ];
         compare(NA, &legs, true, false, Some("garage"));
     }
+
+    /// The two synths of [`compare`] share whatever stops the throttle on its
+    /// way to the linear intake, so this one is held to a synth with no path.
+    #[test]
+    fn the_unheard_intake_follows_the_throttle_until_it_is_heard_again() {
+        let (preset, block) = engine(NA);
+        let config = preset.synth_config(&block, FS);
+        let mut plain = EngineSynth::new(config.clone());
+        let mut fitted = EngineSynth::new(config);
+        let mut source = SnapshotSource::with_induction(&block, preset.induction);
+        let mut snapshot = source.sample(&block, 3000.0, 1.0 / STEPS as f64, Default::default());
+        let grid = Grid {
+            cell_length: 0.08,
+            cfl: 0.8,
+        };
+        for (name, throttle) in [(NA, 0.2), (TURBO, 0.7)] {
+            let mut path = EnginePath::new(&engine(name).1, FS, grid).unwrap();
+            path.prime(3000.0);
+            assert_eq!(path.mouths().0 > 0, name == NA, "{name}: intake mouths");
+            fitted.set_engine_path(path);
+            snapshot.throttle = throttle;
+            let mut out = vec![0.0f32; FRAMES * 2];
+            for step in 0..STEPS {
+                let [want, got] = [&mut plain, &mut fitted].map(|synth| {
+                    synth.set_snapshot(&snapshot);
+                    let set = synth.intake_network.throttle();
+                    synth.render(&mut out, 2);
+                    [set, synth.intake_network.throttle()]
+                });
+                assert_eq!(got, want, "{name}, step {step}");
+            }
+            let now = fitted.intake_network.throttle();
+            assert!((now - throttle).abs() < 0.01, "{name}: {now}");
+        }
+    }
 }

@@ -589,6 +589,11 @@ impl IntakeNetwork {
         self.throttle = throttle.clamp(0.0, 1.0);
     }
 
+    #[cfg(test)]
+    pub(crate) fn throttle(&self) -> f32 {
+        self.throttle
+    }
+
     /// Number of cylinders in this intake system.
     pub fn cylinder_count(&self) -> usize {
         self.cylinder_count
