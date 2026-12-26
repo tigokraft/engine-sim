@@ -1,0 +1,6 @@
+# Mild (unalloyed structural) steel, S235, at room temperature.
+# Every value is written from memory of the source named and was not checked
+# against a copy of it.
+density = 7850.0          # kg/m^3, [pub, from memory] EN 1993-1-1, 3.2.6
+youngs_modulus = 210.0e9  # Pa, [pub, from memory] EN 1993-1-1, 3.2.6
+poisson_ratio = 0.3       # [pub, from memory] EN 1993-1-1, 3.2.6
