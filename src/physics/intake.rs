@@ -265,6 +265,11 @@ pub struct ValveDraw {
     /// when hot residual is pushed back up the runner and genuinely heats the
     /// manifold.
     pub temperature: f64,
+    /// Burned mass fraction of that returning stream [-].
+    ///
+    /// Ignored while `mass_flow` is positive: gas leaving the plenum takes the
+    /// plenum's own fraction with it.
+    pub burned_fraction: f64,
 }
 
 impl ValveDraw {
@@ -273,7 +278,14 @@ impl ValveDraw {
         Self {
             mass_flow,
             temperature: temperature.max(TEMPERATURE_BOUNDS.0),
+            burned_fraction: 0.0,
         }
+    }
+
+    /// The same draw, returning with this share of burned gas [-].
+    pub fn with_burned(mut self, burned_fraction: f64) -> Self {
+        self.burned_fraction = burned_fraction.clamp(0.0, 1.0);
+        self
     }
 }
 
@@ -283,9 +295,12 @@ impl ValveDraw {
 
 /// The intake manifold as a fixed-volume, well-stirred open control volume.
 ///
-/// State is `[m_man, T_man]`. Pressure is not a state — see the module docs.
+/// State is `[m_man, T_man, m_burned]`. Pressure is not a state — see the module
+/// docs. The burned gas is what the cylinders push back up the intake: it is
+/// part of `m_man`, and what a cylinder draws back in of it must not be fuelled
+/// as fresh air.
 ///
-/// Integrated with RK4 over both states at once, sub-stepped internally so a
+/// Integrated with RK4 over all the states at once, sub-stepped internally so a
 /// wall-clock frame that is long compared with the manifold's own filling time
 /// still resolves the transient. A plenum this size empties and fills in a few
 /// milliseconds, which is shorter than an audio frame, so the sub-stepping is
@@ -300,6 +315,8 @@ pub struct IntakePlenum {
     pub mass: f64,
     /// Bulk charge temperature `T_man` [K].
     pub temperature: f64,
+    /// The part of `mass` that is burned gas [kg].
+    pub burned_mass: f64,
     /// Specific gas constant of the charge [J/(kg K)].
     pub gas_constant: f64,
     /// Ratio of specific heats of the charge [-].
@@ -333,6 +350,7 @@ impl IntakePlenum {
             throttle,
             mass: (pressure.max(0.0) * volume / (gas_constant * temperature)).max(MASS_FLOOR),
             temperature,
+            burned_mass: 0.0,
             gas_constant,
             gamma,
             wall_temperature: temperature,
@@ -382,6 +400,11 @@ impl IntakePlenum {
         self.mass / self.volume
     }
 
+    /// Burned mass fraction of the charge [-].
+    pub fn burned_fraction(&self) -> f64 {
+        (self.burned_mass / self.mass.max(MASS_FLOOR)).clamp(0.0, 1.0)
+    }
+
     /// Constant-volume specific heat `c_v = R / (gamma - 1)` [J/(kg K)].
     pub fn cv(&self) -> f64 {
         self.gas_constant / (self.gamma - 1.0)
@@ -414,10 +437,7 @@ impl IntakePlenum {
             temperature: self.temperature,
             gas_constant: self.gas_constant,
             gamma: self.gamma,
-            // Fresh charge: nothing in the manifold has burned. Reverted
-            // residual is accounted for in the energy balance, not by
-            // pretending the plenum is full of exhaust.
-            burned_fraction: 0.0,
+            burned_fraction: self.burned_fraction(),
         }
     }
 
@@ -461,7 +481,7 @@ impl IntakePlenum {
         (mass_out, enthalpy_out)
     }
 
-    /// `(dm/dt, dT/dt)` at an arbitrary `(mass, temperature)`.
+    /// `(dm/dt, dT/dt, dm_burned/dt)` at an arbitrary state.
     ///
     /// Taking the state as arguments rather than reading `self` is what lets the
     /// RK4 stages evaluate at their own intermediate states — and with it, the
@@ -476,14 +496,19 @@ impl IntakePlenum {
     /// =>   dT/dt = [ m_dot_th c_p T_up - sum_i m_dot_v,i c_p T_v,i
     ///                - Q_dot_wall - c_v T dm/dt ] / (m c_v)
     /// ```
+    ///
+    /// Burned gas arrives only with what the cylinders push back. It leaves
+    /// with the charge they draw and with flow back out of the plate, both at
+    /// the plenum's own fraction; air from ahead of the plate carries none.
     fn derivatives(
         &self,
         mass: f64,
         temperature: f64,
+        burned_mass: f64,
         tps: f64,
         upstream: &PortState,
         draws: &[ValveDraw],
-    ) -> (f64, f64) {
+    ) -> (f64, f64, f64) {
         let mass = mass.max(MASS_FLOOR);
         let temperature = temperature.clamp(TEMPERATURE_BOUNDS.0, TEMPERATURE_BOUNDS.1);
         let cv = self.cv();
@@ -495,7 +520,7 @@ impl IntakePlenum {
             temperature,
             gas_constant: self.gas_constant,
             gamma: self.gamma,
-            burned_fraction: 0.0,
+            burned_fraction: (burned_mass / mass).clamp(0.0, 1.0),
         };
 
         let throttle_flow = self.throttle.mass_flow(tps, upstream, &stage);
@@ -517,7 +542,18 @@ impl IntakePlenum {
             (throttle_enthalpy_in - valve_enthalpy_out - wall_loss - cv * temperature * dmass)
                 / (mass * cv);
 
-        (dmass, dtemperature)
+        let fraction = stage.burned_fraction;
+        let mut dburned = throttle_flow.min(0.0) * fraction;
+        for draw in draws.iter().filter(|d| d.mass_flow.is_finite()) {
+            let stream = if draw.mass_flow >= 0.0 {
+                fraction
+            } else {
+                draw.burned_fraction.clamp(0.0, 1.0)
+            };
+            dburned -= draw.mass_flow * stream;
+        }
+
+        (dmass, dtemperature, dburned)
     }
 
     /// Shortest time constant the state is currently moving on [s].
@@ -548,18 +584,26 @@ impl IntakePlenum {
         let mut tau = f64::INFINITY;
 
         let temperature = self.temperature;
-        let base = self.derivatives(mass, temperature, tps, upstream, draws);
+        let burned = self.burned_mass;
+        let base = self.derivatives(mass, temperature, burned, tps, upstream, draws);
         let mut rate: f64 = 0.0;
 
         // How hard the pressure closure pushes back on further filling.
         let probe_mass = mass * 1e-6;
-        let perturbed = self.derivatives(mass + probe_mass, temperature, tps, upstream, draws);
+        let perturbed =
+            self.derivatives(mass + probe_mass, temperature, burned, tps, upstream, draws);
         rate = rate.max(((perturbed.0 - base.0) / probe_mass).abs());
 
         // Charge exchange and wall heating, both of which act through `dT/dt`.
         let probe_temperature = temperature * 1e-6;
-        let perturbed =
-            self.derivatives(mass, temperature + probe_temperature, tps, upstream, draws);
+        let perturbed = self.derivatives(
+            mass,
+            temperature + probe_temperature,
+            burned,
+            tps,
+            upstream,
+            draws,
+        );
         rate = rate.max(((perturbed.1 - base.1) / probe_temperature).abs());
 
         if rate.is_finite() && rate > 1e-12 {
@@ -623,37 +667,37 @@ impl IntakePlenum {
         }
     }
 
-    /// One classical RK4 step over `[m, T]`.
+    /// One classical RK4 step over `[m, T, m_burned]`.
     fn rk4(&mut self, h: f64, tps: f64, upstream: &PortState, draws: &[ValveDraw]) {
-        let (m0, t0) = (self.mass, self.temperature);
+        let (m0, t0, b0) = (self.mass, self.temperature, self.burned_mass);
+        let stage = |a: f64, k: (f64, f64, f64)| {
+            self.derivatives(
+                m0 + a * h * k.0,
+                t0 + a * h * k.1,
+                b0 + a * h * k.2,
+                tps,
+                upstream,
+                draws,
+            )
+        };
 
-        let k1 = self.derivatives(m0, t0, tps, upstream, draws);
-        let k2 = self.derivatives(
-            m0 + 0.5 * h * k1.0,
-            t0 + 0.5 * h * k1.1,
-            tps,
-            upstream,
-            draws,
-        );
-        let k3 = self.derivatives(
-            m0 + 0.5 * h * k2.0,
-            t0 + 0.5 * h * k2.1,
-            tps,
-            upstream,
-            draws,
-        );
-        let k4 = self.derivatives(m0 + h * k3.0, t0 + h * k3.1, tps, upstream, draws);
+        let k1 = self.derivatives(m0, t0, b0, tps, upstream, draws);
+        let k2 = stage(0.5, k1);
+        let k3 = stage(0.5, k2);
+        let k4 = stage(1.0, k3);
 
         let weight = |a: f64, b: f64, c: f64, d: f64| h / 6.0 * (a + 2.0 * b + 2.0 * c + d);
 
         let mass = m0 + weight(k1.0, k2.0, k3.0, k4.0);
         let temperature = t0 + weight(k1.1, k2.1, k3.1, k4.1);
+        let burned = b0 + weight(k1.2, k2.2, k3.2, k4.2);
 
         // A diverged step is worse than a stalled one: hand back the state the
         // step started from rather than poisoning the pressure closure, and with
         // it every cylinder downstream, with a NaN.
-        if mass.is_finite() && temperature.is_finite() {
+        if mass.is_finite() && temperature.is_finite() && burned.is_finite() {
             self.mass = mass.max(MASS_FLOOR);
+            self.burned_mass = burned.clamp(0.0, self.mass);
             self.temperature = temperature.clamp(TEMPERATURE_BOUNDS.0, TEMPERATURE_BOUNDS.1);
         }
     }
