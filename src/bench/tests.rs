@@ -1137,6 +1137,88 @@ fn a_peripheral_port_does_not_settle_at_the_idle_a_side_port_does() {
     );
 }
 
+/// Runs a preset on its governed idle and returns, after the governor has had
+/// time to find the engine, the speed of every frame and the residual of every
+/// cycle: `latch.dilution`, the burnt share of the charge sealed at intake valve
+/// close, whether it stayed in the cylinder or was drawn back from the plenum.
+fn governed_idle_residual(preset: &EnginePreset, seconds: f64) -> (Vec<f64>, Vec<f64>) {
+    let dt = 1.0 / 480.0;
+    let mut block = preset.block(Environment::default());
+    let mut driveline = Driveline::new(preset);
+    let settle = (15.0 / dt) as usize;
+    let mut rpms = Vec::new();
+    let mut residuals = Vec::new();
+    let mut last = 0.0;
+    for i in 0..(settle + (seconds / dt) as usize) {
+        driveline.update(&mut block, dt);
+        block.update(dt, driveline.rpm);
+        // The latch holds from one intake valve close to the next, and the
+        // scatter leaves no two cycles alike, so a change is a new cycle.
+        let residual = block.master.latch.dilution;
+        if i >= settle {
+            rpms.push(driveline.rpm);
+            if residual != last {
+                residuals.push(residual);
+            }
+        }
+        last = residual;
+    }
+    assert_eq!(
+        driveline.throttle_target, 0.0,
+        "the test drove the throttle instead of letting the governor do it"
+    );
+    // An engine resting on the stall floor burns nothing, and the residual of
+    // a cylinder that does not fire says nothing about its cam or port.
+    let lowest = rpms.iter().cloned().fold(f64::MAX, f64::min);
+    assert!(
+        lowest > STALL_RPM + 1.0,
+        "{}: stalled, at {lowest:.0} rpm",
+        preset.name
+    );
+    (rpms, residuals)
+}
+
+/// How much more residual counts as more: one measured step, 37.7 to 40.4 % for
+/// 10 deg more overlap at 600 rpm, single cylinder, University of Wisconsin
+/// thesis, <https://minds.wisc.edu/server/api/core/bitstreams/3293f0a2-3aa2-4c8b-a682-e9bb47e75923/content>.
+/// The cams and ports compared here differ by more than that step did.
+const RESIDUAL_STEP: f64 = 0.027;
+
+#[test]
+fn a_big_overlap_cam_traps_more_residual_at_idle_than_the_stock_cam() {
+    // Same engine, idle target and governor; only the lobes are re-ground,
+    // eighty degrees more duration a side at the stock separation and advance.
+    let idle = |extra_duration: f64| {
+        let mut preset = EnginePreset::cross_plane_v8();
+        let stock = preset.model.valves;
+        let mut wider = stock;
+        wider.intake.duration += extra_duration;
+        wider.exhaust.duration += extra_duration;
+        preset.model.valves = wider.with_cam_timing(stock.lobe_separation(), stock.advance());
+        governed_idle_residual(&preset, 40.0)
+    };
+    let mean = |xs: &[f64]| xs.iter().sum::<f64>() / xs.len() as f64;
+
+    let (stock_rpms, stock) = idle(0.0);
+    let (_, big) = idle(deg(80.0));
+
+    let target = EnginePreset::cross_plane_v8().idle;
+    let off = stock_rpms
+        .iter()
+        .map(|r| (r - target).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        off < 0.1 * target,
+        "a stock cam must hold its idle: {off:.0} rpm off {target:.0}"
+    );
+    assert!(
+        mean(&big) > mean(&stock) + RESIDUAL_STEP,
+        "a big overlap cam must trap more residual: {:.3} against {:.3}",
+        mean(&big),
+        mean(&stock)
+    );
+}
+
 #[test]
 fn big_cam_chopping_v8_chops_at_idle() {
     let preset = EnginePreset::big_cam_chopping_v8();
