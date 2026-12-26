@@ -1300,9 +1300,10 @@ impl ExhaustManifold {
     /// Advances the manifold by one frame.
     ///
     /// `bank_flux` is the total mass leaving all of this bank's cylinders
-    /// [kg/s], `bank_temperature` the enthalpy-carrying temperature of that
-    /// stream, and `valve_open_fraction` how much of the bank's exhaust valve
-    /// area is currently uncovered.
+    /// [kg/s] and `bank_temperature` the enthalpy-carrying temperature of that
+    /// stream, both filling the collector. `pipe_flux` is what goes into the
+    /// one primary the pipe stands for [kg/s] and `valve_open_fraction` how far
+    /// that primary's exhaust valve is uncovered.
     ///
     /// `turbine_outflow`, when a turbocharger is fitted, is this bank's share
     /// of the turbine's actual mass flow — see
@@ -1317,6 +1318,7 @@ impl ExhaustManifold {
         bank_interval: f64,
         bank_flux: f64,
         bank_temperature: f64,
+        pipe_flux: f64,
         valve_open_fraction: f64,
         turbine_outflow: Option<f64>,
     ) {
@@ -1346,7 +1348,7 @@ impl ExhaustManifold {
         );
 
         if self.mode == ManifoldMode::Acoustic {
-            self.pipe.integrate(dt, c, bank_flux, valve_open_fraction);
+            self.pipe.integrate(dt, c, pipe_flux, valve_open_fraction);
         }
     }
 
@@ -2670,6 +2672,40 @@ impl EngineBlock {
             EngineThermal::cold(self.block_mass, &self.exhaust, self.environment.temperature);
     }
 
+    /// What drives the one pipe of `bank`: the net flow into one cylinder's
+    /// primary [kg/s] and how far that primary's valve is open [-].
+    ///
+    /// A cylinder discharges into its own primary, so the pipe hears one
+    /// cylinder, not the bank: the solved one on its own bank, the first on any
+    /// other. The firings that share a primary, as a rotor's two do, are summed.
+    fn pipe_feed(&self, bank: u8, flows: &[PortFlows]) -> (f64, f64) {
+        let cylinders = &self.firing.cylinders;
+        let source = cylinders
+            .iter()
+            .position(|c| c.bank == bank && c.firing_offset == 0.0)
+            .or_else(|| cylinders.iter().position(|c| c.bank == bank));
+        let Some(source) = source else {
+            return (0.0, 0.0);
+        };
+        // Primaries go by firing slot, which is what puts a rotor's two
+        // firings, half a cycle apart, into its one primary.
+        let primaries = self.exhaust.primaries.len().max(1);
+        let primary = |i: usize| {
+            (cylinders[i].firing_offset / self.firing.interval).round() as usize % primaries
+        };
+        let (mut flux, mut open_area) = (0.0, 0.0);
+        for (i, cyl) in cylinders.iter().enumerate() {
+            if cyl.bank == bank && primary(i) == primary(source) {
+                flux += flows[i].exhaust_net;
+                let theta = wrap_cycle(self.master.cylinder.theta - cyl.firing_offset);
+                open_area += self.model.valves.exhaust.effective_area(theta);
+            }
+        }
+        let reference_area = self.model.valves.exhaust.seat_area();
+        let open_fraction = (open_area / reference_area.max(1e-12)).clamp(0.0, 1.0);
+        (flux, open_fraction)
+    }
+
     /// Pushes the summed per-bank fluxes into the manifolds.
     fn update_manifolds(
         &mut self,
@@ -2689,6 +2725,8 @@ impl EngineBlock {
             /// The outgoing part alone, which is what carries enthalpy.
             out: f64,
             temperature: f64,
+            /// What drives the pipe, see [`EngineBlock::pipe_feed`].
+            pipe_flux: f64,
             open_fraction: f64,
             interval: f64,
         }
@@ -2737,7 +2775,6 @@ impl EngineBlock {
                 let mut flux = 0.0;
                 let mut out = 0.0;
                 let mut enthalpy_flux = 0.0;
-                let mut open_area = 0.0;
 
                 for (i, cyl) in self.firing.cylinders.iter().enumerate() {
                     if cyl.bank != bank {
@@ -2746,8 +2783,6 @@ impl EngineBlock {
                     flux += flows[i].exhaust_net;
                     out += flows[i].exhaust_out;
                     enthalpy_flux += flows[i].exhaust_enthalpy;
-                    let theta = wrap_cycle(self.master.cylinder.theta - cyl.firing_offset);
-                    open_area += self.model.valves.exhaust.effective_area(theta);
                 }
 
                 let temperature = if out > 1e-12 {
@@ -2763,13 +2798,13 @@ impl EngineBlock {
                 } else {
                     temperature
                 };
-                let reference_area = self.model.valves.exhaust.seat_area();
-                let open_fraction = (open_area / reference_area.max(1e-12)).clamp(0.0, 1.0);
+                let (pipe_flux, open_fraction) = self.pipe_feed(bank, &flows);
                 let interval = self.firing.mean_bank_interval(bank);
                 BankFlux {
                     flux,
                     out,
                     temperature,
+                    pipe_flux,
                     open_fraction,
                     interval,
                 }
@@ -3045,6 +3080,7 @@ impl EngineBlock {
                 flux.interval,
                 flux.flux,
                 flux.temperature,
+                flux.pipe_flux,
                 flux.open_fraction,
                 bank_has_induction[bank].then_some(bank_outflow[bank]),
             );
