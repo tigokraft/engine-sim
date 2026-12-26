@@ -530,8 +530,16 @@ pub struct DelayLine {
     buffer: Vec<f32>,
     mask: usize,
     write: usize,
-    allpass_x: f32,
-    allpass_y: f32,
+    allpass: AllpassState,
+}
+
+/// What an allpass read remembers from one sample to the next. It belongs to a
+/// reader, not to the line: two readers sharing one would each filter the
+/// other's samples.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AllpassState {
+    x: f32,
+    y: f32,
 }
 
 impl DelayLine {
@@ -542,8 +550,7 @@ impl DelayLine {
             buffer: vec![0.0; capacity],
             mask: capacity - 1,
             write: 0,
-            allpass_x: 0.0,
-            allpass_y: 0.0,
+            allpass: AllpassState::default(),
         }
     }
 
@@ -556,8 +563,7 @@ impl DelayLine {
     pub fn reset(&mut self) {
         self.buffer.iter_mut().for_each(|s| *s = 0.0);
         self.write = 0;
-        self.allpass_x = 0.0;
-        self.allpass_y = 0.0;
+        self.allpass = AllpassState::default();
     }
 
     /// Writes one sample at the head.
@@ -608,9 +614,20 @@ impl DelayLine {
     /// Reads `delay` samples back from the head using 1st-order Thiran allpass interpolation.
     ///
     /// Preserves full high-frequency energy with constant unity magnitude response
-    /// as delay moves continuously.
+    /// as delay moves continuously. This is the read of a line's only reader;
+    /// where several share it, each keeps its own state and calls
+    /// [`DelayLine::read_with`].
     #[inline(always)]
     pub fn read(&mut self, delay: f32) -> f32 {
+        let mut state = self.allpass;
+        let y = self.read_with(delay, &mut state);
+        self.allpass = state;
+        y
+    }
+
+    /// [`DelayLine::read`] with the caller's filter state.
+    #[inline(always)]
+    pub fn read_with(&self, delay: f32, state: &mut AllpassState) -> f32 {
         let d = delay.clamp(1.0, self.max_delay());
         if d < 1.5 {
             return self.read_linear(d);
@@ -620,9 +637,9 @@ impl DelayLine {
         let a = (1.0 - delta) / (1.0 + delta);
         let len = self.buffer.len();
         let x = self.buffer[(self.write + len - n_int) & self.mask];
-        let y = a * x + self.allpass_x - a * self.allpass_y;
-        self.allpass_x = flush(x);
-        self.allpass_y = flush(y);
+        let y = a * x + state.x - a * state.y;
+        state.x = flush(x);
+        state.y = flush(y);
         y
     }
 }
