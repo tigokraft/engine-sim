@@ -1849,7 +1849,8 @@ fn physics_pipe_and_audio_path_round_trip_times_agree() {
             // the slug of gas outside its mouth.
             let c_ambient = (1.33 * 287.0 * 300.0_f64).sqrt();
             let phys_ambient_round_trip = 2.0 * runner_length / c_ambient;
-            let audio_synth_round_trip = synth.runner_round_trip_seconds(bank_idx) as f64;
+            let audio_synth_round_trip =
+                f64::from(synth.runner_round_trip_seconds(bank_idx).unwrap());
             let diff_synth_samples =
                 (phys_ambient_round_trip - audio_synth_round_trip).abs() * fs as f64;
             assert!(

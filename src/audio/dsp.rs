@@ -4129,8 +4129,13 @@ impl EngineSynth {
     }
 
     /// Mean acoustic round-trip time of a bank's primaries [s].
-    pub fn runner_round_trip_seconds(&self, bank_idx: usize) -> f32 {
-        self.network.bank_mean_round_trip_seconds(bank_idx)
+    /// The waveguide's runner round trip in `bank_idx` [s]; `None` with a
+    /// coupled engine, under which the waveguide is not kept tuned.
+    pub fn runner_round_trip_seconds(&self, bank_idx: usize) -> Option<f32> {
+        match self.engine_path {
+            Some(_) => None,
+            None => Some(self.network.bank_mean_round_trip_seconds(bank_idx)),
+        }
     }
 
     /// Reference to the intake waveguide network.
