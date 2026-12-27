@@ -999,6 +999,7 @@ cargo run --release --example pull -- engines/bmw_s65.toml \
 
 This writes `s65_direct.wav`, `s65_compiled.wav` and `s65_ab.wav` (one after
 the other). The solved side takes far longer than the file's. A file is refused
-once the engine, the settings or the solver it was made from has changed:
-compile it again. `tests/compiled_point.rs` measures the two against each other
-and says when to run it.
+once the engine or the solver it was made from has changed: compile it again.
+Its settings are read from the file itself, so editing `compile.toml` refuses
+nothing; compile again to use the new ones. `tests/compiled_point.rs` measures
+the two against each other and says when to run it.

@@ -2801,3 +2801,49 @@ fn the_block_drives_each_pipe_with_one_cylinder() {
         1.0,
     );
 }
+
+// -- crank sync ---------------------------------------------------------
+
+/// The physics frame of the sync and cold-port tests [s].
+const FRAME: f64 = 1.0 / 480.0;
+
+/// Updates `block` once at `rpm`, and says whether it was fuelled.
+fn fuelled(block: &mut EngineBlock, rpm: f64) -> bool {
+    block.update(FRAME, rpm);
+    !block.model.fuel_cut
+}
+
+#[test]
+fn fuel_waits_for_the_crank_to_turn_once() {
+    let preset = EnginePreset::inline_four();
+    let mut block = preset.block(Environment::default());
+    // A new block is one that is running.
+    assert!(fuelled(&mut block, 900.0));
+
+    // 200 rpm is 1200 deg/s: 360 degrees take 0.300 s.
+    block.cold_start();
+    let first = (1..=480)
+        .find(|_| fuelled(&mut block, 200.0))
+        .expect("never fuelled");
+    let at = f64::from(first) * FRAME;
+    assert!((at - 0.300).abs() <= FRAME + 1e-9, "fuelled at {at} s");
+    // A slow crank is still a known one.
+    assert!(fuelled(&mut block, 20.0));
+    assert!(fuelled(&mut block, 200.0));
+
+    // Stood still, then 359 degrees at 1 degree a frame.
+    assert!(!fuelled(&mut block, 0.0));
+    for degree in 1..=359 {
+        assert!(!fuelled(&mut block, 80.0), "fuelled at {degree} degrees");
+    }
+}
+
+#[test]
+fn cranking_a_running_block_loses_crank_sync() {
+    let preset = EnginePreset::inline_four();
+    let mut block = preset.block(Environment::default());
+    assert!(fuelled(&mut block, 900.0));
+    // The crank is put at rest, though the first update finds it turning.
+    let _ = crate::bench::Driveline::cranking(&preset, &mut block);
+    assert!(!fuelled(&mut block, 200.0));
+}

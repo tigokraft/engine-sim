@@ -10,17 +10,19 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::analysis::orders::RpmCurve;
 use crate::analysis::script::RenderScript;
 use crate::audio::dsp::EngineSynth;
 use crate::audio::gas_path::{CycleSpeed, EnginePath, GasPath, IntakePath};
+use crate::audio::propagation::distance;
 use crate::audio::{EngineControls, Induction, SnapshotSource};
 use crate::bench::{Driveline, EnginePreset, STALL_RPM};
 use crate::compiled::format::{self, Compiled, FormatError};
 use crate::compiled::key::key;
 use crate::environment::Environment;
+use crate::physics::control::Starter;
 use crate::physics::engine_block::EngineBlock;
 use crate::physics::gas_engine::cylinder::CycleTally;
 use crate::physics::gas_engine::{GasEngine, GasEngineError};
@@ -54,6 +56,10 @@ pub const PRIME_STEPS: usize = 600;
 /// while it idles into the first analysis, so the opening half-second would
 /// otherwise read as a dropout.
 const CONTINUITY_LEAD_IN: f64 = 0.5;
+
+/// Speed sound is taken to travel at when saying how soon a key can be heard
+/// [m/s], and the time allowed on top of its flight [s].
+const HEARD: (f64, f64) = (340.0, 0.05);
 
 // ---------------------------------------------------------------------------
 // What to render
@@ -532,6 +538,11 @@ impl Render {
     pub fn continuity(&self) -> Continuity {
         analyse(&self.samples, self.channels, self.sample_rate)
     }
+
+    /// [`Self::continuity`], with silent blocks counted from `from` seconds.
+    pub fn continuity_from(&self, from: f64) -> Continuity {
+        analyse_from(&self.samples, self.channels, self.sample_rate, from)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -594,6 +605,12 @@ impl Continuity {
 
 /// Measures the things that distinguish clean output from a glitchy one.
 pub fn analyse(samples: &[f32], channels: usize, sample_rate: f64) -> Continuity {
+    analyse_from(samples, channels, sample_rate, CONTINUITY_LEAD_IN)
+}
+
+/// [`analyse`], with silent blocks counted from `from` seconds. Everything else
+/// is measured over the whole buffer.
+pub fn analyse_from(samples: &[f32], channels: usize, sample_rate: f64, from: f64) -> Continuity {
     let channels = channels.max(1);
     let mut peak = 0.0f32;
     let mut energy = 0.0f64;
@@ -623,7 +640,7 @@ pub fn analyse(samples: &[f32], channels: usize, sample_rate: f64) -> Continuity
 
     // A dropout is a run of samples the synth failed to fill.
     let block = 256 * channels;
-    let skip = (CONTINUITY_LEAD_IN * sample_rate) as usize * channels;
+    let skip = (from * sample_rate) as usize * channels;
     let silent_blocks = samples[skip.min(samples.len())..]
         .chunks(block)
         .filter(|c| c.len() == block && c.iter().all(|s| s.abs() < 1e-7))
@@ -849,6 +866,11 @@ struct Idle {
     load: (f64, f64, f64),
     /// Torque on the shaft beyond the engine's own [N m].
     extra_load: f64,
+    /// The pedal, and where it is being moved to [-].
+    throttle: f64,
+    pedal: f64,
+    /// Out of mesh but in a [`RenderPlan::render_start`].
+    starter: Starter,
     /// One frame of audio.
     chunk: Vec<f32>,
     /// What the synth multiplies its mix by.
@@ -873,6 +895,30 @@ impl Idle {
             driveline.govern_idle(&mut block, dt);
             block.update(dt, preset.idle);
         }
+        Self::fit(plan, block, driveline, preset.idle)
+    }
+
+    /// Stood overnight and at rest, the starter out of mesh.
+    fn cold(plan: &RenderPlan) -> Result<Self> {
+        let mut block = plan.preset.block(plan.environment);
+        block.throttle = 0.0;
+        block.cold_start();
+        let driveline = Driveline::cranking(plan.preset, &mut block);
+        // The walls take their cold temperatures in an update.
+        block.ecu.cranking = true;
+        block.update(1.0 / PHYSICS_HZ, 0.0);
+        let starter = Starter {
+            engaged: false,
+            ..driveline.starter
+        };
+        let mut idle = Self::fit(plan, block, driveline, 0.0)?;
+        idle.starter = starter;
+        Ok(idle)
+    }
+
+    /// The solved engine of `block`, turning at `rpm`, its crank set free.
+    fn fit(plan: &RenderPlan, block: EngineBlock, driveline: Driveline, rpm: f64) -> Result<Self> {
+        let preset = plan.preset;
         // A rotary has no solved cylinders to turn it.
         if block.rotary {
             return Err(GasEngineError::Rotary.into());
@@ -881,7 +927,7 @@ impl Idle {
             gas_exhaust: Some(plan.gas_exhaust.unwrap_or_default()),
             ..plan.clone()
         };
-        let (mut synth, master_gain) = plan.synth_at(&block, preset.idle)?;
+        let (mut synth, master_gain) = plan.synth_at(&block, rpm)?;
         synth
             .engine_path_mut()
             .expect("an engine with cylinders has the coupled path")
@@ -896,6 +942,9 @@ impl Idle {
             driveline,
             load: preset.load,
             extra_load: 0.0,
+            throttle: 0.0,
+            pedal: 0.0,
+            starter: Starter::default(),
             chunk: vec![0.0; frames * CHANNELS],
             master_gain,
             capture: false,
@@ -928,11 +977,26 @@ impl Idle {
     fn frame(&mut self) {
         let dt = 1.0 / PHYSICS_HZ;
         let rpm = self.rpm();
-        let controls = EngineControls::default();
-        self.block.throttle = 0.0;
+        self.throttle += (self.pedal - self.throttle) * (1.0 - (-dt / PEDAL_LAG).exp());
+        let controls = EngineControls {
+            throttle: self.throttle,
+            starter_hz: self.starter.whine_hz(rpm),
+            ..EngineControls::default()
+        };
+        self.block.throttle = self.throttle;
+        self.block.ecu.cranking = self.starter.engaged;
         self.driveline.rpm = rpm;
-        self.driveline.throttle = 0.0;
-        self.driveline.govern_idle(&mut self.block, dt);
+        self.driveline.throttle = self.throttle;
+        if self.starter.engaged {
+            // The idle valve is opened for the catch, as the live driveline
+            // opens it.
+            let governor = self.driveline.idle_governor;
+            self.block.idle_bypass = (governor.position
+                * (1.0 + self.block.thermal.cold_fraction()))
+            .min(governor.authority);
+        } else {
+            self.driveline.govern_idle(&mut self.block, dt);
+        }
         // Solved cylinders are judged by their own knocks.
         if let Some(knocks) = self.synth.solved_knocks() {
             self.block.report_cylinder_knocks(&knocks);
@@ -942,7 +1006,20 @@ impl Idle {
             .set_snapshot(&self.source.sample(&self.block, rpm, dt, controls));
         self.synth.update_gas_exhaust(&self.block);
         let peak = self.cylinder_mean(|c| c.peak_pressure, self.block.environment.pressure);
-        let torque = self.block.resisting_torque(peak, rpm, self.load) + self.extra_load;
+        let torque = self.block.resisting_torque(peak, rpm, self.load) + self.extra_load
+            - self.starter.torque(rpm);
+        // The engine runs by itself once every cylinder has lit and it holds a
+        // speed the motor cannot give it. Until then no speed counts, however
+        // it was come by.
+        let lit = self
+            .engine()
+            .cylinders()
+            .iter()
+            .enumerate()
+            .all(|(i, c)| !self.block.is_cylinder_live(i) || c.totals().heat > 0.0);
+        if lit {
+            self.starter.update(rpm, dt);
+        }
         if let Some(engine) = self
             .synth
             .engine_path_mut()
@@ -1177,6 +1254,208 @@ impl RenderPlan<'_> {
     }
 }
 
+/// Lag of the pedal's travel [s], the live driveline's.
+const PEDAL_LAG: f64 = 0.12;
+
+/// Longest the starter may take over one engine cycle of the crank before the
+/// engine is given up on [s]. A starter that can turn its engine does it in
+/// under a second.
+const STARTER_GIVES_UP: f64 = 5.0;
+
+/// Time a cold engine is run at rest before it is recorded [s]: its gas and
+/// the filters behind it are built at rest but not quite settled there.
+const REST_SECONDS: f64 = 1.0;
+
+/// A blip of the pedal in a [`StartTimeline`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blip {
+    /// When the foot goes down [s], and how long it stays [s].
+    pub at: f64,
+    pub seconds: f64,
+    /// How far [-].
+    pub throttle: f64,
+}
+
+/// What is done to an engine that has stood overnight: the key, then the pedal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartTimeline {
+    /// Length of the whole [s].
+    pub seconds: f64,
+    /// When the starter goes in [s]. It comes out by itself.
+    pub key_on: f64,
+    pub blips: Vec<Blip>,
+}
+
+impl StartTimeline {
+    /// Refuses a blip that could not be played as written.
+    fn check(&self) -> Result<()> {
+        let mut blips = self.blips.clone();
+        blips.sort_by(|a, b| a.at.total_cmp(&b.at));
+        // Sums of seconds land a hair either side of where they were meant.
+        let slack = 1e-9;
+        for blip in &blips {
+            let (at, end) = (blip.at, blip.at + blip.seconds);
+            if at < self.key_on {
+                bail!("the blip at {at} s is before the key at {} s", self.key_on);
+            }
+            if end > self.seconds + slack {
+                bail!("the blip at {at} s runs past the end at {} s", self.seconds);
+            }
+        }
+        for pair in blips.windows(2) {
+            if pair[0].at + pair[0].seconds > pair[1].at + slack {
+                bail!("the blips at {} s and {} s overlap", pair[0].at, pair[1].at);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A frame of a [`RenderPlan::render_start`].
+#[derive(Debug, Clone, Copy)]
+pub struct StartFrame {
+    pub rpm: f64,
+    /// Where the pedal is [-].
+    pub throttle: f64,
+    /// Whether the pinion is in mesh.
+    pub cranking: bool,
+}
+
+/// What to tell the user of a start that ends with `engine` not running by
+/// itself: the pinion still in mesh, or the crank below [`STALL_RPM`] after it
+/// came out. `None` of one that runs.
+#[must_use]
+pub fn start_failure(engine: &str, frames: &[StartFrame]) -> Option<String> {
+    let last = frames.last()?;
+    let seconds = |count: usize| count as f64 / PHYSICS_HZ;
+    let happened = if last.cranking {
+        format!("still cranking at {:.1} s", seconds(frames.len()))
+    } else if last.rpm < STALL_RPM {
+        let ran = frames
+            .iter()
+            .rposition(|f| f.rpm >= STALL_RPM)
+            .map_or(0, |i| i + 1);
+        format!("stopped after {:.1} s", seconds(ran))
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{engine} did not start: {happened}; the files written hold a failed start"
+    ))
+}
+
+/// A start from cold, and what followed.
+#[derive(Debug, Clone)]
+pub struct StartRender {
+    pub render: Render,
+    /// One a physics frame, [`PHYSICS_HZ`] a second.
+    pub frames: Vec<StartFrame>,
+    /// Time before which the listener cannot have heard the key [s], so that
+    /// silence is no dropout.
+    pub heard_from: f64,
+}
+
+impl RenderPlan<'_> {
+    /// Time the first sound of a key turned at `key_on` can have reached the
+    /// listener by [s].
+    fn heard_from(&self, key_on: f64) -> f64 {
+        let apertures = &self.preset.aperture_positions;
+        let ears = self.preset.listening.position.point(apertures);
+        let nearest = apertures
+            .tailpipes
+            .iter()
+            .chain([&apertures.intake, &apertures.block])
+            .map(|p| distance(ears, p.map(|v| v as f32)))
+            .fold(f32::INFINITY, f32::min);
+        key_on + f64::from(nearest) / HEARD.0 + HEARD.1
+    }
+
+    /// Cranks the cold engine from rest and records everything `timeline` says.
+    /// The crank is free throughout, so every speed is the solved engine's; the
+    /// block model meters fuel, spark and idle air, and says what the friction
+    /// is. The script is not looked at.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::render_idle`], for a blip before the key, past the end or
+    /// over another, and for an engine the starter cannot turn.
+    pub fn render_start(&self, timeline: &StartTimeline) -> Result<StartRender> {
+        timeline.check()?;
+        let started = Instant::now();
+        let mut idle = Idle::cold(self)?;
+        for _ in 0..(REST_SECONDS * PHYSICS_HZ) as usize {
+            idle.frame();
+        }
+        let stem_names: Vec<String> = if self.stems {
+            let names = idle.synth.source_names();
+            names.into_iter().map(str::to_string).collect()
+        } else {
+            Vec::new()
+        };
+        idle.stems = vec![Vec::new(); stem_names.len()];
+        idle.capture = self.stems;
+        let count = (timeline.seconds * PHYSICS_HZ).round() as usize;
+        let key_on = (timeline.key_on * PHYSICS_HZ).round() as usize;
+        let mut samples = Vec::with_capacity(count * idle.chunk.len());
+        let mut frames = Vec::with_capacity(count);
+        // Crank travel towards the next whole cycle under the starter [deg],
+        // and the frames it has taken.
+        let (mut travel, mut taken) = (0.0, 0);
+        for frame in 0..count {
+            let time = frame as f64 / PHYSICS_HZ;
+            if frame == key_on {
+                idle.starter.engage();
+            }
+            idle.pedal = timeline
+                .blips
+                .iter()
+                .find(|b| time >= b.at && time < b.at + b.seconds)
+                .map_or(0.0, |b| b.throttle);
+            idle.frame();
+            if idle.starter.engaged {
+                travel += 6.0 * idle.rpm() / PHYSICS_HZ;
+                taken += 1;
+                if travel >= 720.0 {
+                    (travel, taken) = (0.0, 0);
+                } else if f64::from(taken) > STARTER_GIVES_UP * PHYSICS_HZ {
+                    bail!(
+                        "the starter cannot turn this engine: {travel:.0} degrees in \
+                         {STARTER_GIVES_UP} s, at {time:.1} s"
+                    );
+                }
+            }
+            samples.extend_from_slice(&idle.chunk);
+            frames.push(StartFrame {
+                rpm: idle.rpm(),
+                throttle: idle.throttle,
+                cranking: idle.starter.engaged,
+            });
+        }
+        let wall_seconds = started.elapsed().as_secs_f64();
+        let sample_rate = f64::from(self.sample_rate);
+        let audio_seconds = samples.len() as f64 / (CHANNELS as f64 * sample_rate);
+        let speeds = frames.iter().map(|f| f.rpm).collect();
+        Ok(StartRender {
+            render: Render {
+                master_gain: idle.master_gain,
+                stems: stem_names.into_iter().zip(idle.stems).collect(),
+                pre_nonlinear_mix: idle.pre_nonlinear_mix,
+                samples,
+                channels: CHANNELS,
+                sample_rate,
+                rpm: RpmCurve::new(speeds, 1.0 / PHYSICS_HZ),
+                cost: RenderCost {
+                    audio_seconds,
+                    wall_seconds,
+                    synth_seconds: wall_seconds,
+                },
+            },
+            frames,
+            heard_from: self.heard_from(timeline.key_on),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1395,6 +1674,302 @@ mod tests {
             cell_length: 0.08,
             cfl: 0.8,
         })
+    }
+
+    /// The big-cam LS7, which its starter turns briskly.
+    fn ls7() -> EnginePreset {
+        EnginePreset::from_file("engines/ls7_big_cam.toml").unwrap()
+    }
+
+    /// The LS7 started from cold, the key at 0.5 s.
+    fn started(seconds: f64, blips: Vec<Blip>) -> StartRender {
+        let preset = ls7();
+        let script = script::idle_hold(&preset);
+        idling(&preset, &script)
+            .render_start(&StartTimeline {
+                seconds,
+                key_on: 0.5,
+                blips,
+            })
+            .unwrap()
+    }
+
+    /// The mean speed from `from` to `to` seconds of a start [rev/min].
+    fn mean_between(start: &StartRender, from: f64, to: f64) -> f64 {
+        let frames = &start.frames[(from * PHYSICS_HZ) as usize..(to * PHYSICS_HZ) as usize];
+        frames.iter().map(|f| f.rpm).sum::<f64>() / frames.len() as f64
+    }
+
+    #[test]
+    fn no_fuel_is_injected_until_the_crank_has_turned_once() {
+        use crate::physics::control::SYNC_DEGREES;
+        let preset = ls7();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        let dry = |idle: &Idle| {
+            assert!(idle.block.model.fuel_cut);
+            assert_eq!(idle.block.ecu.wall_film, 0.0);
+            assert_eq!(idle.block.ecu.fuel_delivery, 0.0);
+        };
+        for _ in 0..(1.5 * PHYSICS_HZ) as usize {
+            idle.frame();
+            dry(&idle);
+        }
+        idle.starter.engage();
+        let mut turned = 0.0;
+        for _ in 0..(3.0 * PHYSICS_HZ) as usize {
+            let step = 6.0 * idle.rpm() / PHYSICS_HZ;
+            // A crank that stops against a compression is to be found again.
+            turned = if step == 0.0 { 0.0 } else { turned + step };
+            idle.frame();
+            if idle.block.ecu.wall_film > 0.0 {
+                // On the frame the turn was completed in, give or take
+                // rounding.
+                let past = turned - SYNC_DEGREES;
+                assert!((-1e-6..=step).contains(&past), "fuelled at {turned}");
+                return;
+            }
+            dry(&idle);
+        }
+        panic!("the crank never turned {SYNC_DEGREES} degrees");
+    }
+
+    #[test]
+    fn silence_is_counted_from_when_the_key_can_be_heard() {
+        let rate = 48_000.0;
+        let mut tone: Vec<f32> = (0..48_000)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        // Silent up to 0.6 s, as before a key, and from 0.7 to 0.8 s: of the
+        // blocks of 256 counted from 0.6 s the gap fills the 19th to the 36th.
+        tone[..28_800].fill(0.0);
+        tone[33_600..38_400].fill(0.0);
+        assert_eq!(analyse_from(&tone, 1, rate, 0.6).silent_blocks, 18);
+    }
+
+    #[test]
+    fn a_start_that_ends_without_a_running_engine_says_so() {
+        // Over before any starter has had time to start anything.
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let start = idling(&preset, &script)
+            .render_start(&StartTimeline {
+                seconds: 1.0,
+                key_on: 0.5,
+                blips: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(
+            start_failure("four", &start.frames).unwrap(),
+            "four did not start: still cranking at 1.0 s; the files written hold a failed start"
+        );
+        // Let go by the starter, a second of running, then at rest.
+        let frame = |rpm| StartFrame {
+            rpm,
+            throttle: 0.0,
+            cranking: false,
+        };
+        let second = PHYSICS_HZ as usize;
+        let mut frames = vec![frame(900.0); second];
+        assert_eq!(start_failure("four", &frames), None);
+        frames.resize(2 * second, frame(0.0));
+        let said = start_failure("four", &frames).unwrap();
+        assert!(
+            said.contains("four did not start: stopped after 1.0 s"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_starter_that_cannot_move_the_crank_does_not_creep_it() {
+        let mut preset = EnginePreset::inline_four();
+        // Friction no motor gets past.
+        preset.load.0 = 10_000.0;
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        idle.starter.engage();
+        let rest = idle.engine().angle();
+        for _ in 0..(0.5 * PHYSICS_HZ) as usize {
+            idle.frame();
+            assert_eq!(idle.rpm(), 0.0);
+            assert_eq!(idle.engine().angle(), rest);
+        }
+    }
+
+    #[test]
+    fn an_engine_its_starter_cannot_turn_is_an_error() {
+        let mut preset = EnginePreset::inline_four();
+        // Friction no motor gets past.
+        preset.load.0 = 10_000.0;
+        let script = script::idle_hold(&preset);
+        let timeline = StartTimeline {
+            seconds: 7.0,
+            key_on: 0.5,
+            blips: Vec::new(),
+        };
+        let error = idling(&preset, &script)
+            .render_start(&timeline)
+            .expect_err("accepted")
+            .to_string();
+        assert!(
+            error.contains("the starter cannot turn this engine"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_blip_that_cannot_be_played_is_refused() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let blip = |at, seconds| Blip {
+            at,
+            seconds,
+            throttle: 0.2,
+        };
+        for (blips, says) in [
+            (vec![blip(0.2, 0.2)], "before the key"),
+            (vec![blip(2.0, 0.5), blip(1.0, 1.2)], "overlap"),
+            (vec![blip(2.9, 0.2)], "past the end"),
+        ] {
+            let timeline = StartTimeline {
+                seconds: 3.0,
+                key_on: 0.5,
+                blips,
+            };
+            let error = idling(&preset, &script)
+                .render_start(&timeline)
+                .err()
+                .unwrap_or_else(|| panic!("{says}: accepted"))
+                .to_string();
+            assert!(error.contains(says), "{error}");
+        }
+        // Blips that touch each other, the key and the end can be played.
+        let timeline = StartTimeline {
+            seconds: 3.0,
+            key_on: 0.5,
+            blips: vec![blip(0.5, 0.2), blip(0.7, 0.1), blip(2.8, 0.2)],
+        };
+        timeline.check().unwrap();
+    }
+
+    #[test]
+    fn the_key_is_turned_on_an_engine_at_ambient() {
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        for _ in 0..(REST_SECONDS * PHYSICS_HZ) as usize {
+            idle.frame();
+        }
+        let ambient = idle.block.environment.temperature;
+        let thermal = &idle.block.thermal;
+        let walls = thermal
+            .exhaust
+            .primaries
+            .iter()
+            .chain(&thermal.exhaust.secondaries)
+            .chain([&thermal.exhaust.tailpipe])
+            .map(|section| section.wall.temperature);
+        let solved = idle
+            .engine()
+            .cylinders()
+            .iter()
+            .map(|c| c.model().heat.wall_temperature);
+        for temperature in [thermal.coolant_temperature(), thermal.oil_temperature()]
+            .into_iter()
+            .chain(walls)
+            .chain(solved)
+        {
+            assert!(
+                (temperature - ambient).abs() < 0.1,
+                "{temperature} K in {ambient} K air"
+            );
+        }
+    }
+
+    #[test]
+    fn the_starter_stays_in_until_the_cylinders_have_lit() {
+        use crate::physics::control::STARTER_RELEASE_HOLD;
+        let preset = EnginePreset::inline_four();
+        let script = script::idle_hold(&preset);
+        let mut idle = Idle::cold(&idling(&preset, &script)).unwrap();
+        // No spark, and something else turning the shaft faster than the
+        // motor can.
+        idle.block.ignition_cut = true;
+        idle.extra_load = -60.0;
+        idle.starter.engage();
+        // Longer over the motor's free speed than it takes to be thrown out.
+        let long = (2.0 * STARTER_RELEASE_HOLD * PHYSICS_HZ) as usize;
+        let mut over = 0;
+        for _ in 0..(10.0 * PHYSICS_HZ) as usize {
+            idle.frame();
+            assert!(idle.starter.engaged, "out at {} rpm", idle.rpm());
+            over = if idle.rpm() > idle.starter.free_speed {
+                over + 1
+            } else {
+                0
+            };
+            if over == long {
+                return;
+            }
+        }
+        panic!("never held over {} rpm", idle.starter.free_speed);
+    }
+
+    #[test]
+    fn a_cold_engine_starts_from_rest_and_idles() {
+        let start = started(6.0, Vec::new());
+        let before = &start.frames[..(0.5 * PHYSICS_HZ) as usize];
+        assert!(before.iter().all(|f| f.rpm == 0.0 && !f.cranking));
+        // And nothing is heard of it: under -80 dB of full scale.
+        let heard = (0.5 * f64::from(OFFLINE_RATE)) as usize * CHANNELS;
+        let loudest = start.render.samples[..heard]
+            .iter()
+            .fold(0.0f32, |a, s| a.max(s.abs()));
+        assert!(loudest < 1e-4, "{loudest}");
+        // The pinion comes out by itself, and only once the engine has
+        // outrun the motor.
+        let released = start
+            .frames
+            .iter()
+            .skip(before.len())
+            .position(|f| !f.cranking)
+            .expect("still cranking")
+            + before.len();
+        // The speed it was judged by is the one the frame began at.
+        assert!(start.frames[released - 1].rpm >= crate::physics::control::STARTER_FREE_SPEED);
+        assert!(start.frames[released..].iter().all(|f| !f.cranking));
+        // It may sag as the motor leaves it, but from a second on it runs.
+        let slowest = start.frames[released + PHYSICS_HZ as usize..]
+            .iter()
+            .map(|f| f.rpm)
+            .fold(f64::INFINITY, f64::min);
+        let idle = mean_between(&start, 4.0, 6.0);
+        println!("released at {released}, slowest {slowest:.0}, then {idle:.0} rpm");
+        assert!(slowest > STALL_RPM, "{slowest} rpm");
+        assert!(start.render.samples.iter().all(|s| s.is_finite()));
+        assert_eq!(start_failure("LS7", &start.frames), None);
+    }
+
+    #[test]
+    fn a_blip_raises_the_speed_and_lets_it_go_again() {
+        let blip = Blip {
+            at: 6.0,
+            seconds: 0.4,
+            throttle: 0.3,
+        };
+        let start = started(10.0, vec![blip]);
+        let before = mean_between(&start, 5.0, 6.0);
+        let peak = start.frames[(6.0 * PHYSICS_HZ) as usize..(8.0 * PHYSICS_HZ) as usize]
+            .iter()
+            .map(|f| f.rpm)
+            .fold(0.0, f64::max);
+        let after = mean_between(&start, 9.0, 10.0);
+        println!("{before:.0} rpm, up to {peak:.0}, then {after:.0}");
+        assert!(peak > before + 500.0, "{before} to {peak} rpm");
+        assert!(
+            (after - before).abs() < 0.2 * before,
+            "{before} then {after}"
+        );
     }
 
     #[test]

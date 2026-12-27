@@ -2073,16 +2073,15 @@ impl EngineBlock {
         // is its own.
         let limiter = self.ecu.evaluate_limiter(rpm);
         let dfco = self.ecu.update_dfco(self.throttle, rpm);
-        // A cranking engine is fuelled as soon as the ECU has a crank signal to
-        // fuel against, and not before: below that the cylinders are gas springs
-        // and there is nothing in them to light. It is not the starter letting
+        // An engine is fuelled and fired once the ECU knows where the crank is,
+        // and not before, starter or no starter. It is not the starter letting
         // go that starts the engine — the engine catches under the starter and
         // the starter notices afterwards.
-        let no_sync = self.ecu.cranking && rpm.abs() < crate::physics::control::CRANK_SYNC_RPM;
-        let spark_cut = self.ignition_cut || limiter == LimiterCut::Spark;
+        let synced = self.ecu.update_sync(rpm, frame_dt);
+        let spark_cut = !synced || self.ignition_cut || limiter == LimiterCut::Spark;
         self.model.fuel_cut = dfco
             || limiter == LimiterCut::Fuel
-            || no_sync
+            || !synced
             || self.ecu.motoring
             || (spark_cut && !self.model.combustion.is_spark_ignited());
         let cold = self.thermal.cold_fraction();
@@ -2669,6 +2668,7 @@ impl EngineBlock {
 
     /// Puts every thermal mass back to ambient: an engine that stood overnight.
     pub fn cold_start(&mut self) {
+        self.ecu.lose_sync();
         self.thermal =
             EngineThermal::cold(self.block_mass, &self.exhaust, self.environment.temperature);
     }
