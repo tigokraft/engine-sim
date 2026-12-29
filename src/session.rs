@@ -244,10 +244,10 @@ impl Rig {
         // tuned to the rate it will actually be played at.
         let mut config = preset.synth_config(&block, 48_000.0);
         config.group_sources = true;
-        // The catalogue read the file without checking its source names.
         #[cfg(test)]
         injected_fault(preset.name, "open");
 
+        // The catalogue read the file without checking its source names.
         let started = match preset.check_sources() {
             Ok(()) => EngineAudio::start_with_gas(config, &block),
             Err(why) => Err(anyhow::anyhow!(
