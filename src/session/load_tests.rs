@@ -8,7 +8,10 @@ use crate::ui::telemetry::Loaded;
 
 /// The frozen copy of the S65's file, so that the engine under test is one the catalogue has not.
 fn s65() -> EnginePreset {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/app/tests/fixtures/bmw_s65.toml");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/app/tests/fixtures/bmw_s65.toml"
+    );
     let text = std::fs::read_to_string(path).expect("the S65's file");
     EnginePreset::from_toml(&text).expect("it loads")
 }
@@ -135,7 +138,11 @@ fn an_engine_that_panics_being_built_is_reported_and_the_old_one_stays() {
     let _ = session.commands().send(Command::ToggleCut);
     let after = wait_for(&session, |t| t.manual_cut);
     assert_eq!(
-        (after.preset_name.as_str(), after.throttle_target, after.loaded),
+        (
+            after.preset_name.as_str(),
+            after.throttle_target,
+            after.loaded
+        ),
         ("Good", 0.5, true)
     );
     stop(session);
@@ -206,7 +213,11 @@ fn a_dead_solver_is_reported_once_and_the_engine_kept() {
     let _ = session.commands().send(Command::ToggleCut);
     let after = wait_for(&session, |t| t.manual_cut);
     assert_eq!(
-        (after.preset_name.as_str(), after.throttle_target, after.loaded),
+        (
+            after.preset_name.as_str(),
+            after.throttle_target,
+            after.loaded
+        ),
         ("Quiet __dead_solver", 0.5, true)
     );
 
