@@ -62,6 +62,14 @@ fn open_change_undo_redo_save_as_and_drive() {
     assert_eq!(editor.save(&shipped), Ok(()));
     let again = Editor::open(&saved, &shipped).expect("opens");
     assert_eq!(redline(&again), 7100.0);
+
+    // And once more: what was saved is now what is expected on the disk.
+    editor
+        .edit(&[set("block.redline", "7200.0")])
+        .expect("edits");
+    assert_eq!(editor.save(&shipped), Ok(()));
+    let again = Editor::open(&saved, &shipped).expect("opens");
+    assert_eq!(redline(&again), 7200.0);
 }
 
 #[test]
