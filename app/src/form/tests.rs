@@ -177,3 +177,35 @@ fn a_choice_is_one_edit() {
         set("block.limiter_mode", "\"SoftCut\"").map(|e| vec![e])
     );
 }
+
+#[test]
+#[ignore = "piece: form"]
+fn a_number_with_an_exponent_is_read_only() {
+    // Millimetres are made by moving the point, which an exponent does not
+    // allow: "9.2e-2 mm" would be a thousandth of the bore, and 95 typed
+    // there would be written as 95 m.
+    let text = S65.replacen("bore = 0.092", "bore = 9.2e-2", 1);
+    assert_ne!(text, S65);
+    let rows = rows(&text, &check(&text));
+    let bore = row(&rows, "cylinder.bore");
+    assert_eq!(
+        (bore.shown.as_str(), bore.places, bore.unit, bore.widget),
+        ("9.2e-2", 0, "", Widget::ReadOnly)
+    );
+    assert_eq!(commit(&bore, "95"), None);
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn quotes_and_backslashes_are_written_escaped() {
+    let note = row(&s65_rows(), "identity.note");
+    // Unescaped, the quotes end the string and `\n` and `\t` become a line
+    // break and a tab.
+    let typed = r#"the "M" car, C:\new\table"#;
+    let Some(Edit::Set { value, .. }) = commit(&note, typed) else {
+        panic!("no edit");
+    };
+    let back: toml::Table =
+        toml::from_str(&format!("note = {value}\n")).unwrap_or_else(|e| panic!("{value}: {e}"));
+    assert_eq!(back["note"].as_str(), Some(typed));
+}
