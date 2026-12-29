@@ -1,0 +1,179 @@
+use eframe::egui;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+
+use super::*;
+use crate::check::{check, Problem};
+
+const S65: &str = include_str!("../../../engines/bmw_s65.toml");
+
+fn row(rows: &[Row], path: &str) -> Row {
+    rows.iter()
+        .find(|r| r.path.to_string() == path)
+        .unwrap_or_else(|| panic!("no row {path}"))
+        .clone()
+}
+
+fn s65_rows() -> Vec<Row> {
+    rows(S65, &check(S65))
+}
+
+fn set(path: &str, value: &str) -> Option<Edit> {
+    Some(Edit::Set {
+        path: Path::parse(path).expect("a path"),
+        value: value.to_string(),
+    })
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn a_size_is_shown_in_millimetres_and_written_in_metres() {
+    let rows = s65_rows();
+    let bore = row(&rows, "cylinder.bore");
+    assert_eq!((bore.shown.as_str(), bore.unit), ("92", "mm"));
+    assert_eq!(commit(&bore, "95"), set("cylinder.bore", "0.095"));
+    assert_eq!(commit(&bore, "0.03"), set("cylinder.bore", "0.00003"));
+    for unchanged in ["92", "92.0", "abc", ""] {
+        assert_eq!(commit(&bore, unchanged), None, "{unchanged:?}");
+    }
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn floats_and_integers_keep_their_kind() {
+    let rows = s65_rows();
+    let redline = row(&rows, "block.redline");
+    assert_eq!(commit(&redline, "8000"), set("block.redline", "8000.0"));
+    let valves = row(&rows, "cylinder.intake_valves");
+    assert_eq!(commit(&valves, "3"), set("cylinder.intake_valves", "3"));
+    assert_eq!(commit(&valves, "2.5"), None);
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn list_elements_have_rows_of_their_own() {
+    let rows = s65_rows();
+    assert_eq!(row(&rows, "firing.sequence[1]").shown, "5");
+    assert_eq!(row(&rows, "block.load[1]").shown, "0.014");
+    let length = row(&rows, "exhaust.primaries[3].sections[0].length");
+    assert_eq!(
+        (length.widget, length.shown.as_str()),
+        (Widget::Number, "60")
+    );
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn what_would_change_the_shape_of_the_file_is_read_only() {
+    let rows = s65_rows();
+    for path in [
+        "combustion.type",
+        "exhaust.crossover.type",
+        "cylinder.cam_phasing.intake_deg[0][0]",
+    ] {
+        let row = row(&rows, path);
+        assert_eq!(row.widget, Widget::ReadOnly, "{path}");
+        assert_eq!(commit(&row, "1"), None, "{path}");
+    }
+    let limiter = row(&rows, "block.limiter_mode");
+    assert_eq!(
+        limiter.widget,
+        Widget::Choice(&["HardCut", "SoftCut", "RotatingStutter"])
+    );
+    assert_eq!(
+        commit(&limiter, "SoftCut"),
+        set("block.limiter_mode", "\"SoftCut\"")
+    );
+    // Absent from the file, so no row: adding a key is a later piece.
+    assert!(rows.iter().all(|r| r.path.to_string() != "exhaust.mode"));
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn two_errors_each_sit_on_their_own_row() {
+    let report = Report {
+        problems: ["cylinder.bore", "block.mass"]
+            .map(|path| Problem {
+                path: Path::parse(path),
+                message: format!("bad {path}"),
+            })
+            .to_vec(),
+        warnings: Vec::new(),
+        engine: None,
+    };
+    let rows = rows(S65, &report);
+    assert_eq!(
+        row(&rows, "cylinder.bore").error.as_deref(),
+        Some("bad cylinder.bore")
+    );
+    assert_eq!(
+        row(&rows, "block.mass").error.as_deref(),
+        Some("bad block.mass")
+    );
+    assert_eq!(rows.iter().filter(|r| r.error.is_some()).count(), 2);
+}
+
+/// The S65's rows at these paths, in a window.
+fn window(paths: &[&str]) -> Harness<'static, Vec<Edit>> {
+    let all = s65_rows();
+    let shown: Vec<Row> = paths.iter().map(|path| row(&all, path)).collect();
+    let mut drafts = Drafts::new();
+    Harness::new_ui_state(
+        move |ui, made: &mut Vec<Edit>| made.extend(show(ui, &shown, &mut drafts)),
+        Vec::new(),
+    )
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn a_tick_box_makes_one_edit() {
+    let mut window = window(&["block.anti_lag"]);
+    window
+        .get_by_role_and_label(Role::CheckBox, "block.anti_lag")
+        .click();
+    window.run();
+    assert_eq!(
+        Some(window.state().clone()),
+        set("block.anti_lag", "true").map(|e| vec![e])
+    );
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn a_typed_number_is_one_edit_when_the_field_is_left() {
+    let mut window = window(&["block.redline"]);
+    window
+        .get_by_role_and_label(Role::TextInput, "block.redline")
+        .focus();
+    window.run();
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.run();
+    window
+        .get_by_role_and_label(Role::TextInput, "block.redline")
+        .type_text("7500");
+    window.run();
+    assert!(window.state().is_empty(), "committed while typing");
+    window.key_press(egui::Key::Enter);
+    window.run();
+    assert_eq!(
+        Some(window.state().clone()),
+        set("block.redline", "7500.0").map(|e| vec![e])
+    );
+}
+
+#[test]
+#[ignore = "piece: form"]
+fn a_choice_is_one_edit() {
+    let mut window = window(&["block.limiter_mode"]);
+    window
+        .get_by_role_and_label(Role::ComboBox, "block.limiter_mode")
+        .click();
+    window.run();
+    window.get_by_label("SoftCut").click();
+    window.run();
+    assert_eq!(
+        Some(window.state().clone()),
+        set("block.limiter_mode", "\"SoftCut\"").map(|e| vec![e])
+    );
+}

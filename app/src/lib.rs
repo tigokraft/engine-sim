@@ -3,5 +3,6 @@
 pub mod check;
 pub mod doc;
 pub mod files;
+pub mod form;
 pub mod schema;
 pub mod units;
