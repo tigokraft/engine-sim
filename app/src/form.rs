@@ -43,6 +43,10 @@ pub type Drafts = BTreeMap<String, String>;
 /// entry, but no `type` key (changing one adds and removes keys) and nothing
 /// under [`crate::schema::EXCEPTIONS`]; the rest is read-only. A key the file
 /// does not have gets no row.
+///
+/// Where [`crate::units::shift`] cannot move a number's point (it is written
+/// with an exponent) the row shows the literal as written, with `places` 0, no
+/// unit, and is read-only.
 pub fn rows(text: &str, report: &Report) -> Vec<Row> {
     let _ = (text, report);
     todo!("piece: form")
