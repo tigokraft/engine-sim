@@ -11,4 +11,9 @@ rust-engine-sim = { path = ".." }
 eframe = "0.35"
 egui_plot = "0.36"
 anyhow = "1.0"
+toml_edit = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+egui_kittest = "0.35"
+toml = "0.8"
