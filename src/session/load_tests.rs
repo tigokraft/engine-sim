@@ -168,3 +168,50 @@ fn a_panic_while_an_engine_is_discarded_still_loads_the_next() {
     wait_for(&session, |t| t.preset_name == "Next");
     stop(session);
 }
+
+#[test]
+#[ignore = "piece: session"]
+fn an_engine_that_panics_opening_its_audio_gives_way_to_the_one_before() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Good"));
+    wait_for(&session, |t| t.preset_name == "Good");
+
+    load(&session, named("Bad __panic_open"));
+    assert!(failure(&session).contains("injected open fault"));
+    // The old audio had gone, so the engine before is built again.
+    let _ = session.commands().send(Command::SetThrottle(0.5));
+    let after = wait_for(&session, |t| t.throttle_target == 0.5);
+    assert_eq!((after.preset_name.as_str(), after.loaded), ("Good", true));
+    stop(session);
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn a_dead_solver_is_reported_once_and_the_engine_kept() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Quiet __dead_solver"));
+    failure(&session);
+    let _ = session.commands().send(Command::SetThrottle(0.5));
+    wait_for(&session, |t| t.throttle_target == 0.5);
+
+    // Once for this engine, not once a step: a second would be here at once.
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        if let Ok(SimEvent::EngineFailed(why)) =
+            session.events().recv_timeout(Duration::from_millis(50))
+        {
+            panic!("reported again: {why}");
+        }
+    }
+    let _ = session.commands().send(Command::ToggleCut);
+    let after = wait_for(&session, |t| t.manual_cut);
+    assert_eq!(
+        (after.preset_name.as_str(), after.throttle_target, after.loaded),
+        ("Quiet __dead_solver", 0.5, true)
+    );
+
+    // The next engine whose solver dies is reported too.
+    load(&session, named("Again __dead_solver"));
+    failure(&session);
+    stop(session);
+}
