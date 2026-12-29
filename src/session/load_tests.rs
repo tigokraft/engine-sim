@@ -125,14 +125,19 @@ fn an_engine_that_panics_being_built_is_reported_and_the_old_one_stays() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Good"));
     wait_for(&session, |t| t.preset_name == "Good");
+    let _ = session.commands().send(Command::SetThrottle(0.5));
+    wait_for(&session, |t| t.throttle_target == 0.5);
 
     load(&session, named("Bad __panic_build"));
     assert!(failure(&session).contains("injected build fault"));
-    wait_for(&session, |t| t.preset_name == "Good" && t.loaded);
-
-    // The thread still takes commands.
-    let _ = session.commands().send(Command::SetThrottle(0.5));
-    wait_for(&session, |t| t.throttle_target == 0.5);
+    // The thread still takes commands, and the engine that was running was
+    // never let go: one built again would have its pedal at 0.
+    let _ = session.commands().send(Command::ToggleCut);
+    let after = wait_for(&session, |t| t.manual_cut);
+    assert_eq!(
+        (after.preset_name.as_str(), after.throttle_target, after.loaded),
+        ("Good", 0.5, true)
+    );
     stop(session);
 }
 
@@ -145,9 +150,9 @@ fn an_engine_that_panics_running_is_dropped_for_the_one_before() {
 
     load(&session, named("Bad __panic_step"));
     assert!(failure(&session).contains("injected step fault"));
-    wait_for(&session, |t| t.preset_name == "Good");
     let _ = session.commands().send(Command::SetThrottle(0.25));
-    wait_for(&session, |t| t.throttle_target == 0.25);
+    let after = wait_for(&session, |t| t.throttle_target == 0.25);
+    assert_eq!((after.preset_name.as_str(), after.loaded), ("Good", true));
     stop(session);
 }
 
