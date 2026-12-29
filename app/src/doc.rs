@@ -67,6 +67,14 @@ impl Document {
         todo!("piece: document")
     }
 
+    /// Takes `text`, which must be TOML, as the committed text, as one undo
+    /// step made like [`Self::apply`]'s: how a save that rewrote the text
+    /// hands it back. Whether the text changed.
+    pub fn replace(&mut self, text: String) -> Result<bool, String> {
+        let _ = text;
+        todo!("piece: document")
+    }
+
     /// Shows `batch` made on the committed text, without keeping it: each call
     /// starts from the committed text again, and no undo step is made.
     pub fn preview(&mut self, batch: &[Edit]) -> Result<(), String> {

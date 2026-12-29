@@ -205,3 +205,26 @@ fn a_preview_starts_from_the_committed_text_and_leaves_undo_alone() {
     assert!(doc.undo());
     assert_eq!(doc.text(), "a = 1\n");
 }
+
+#[test]
+#[ignore = "piece: document"]
+fn a_replaced_text_is_one_undo_step() {
+    let mut doc = open("a = 1\n");
+    assert_eq!(doc.replace("# copy\na = 1\n".to_string()), Ok(true));
+    assert_eq!(doc.text(), "# copy\na = 1\n");
+    assert!(doc.is_dirty(), "replacing is not saving");
+    doc.mark_saved();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "a = 1\n");
+    assert!(doc.is_dirty());
+    assert!(!doc.undo(), "one step only");
+    assert!(doc.redo());
+    assert!(!doc.is_dirty());
+
+    // The same text is no step, and what is not TOML is refused.
+    assert_eq!(doc.replace("# copy\na = 1\n".to_string()), Ok(false));
+    assert!(doc.replace("a =".to_string()).is_err());
+    assert_eq!(doc.text(), "# copy\na = 1\n");
+    assert!(doc.undo());
+    assert!(!doc.undo(), "nothing was pushed by either");
+}
