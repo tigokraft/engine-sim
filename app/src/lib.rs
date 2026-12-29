@@ -2,7 +2,9 @@
 
 pub mod check;
 pub mod doc;
+pub mod editor;
 pub mod files;
 pub mod form;
+pub mod live;
 pub mod schema;
 pub mod units;
