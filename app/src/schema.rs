@@ -85,6 +85,8 @@ pub enum Range {
     Any,
     /// Above zero.
     Positive,
+    /// Above this, for a ratio that means nothing at or below it.
+    Above(f64),
     NotNegative,
     /// Above zero and at most one.
     Fraction,
