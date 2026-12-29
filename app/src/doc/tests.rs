@@ -23,13 +23,28 @@ fn after(text: &str, batch: &[Edit]) -> String {
 }
 
 #[test]
+#[ignore = "piece: document"]
 fn every_shipped_file_is_held_byte_for_byte() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../engines");
     let mut seen = 0;
     for entry in std::fs::read_dir(folder).expect("the engines") {
         let path = entry.expect("an entry").path();
         let text = std::fs::read_to_string(&path).expect("a file");
-        assert_eq!(open(&text).text(), text, "{}", path.display());
+        let mut doc = open(&text);
+        assert_eq!(doc.text(), text, "{}", path.display());
+        // Changed and set back: the line, its comment and all the rest are as
+        // they were.
+        let file: toml::Value = toml::from_str(&text).expect("TOML");
+        let redline = &file["block"]["redline"];
+        let redline = redline
+            .as_float()
+            .or_else(|| redline.as_integer().map(|n| n as f64))
+            .expect("a redline");
+        assert_eq!(doc.apply(&[set("block.redline", "1234.0")]), Ok(true));
+        assert_ne!(doc.text(), text, "{}", path.display());
+        let back = format!("{redline:?}");
+        assert_eq!(doc.apply(&[set("block.redline", &back)]), Ok(true));
+        assert_eq!(doc.text(), text, "{}", path.display());
         seen += 1;
     }
     assert!(seen >= 20, "{seen}");
@@ -125,6 +140,17 @@ fn a_one_line_array_is_marked_once_with_the_whole_old_array() {
     doc.apply(&[set("block.load[0]", "5.0"), set("block.load[1]", "0.014")])
         .expect("applies");
     assert_eq!(doc.text(), text);
+
+    // An element of an inner array: the old value is the whole outer one.
+    let nested = "tips = [[1.0, 2.0], [3.0, 4.0]]\n";
+    let mut doc = open(nested);
+    doc.apply(&[set("tips[1][0]", "5.0")]).expect("applies");
+    assert_eq!(
+        doc.text(),
+        "tips = [[1.0, 2.0], [5.0, 4.0]] # [user], was [[1.0, 2.0], [3.0, 4.0]]\n"
+    );
+    doc.apply(&[set("tips[1][0]", "3.0")]).expect("applies");
+    assert_eq!(doc.text(), nested);
 }
 
 #[test]
@@ -165,6 +191,17 @@ fn an_inline_table_is_refused_and_nothing_changes() {
         .is_err());
     assert_eq!(doc.text(), text);
     assert!(!doc.is_dirty());
+
+    // A key that is not there, a place past the end and a text that is not a
+    // TOML value are refused too, after a good edit that must not stay.
+    let text = "a = 1\nlist = [1, 2]\n";
+    for (path, value) in [("b", "2"), ("list[2]", "3"), ("a", "1 2")] {
+        let mut doc = open(text);
+        let batch = [set("list[0]", "9"), set(path, value)];
+        assert!(doc.apply(&batch).is_err(), "{path} = {value}");
+        assert_eq!(doc.text(), text, "{path} = {value}");
+        assert!(!doc.undo());
+    }
 }
 
 #[test]
