@@ -124,7 +124,9 @@ pub const EXCEPTIONS: [&str; 5] = [
 ];
 
 /// Every key, in the order the forms show them.
-pub const FIELDS: &[Field] = &[];
+pub const FIELDS: &[Field] = TABLE;
+
+const TABLE: &[Field] = &[];
 
 /// The entry for `path`. `sibling` gives the text of another key of the same
 /// table, for entries that belong only to one `type`.
