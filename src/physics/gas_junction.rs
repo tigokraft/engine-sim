@@ -534,6 +534,15 @@ impl GasNetwork {
         self.team.stale = true;
     }
 
+    /// The threads that step the network: what was asked for until the first
+    /// substep starts the helpers, and then as many as the system gave.
+    pub fn threads(&self) -> usize {
+        self.team
+            .crew
+            .as_ref()
+            .map_or(self.team.threads, Crew::threads)
+    }
+
     /// Shares the network out among the threads.
     fn muster(&mut self) {
         let threads = self.team.threads.max(1);

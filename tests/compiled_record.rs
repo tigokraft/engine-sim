@@ -9,8 +9,8 @@ use rust_engine_sim::compiled::format::{
     decode, encode, Compiled, Point, Rate, SampleType, Samples,
 };
 use rust_engine_sim::compiled::record::{
-    compile, compile_file, header, payload_bytes, write_atomic, Capture, CaptureError, Progress,
-    SAMPLE_RATE,
+    compile, compile_file, header, payload_bytes, write_atomic, Capture, CaptureError,
+    CompileError, Progress, SAMPLE_RATE,
 };
 use rust_engine_sim::compiled::settings::{presets, Settings, SettingsError};
 use rust_engine_sim::environment::Environment;
@@ -137,6 +137,7 @@ fn coarse_s65() -> Compiled {
         &COARSE,
         4100.0,
         1.0,
+        1,
         |_| {},
     )
     .unwrap()
@@ -625,6 +626,7 @@ fn a_point_is_recorded_after_its_settling_cycles() {
             &settings,
             4_100.0,
             1.0,
+            1,
             |progress| {
                 if let Progress::Time { cycles_left, .. } = progress {
                     left = cycles_left;
@@ -666,6 +668,7 @@ fn a_folder_that_is_not_there_is_refused_before_anything_is_solved() {
         &COARSE,
         4_100.0,
         1.0,
+        1,
         &folder.join("s65.engc"),
         |_| solving = true,
     )
@@ -740,4 +743,53 @@ fn each_wall_is_recorded_under_its_own_name() {
             }
         }
     }
+}
+
+#[test]
+fn any_number_of_threads_writes_the_same_file() {
+    let preset = fixture("bmw_s65");
+    let written = |threads: usize| {
+        let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("threads-{}-{threads}.engc", std::process::id()));
+        let mut said = 0;
+        compile_file(
+            &preset,
+            Environment::default(),
+            &COARSE,
+            4_100.0,
+            1.0,
+            threads,
+            &out,
+            |progress| {
+                if let Progress::Size { threads, .. } = progress {
+                    said = threads;
+                }
+            },
+        )
+        .unwrap();
+        let bytes = fs::read(&out).unwrap();
+        fs::remove_file(&out).unwrap();
+        (bytes, said)
+    };
+    let (one, said_one) = written(1);
+    let (three, said_three) = written(3);
+    assert_eq!((said_one, said_three), (1, 3));
+    assert!(one == three, "the files differ");
+}
+
+#[test]
+fn no_threads_is_refused_before_anything_is_solved() {
+    let mut solving = false;
+    let refused = compile(
+        &fixture("bmw_s65"),
+        Environment::default(),
+        &COARSE,
+        4_100.0,
+        1.0,
+        0,
+        |_| solving = true,
+    )
+    .unwrap_err();
+    assert!(matches!(refused, CompileError::Argument(_)), "{refused}");
+    assert!(!solving);
 }

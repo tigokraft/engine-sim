@@ -643,6 +643,8 @@ pub enum Progress {
         samples_per_cycle: u32,
         /// See [`payload_bytes`].
         payload_bytes: u64,
+        /// The threads the engine says it will be solved on.
+        threads: usize,
     },
     /// Once the engine is primed and one more cycle is run: how long that
     /// cycle took, and about how many are left.
@@ -690,12 +692,14 @@ impl From<CaptureError> for CompileError {
 /// # Errors
 ///
 /// As [`compile`], and for a file that cannot be written.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_file(
     preset: &EnginePreset,
     environment: Environment,
     settings: &Settings,
     rpm: f64,
     throttle: f64,
+    threads: usize,
     out: &Path,
     progress: impl FnMut(Progress),
 ) -> Result<usize, CompileError> {
@@ -710,7 +714,15 @@ pub fn compile_file(
             out.display()
         )));
     }
-    let compiled = compile(preset, environment, settings, rpm, throttle, progress)?;
+    let compiled = compile(
+        preset,
+        environment,
+        settings,
+        rpm,
+        throttle,
+        threads,
+        progress,
+    )?;
     let failed = |why: String| CompileError::Write(format!("writing {}: {why}", out.display()));
     let bytes = encode(&compiled, key(preset, &environment, settings))
         .map_err(|why| failed(why.to_string()))?;
@@ -720,12 +732,16 @@ pub fn compile_file(
 
 /// `preset` solved at `rpm` and `throttle` and recorded as a file of one point
 /// of [`Settings::cycles`] cycles and the run-on.
+///
+/// The solver runs on `threads` threads, at least 1. That changes how long it
+/// takes and nothing in the file, so it is not one of the [`Settings`].
 pub fn compile(
     preset: &EnginePreset,
     environment: Environment,
     settings: &Settings,
     rpm: f64,
     throttle: f64,
+    threads: usize,
     mut progress: impl FnMut(Progress),
 ) -> Result<Compiled, CompileError> {
     settings.check().map_err(CompileError::Settings)?;
@@ -734,6 +750,9 @@ pub fn compile(
     }
     if !(0.0..=1.0).contains(&throttle) {
         return Err(CompileError::Argument("throttle must be 0 to 1"));
+    }
+    if threads == 0 {
+        return Err(CompileError::Argument("threads must be at least 1"));
     }
     let turned = rpm / 120.0 / f64::from(SAMPLE_RATE);
     let samples_per_cycle = checked_samples_in(turned)?;
@@ -760,11 +779,15 @@ pub fn compile(
     };
     let mut path =
         EnginePath::new(&block, SAMPLE_RATE as f32, grid).map_err(CompileError::Engine)?;
+    let engine = path.engine_mut().ok_or(CaptureError::NotSolved)?;
+    engine.set_threads(threads);
+    let threads = engine.threads();
     let head = header(preset.name, &environment, settings, SAMPLE_RATE, &path)?;
     progress(Progress::Size {
         stored_cycles: stored,
         samples_per_cycle,
         payload_bytes: payload_bytes(&head, stored, rpm),
+        threads,
     });
     path.prime(rpm);
     if let Some(why) = path.failure() {

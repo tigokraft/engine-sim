@@ -621,7 +621,7 @@ fn compile_to(preset: &EnginePreset, path: &Path) {
         min_cycles: 1,
         seconds: 0.0,
     };
-    let file = compile(preset, environment, &settings, 4_100.0, 1.0, |_| {}).unwrap();
+    let file = compile(preset, environment, &settings, 4_100.0, 1.0, 1, |_| {}).unwrap();
     let bytes = encode(&file, key(preset, &environment, &settings)).unwrap();
     write_atomic(path, &bytes).unwrap();
 }

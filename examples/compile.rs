@@ -10,6 +10,8 @@
 //! - `--engine FILE`, `--rpm R`, `--throttle T` (0 to 1), `--out FILE`
 //! - `--cell-mm N`, `--cfl X`, `--settle N`, `--settle-seconds S`,
 //!   `--min-cycles N`, `--seconds S` — override the preset's values; the settings are then custom
+//! - `--threads N` — solver threads, 1 if not given; the file is the same for
+//!   any number
 //! - `--estimate-only` — print the estimate and stop; `--out` is not needed
 //!
 //! The size of the file's samples is printed before anything is solved. The
@@ -30,7 +32,8 @@ use rust_engine_sim::environment::Environment;
 const PRESET_FILE: &str = include_str!("../compile.toml");
 const USAGE: &str = "compile --preset NAME --engine FILE --rpm R --throttle T --out FILE \
                      [--cell-mm N] [--cfl X] [--settle N] [--settle-seconds S] \
-                     [--min-cycles N] [--seconds S] [--estimate-only]";
+                     [--min-cycles N] [--seconds S] \
+                     [--threads N] [--estimate-only]";
 
 struct Arguments {
     preset: String,
@@ -39,6 +42,7 @@ struct Arguments {
     engine: String,
     rpm: f64,
     throttle: f64,
+    threads: usize,
     out: Option<PathBuf>,
     estimate_only: bool,
 }
@@ -54,6 +58,7 @@ fn arguments() -> Result<Arguments> {
     let (mut cell_mm, mut cfl, mut settle, mut min_cycles, mut seconds) =
         (None, None, None, None, None);
     let mut settle_seconds = None;
+    let mut threads = 1;
     let mut estimate_only = false;
     let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -70,6 +75,7 @@ fn arguments() -> Result<Arguments> {
             "--out" => out = Some(PathBuf::from(value)),
             "--rpm" => rpm = Some(number(&flag, &value)?),
             "--throttle" => throttle = Some(number(&flag, &value)?),
+            "--threads" => threads = number(&flag, &value)?,
             "--cell-mm" => cell_mm = Some(number::<f64>(&flag, &value)?),
             "--cfl" => cfl = Some(number(&flag, &value)?),
             "--settle" => settle = Some(number(&flag, &value)?),
@@ -109,6 +115,7 @@ fn arguments() -> Result<Arguments> {
         engine: engine.ok_or_else(|| needed("--engine"))?,
         rpm: rpm.ok_or_else(|| needed("--rpm"))?,
         throttle: throttle.ok_or_else(|| needed("--throttle"))?,
+        threads,
         out,
         estimate_only,
     })
@@ -132,9 +139,10 @@ fn main() -> Result<()> {
             stored_cycles,
             samples_per_cycle,
             payload_bytes,
+            threads,
         } => println!(
             "estimate: {stored_cycles} cycles of {samples_per_cycle} samples, \
-             {payload_bytes} bytes of samples"
+             {payload_bytes} bytes of samples, solver threads: {threads}"
         ),
         Progress::Time {
             per_cycle,
@@ -160,6 +168,7 @@ fn main() -> Result<()> {
             &a.settings,
             a.rpm,
             a.throttle,
+            a.threads,
             progress,
         )?;
         return Ok(());
@@ -170,6 +179,7 @@ fn main() -> Result<()> {
         &a.settings,
         a.rpm,
         a.throttle,
+        a.threads,
         &out,
         progress,
     )?;
