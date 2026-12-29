@@ -626,7 +626,13 @@ fn sizes_are_shown_in_the_units_a_drawing_uses() {
         let key = last_key(field.pattern);
         let ends = |words: &[&str]| words.iter().any(|word| key.ends_with(word));
         let label = if ends(&[
-            "length", "diameter", "bore", "stroke", "lift", "radius", "thickness",
+            "length",
+            "diameter",
+            "bore",
+            "stroke",
+            "lift",
+            "radius",
+            "thickness",
         ]) {
             "mm"
         } else if ends(&["_deg"]) {
