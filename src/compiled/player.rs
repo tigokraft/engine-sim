@@ -705,6 +705,7 @@ mod tests {
                     cell_length: 0.08,
                     cfl: 0.9,
                     settle_cycles: 20,
+                    settle_seconds: 0.0,
                     min_cycles: 5,
                     seconds: 1.0,
                 },

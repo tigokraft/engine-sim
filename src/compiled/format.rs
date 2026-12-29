@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::MAX_CYLINDERS;
 
 /// Raised when a reader of the old version would misread the new file.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Features this reader has, of those a file may list in [`Header::required`].
 pub const KNOWN_FEATURES: &[&str] = &[];
 
@@ -77,6 +77,7 @@ pub struct Settings {
     pub cell_length: f64,
     pub cfl: f64,
     pub settle_cycles: u32,
+    pub settle_seconds: f64,
     pub min_cycles: u32,
     pub seconds: f64,
 }

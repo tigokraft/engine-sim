@@ -37,6 +37,7 @@ fn tiny() -> Compiled {
             cell_length: 0.02,
             cfl: 0.8,
             settle_cycles: 8,
+            settle_seconds: 0.0,
             min_cycles: 2,
             seconds: 0.1,
         },
@@ -186,7 +187,7 @@ fn the_bytes_are_laid_out_as_documented() {
 
     let mut head = Vec::new();
     head.extend(b"ENGC");
-    head.extend(1u32.to_le_bytes());
+    head.extend(2u32.to_le_bytes());
     head.extend(KEY.to_le_bytes());
     head.extend((header_len as u32).to_le_bytes());
     head.extend(0u32.to_le_bytes());
@@ -300,8 +301,12 @@ fn with_header(bytes: &[u8], change: impl FnOnce(&mut Header)) -> Vec<u8> {
 #[test]
 fn a_wrong_version_or_unknown_feature_is_refused() {
     let bytes = encode(&tiny(), KEY).unwrap();
-    let newer = patched(&bytes, 4, &2u32.to_le_bytes());
-    assert_eq!(decode(&newer, k), Err(FormatError::Version(2)));
+    let next = FORMAT_VERSION + 1;
+    let newer = patched(&bytes, 4, &next.to_le_bytes());
+    assert_eq!(decode(&newer, k), Err(FormatError::Version(next)));
+    // A file from before the settings had `settle_seconds`.
+    let older = patched(&bytes, 4, &1u32.to_le_bytes());
+    assert_eq!(decode(&older, k), Err(FormatError::Version(1)));
     let needy = with_header(&bytes, |h| h.required = vec!["x".to_owned()]);
     assert_eq!(decode(&needy, k), Err(FormatError::Feature("x".to_owned())));
 }
@@ -448,6 +453,13 @@ fn a_changed_environment_or_setting_is_stale() {
         ..settings
     };
     assert_ne!(key(&preset, &env, &finer), base);
+
+    assert_eq!(settings.settle_seconds, 0.0);
+    let longer = Settings {
+        settle_seconds: 2.0,
+        ..settings
+    };
+    assert_ne!(key(&preset, &env, &longer), base);
 }
 
 #[test]

@@ -41,6 +41,7 @@ struct Written {
     cell_length: f64,
     cfl: f64,
     settle_cycles: u32,
+    settle_seconds: f64,
     min_cycles: u32,
     seconds: f64,
 }
@@ -59,6 +60,7 @@ pub fn presets(toml: &str) -> Result<BTreeMap<String, Settings>, SettingsError> 
                 cell_length: w.cell_length,
                 cfl: w.cfl,
                 settle_cycles: w.settle_cycles,
+                settle_seconds: w.settle_seconds,
                 min_cycles: w.min_cycles,
                 seconds: w.seconds,
             };
@@ -75,6 +77,8 @@ impl Settings {
             "cell_length must be above 0"
         } else if !(self.cfl > 0.0 && self.cfl <= 1.0) {
             "cfl must be above 0 and at most 1"
+        } else if !(self.settle_seconds >= 0.0 && self.settle_seconds.is_finite()) {
+            "settle_seconds must be 0 or more"
         } else if self.min_cycles == 0 {
             "min_cycles must be at least 1"
         } else if !(self.seconds >= 0.0 && self.seconds.is_finite()) {
@@ -83,6 +87,14 @@ impl Settings {
             return Ok(());
         };
         Err(SettingsError::Value(refused))
+    }
+
+    /// The cycles run before recording at `rpm`: at least `settle_cycles`,
+    /// and enough to last `settle_seconds`, for what takes a time and not a
+    /// number of cycles to settle.
+    pub fn settling(&self, rpm: f64) -> u32 {
+        self.settle_cycles
+            .max((self.settle_seconds * rpm / 120.0).ceil() as u32)
     }
 
     /// The cycles of a loop at `rpm`: enough to last `seconds`, and at least

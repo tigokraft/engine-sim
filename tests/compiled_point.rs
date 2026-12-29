@@ -549,7 +549,7 @@ fn a_compiled_point_sounds_as_loud_as_the_solved_engine_holding_it() {
         "the file is of another point or solve"
     );
     let looped = point.n.len() - 1;
-    let first = PRIMING + f64::from(file.header.settings.settle_cycles) + 1.0;
+    let first = PRIMING + f64::from(file.header.settings.settling(rpm)) + 1.0;
     println!(
         "the file: cycles {first} to {} of the engine, {looped} looped and one run on",
         first + point.n.len() as f64
@@ -617,6 +617,7 @@ fn compile_to(preset: &EnginePreset, path: &Path) {
         cell_length: 0.08,
         cfl: Grid::default().cfl,
         settle_cycles: 0,
+        settle_seconds: 0.0,
         min_cycles: 1,
         seconds: 0.0,
     };

@@ -775,7 +775,8 @@ pub fn compile(
     let mut intake = vec![0.0; intakes];
     let mut exhaust = vec![0.0; exhausts];
     let control = (f64::from(SAMPLE_RATE) / PHYSICS_HZ).round() as u64;
-    let settle = (f64::from(settings.settle_cycles) / turned).round() as u64;
+    let settling = settings.settling(rpm);
+    let settle = (f64::from(settling) / turned).round() as u64;
     let one_cycle = u64::from(samples_per_cycle);
     let started = Instant::now();
     let mut capture = None;
@@ -806,7 +807,7 @@ pub fn compile(
             // less the one just run.
             progress(Progress::Time {
                 per_cycle: started.elapsed(),
-                cycles_left: settings.settle_cycles.saturating_add(stored),
+                cycles_left: settling.saturating_add(stored),
             });
         }
     }

@@ -170,6 +170,7 @@ fn solve(case: &Case) -> Solved {
         cell_length: 0.08,
         cfl: 0.8,
         settle_cycles: BEFORE as u32,
+        settle_seconds: 0.0,
         min_cycles: RECORDED,
         seconds: 0.0,
     };
