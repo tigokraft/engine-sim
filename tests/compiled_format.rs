@@ -7,6 +7,7 @@ use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::compiled::format::*;
 use rust_engine_sim::compiled::key::{key, key_with, FINGERPRINT};
 use rust_engine_sim::environment::Environment;
+use rust_engine_sim::physics::plumbing::{PipeSection, Section, Silencer};
 
 const KEY: u64 = 7;
 
@@ -485,6 +486,7 @@ fn playback_only_fields_keep_the_key() {
     });
     assert_eq!(listening, wanted, "listening position");
     assert_eq!(changed(|p| p.note = "another line"), wanted, "note");
+    assert_eq!(changed(|p| p.name = "another name"), wanted, "name");
     // Nor what only the mechanical voices and the driveline read.
     assert_eq!(
         changed(|p| p.mechanical.float_rpm = Some(1234.0)),
@@ -502,4 +504,53 @@ fn playback_only_fields_keep_the_key() {
         wanted,
         "clutch"
     );
+}
+
+/// A pipe of two bends, the second turned `angle_deg` in the plane `plane_deg`.
+fn two_bends(angle_deg: f64, plane_deg: Option<f64>) -> PipeSection {
+    let bend = |angle_deg, plane_deg| Section::Bend {
+        diameter: 0.05,
+        radius: 0.1,
+        angle_deg,
+        plane_deg,
+    };
+    let sections = vec![bend(45.0, None), bend(angle_deg, plane_deg)];
+    PipeSection::from_sections(sections, 600.0).unwrap()
+}
+
+#[test]
+fn a_bend_plane_keeps_the_key_and_its_angle_does_not() {
+    type Place = fn(&mut EnginePreset, PipeSection);
+    // Each puts `pipe` last among the pipes of its place.
+    let places: [(&str, Place); 9] = [
+        ("primaries", |p, pipe| {
+            *p.exhaust.primaries.last_mut().unwrap() = pipe;
+        }),
+        ("secondary", |p, pipe| {
+            p.exhaust.secondary = vec![two_bends(20.0, None), pipe];
+        }),
+        ("silencer", |p, pipe| {
+            let first = Silencer::Pipe(two_bends(20.0, None));
+            p.exhaust.silencers = vec![first, Silencer::Pipe(pipe)];
+        }),
+        ("tailpipe", |p, pipe| p.exhaust.tailpipe = pipe),
+        ("runners", |p, pipe| {
+            *p.intake.runners.last_mut().unwrap() = pipe;
+        }),
+        ("airbox", |p, pipe| p.intake.airbox = Some(pipe)),
+        ("snorkel", |p, pipe| p.intake.snorkel = Some(pipe)),
+        ("filter_box", |p, pipe| p.intake.filter_box = Some(pipe)),
+        ("tube", |p, pipe| p.intake.tube = Some(pipe)),
+    ];
+    for (name, place) in places {
+        let of = |angle_deg, plane_deg| {
+            let mut preset = s65();
+            place(&mut preset, two_bends(angle_deg, plane_deg));
+            key_of(&preset)
+        };
+        let base = of(90.0, None);
+        assert_eq!(of(90.0, Some(0.0)), base, "{name}: plane 0");
+        assert_eq!(of(90.0, Some(90.0)), base, "{name}: plane 90");
+        assert_ne!(of(60.0, None), base, "{name}: angle");
+    }
 }
