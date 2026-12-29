@@ -94,3 +94,54 @@ fn a_draft_with_a_problem_is_kept_and_does_not_drive() {
         .expect("it")
         .contains("bore = -0.09"));
 }
+
+#[test]
+#[ignore = "piece: editor"]
+fn undo_goes_back_past_a_save_as_and_shows_as_unsaved() {
+    let (shipped, own) = folders("undo");
+    let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
+    editor
+        .edit(&[set("block.redline", "7000.0")])
+        .expect("edits");
+    let before = editor.doc.text().to_string();
+    let saved = editor.save_as("My S65", &own, &shipped).expect("saves");
+    let copy = fs::read_to_string(&saved).expect("the copy");
+    assert_eq!(editor.doc.text(), copy, "it goes on with the saved text");
+    assert!(!editor.doc.is_dirty());
+
+    editor.undo();
+    assert_eq!(editor.doc.text(), before, "no header, the old name");
+    assert!(editor.doc.is_dirty());
+    assert_eq!(editor.drive().expect("it drives").0.name, "BMW S65");
+    assert_eq!(editor.path, saved);
+    assert_eq!(fs::read_to_string(&saved).expect("the copy"), copy);
+
+    // The edit from before the Save As is the step behind it.
+    editor.undo();
+    assert_eq!(redline(&editor), 8400.0);
+}
+
+#[test]
+#[ignore = "piece: editor"]
+fn a_failed_save_as_changes_nothing() {
+    let (shipped, _) = folders("failed");
+    let file = shipped.join("bmw_s65.toml");
+    let mut editor = Editor::open(&file, &shipped).expect("opens");
+    editor
+        .edit(&[set("block.redline", "7000.0")])
+        .expect("edits");
+    let before = editor.doc.text().to_string();
+
+    // Nothing is written under the shipped folder.
+    assert_eq!(
+        editor.save_as("My S65", &shipped, &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert_eq!(editor.doc.text(), before);
+    assert_eq!(editor.path, file);
+    assert!(editor.shipped && editor.doc.is_dirty());
+    assert_eq!(editor.drive().expect("it drives").0.name, "BMW S65");
+    // And no step was added.
+    editor.undo();
+    assert_eq!(redline(&editor), 8400.0);
+}
