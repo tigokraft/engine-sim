@@ -93,6 +93,9 @@ pub enum Range {
     /// Above zero and at most this: a bound that stops the solver allocating
     /// without end.
     UpTo(f64),
+    /// From zero to at most this: a position along a pipe, which may be at
+    /// its start and is a length the solver allocates for.
+    ZeroUpTo(f64),
 }
 
 /// One key of a file.
