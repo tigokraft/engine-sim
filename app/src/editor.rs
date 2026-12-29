@@ -58,6 +58,11 @@ impl Editor {
     /// Writes a copy named `name` in `own` (a new file, `identity.name` set
     /// to `name`, the first line saying where it came from) and goes on
     /// editing that. Returns its path.
+    ///
+    /// The first line and the name are first put into the saved text only.
+    /// Once it is written, the document takes that text as one undo step and
+    /// as saved, so undo goes back past a Save As and then shows as unsaved.
+    /// A failure leaves the editor as it was.
     pub fn save_as(
         &mut self,
         name: &str,
