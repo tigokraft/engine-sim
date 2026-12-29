@@ -215,3 +215,15 @@ fn a_dead_solver_is_reported_once_and_the_engine_kept() {
     failure(&session);
     stop(session);
 }
+
+#[test]
+#[ignore = "piece: session"]
+fn a_speed_or_torque_that_is_no_number_is_a_failure() {
+    assert!(healthy(3000.0, 200.0));
+    // Standing still, and braking.
+    assert!(healthy(0.0, -40.0));
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!healthy(bad, 200.0), "rpm {bad}");
+        assert!(!healthy(3000.0, bad), "torque {bad}");
+    }
+}
