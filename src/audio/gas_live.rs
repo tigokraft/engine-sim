@@ -299,6 +299,13 @@ impl GasFeed {
     pub fn stats(&self) -> &Arc<GasStats> {
         &self.stats
     }
+
+    /// Whether the solver thread has ended while it is still wanted.
+    ///
+    /// Always `false` for now.
+    pub fn dead(&self) -> bool {
+        false
+    }
 }
 
 impl Drop for GasFeed {
@@ -754,6 +761,9 @@ impl Clone for Slot {
         Self(None)
     }
 }
+
+#[cfg(test)]
+mod dead_tests;
 
 #[cfg(test)]
 mod tests {
