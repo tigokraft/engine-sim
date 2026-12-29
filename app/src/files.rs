@@ -1,0 +1,112 @@
+//! Where engine files are, and writing the user's own without losing one.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The system the user's folder is chosen for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Linux,
+    Mac,
+}
+
+/// One engine file as the picker lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub path: PathBuf,
+    /// `identity.name`, or the file's stem where it cannot be read.
+    pub name: String,
+    /// Why the file cannot be read.
+    pub error: Option<String>,
+    /// Shipped with the program: never written.
+    pub shipped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The path is in the shipped folder.
+    Shipped,
+    /// The file is no longer what was read.
+    ChangedOutside,
+    /// A new file was asked for and there is one.
+    Exists,
+    Io(String),
+}
+
+/// The folder for the user's own engines. `env` reads an environment
+/// variable; `ENGINE_SIM_USER_DIR` comes first, then on Linux
+/// `$XDG_DATA_HOME/engine-sim/engines` or `$HOME/.local/share/...`, on a Mac
+/// `$HOME/Library/Application Support/engine-sim/engines`. An empty variable
+/// is an unset one.
+pub fn own_dir(os: Os, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let _ = (os, env("HOME"));
+    todo!("piece: files")
+}
+
+/// `local` if it is a folder, else `source`; neither gives both, searched.
+pub fn shipped_dir(local: &Path, source: &Path) -> Result<PathBuf, Vec<PathBuf>> {
+    let _ = (local, source);
+    todo!("piece: files")
+}
+
+/// Every `.toml` of the two folders, shipped first, each by file name. A
+/// folder that is not there holds nothing.
+pub fn list(shipped: &Path, own: &Path) -> Vec<Listed> {
+    let _ = (shipped, own);
+    todo!("piece: files")
+}
+
+/// A file name, without `.toml`, for an engine called `name`: letters and
+/// digits of any alphabet in lower case, every run of anything else one `_`,
+/// none at either end; `engine` if nothing is left.
+pub fn slug(name: &str) -> String {
+    let _ = name;
+    todo!("piece: files")
+}
+
+/// `<slug>.toml` in `dir`, or `<slug>-2.toml` and so on: the first name no
+/// file there has in any case of letters.
+pub fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let _ = (dir, name);
+    todo!("piece: files")
+}
+
+/// `text` as the user's own copy of the file named `source`: its first line
+/// becomes `# Own engine saved from <source>. [user] marks a changed value;
+/// older comments may describe the old one.`, unless the file already starts
+/// `# Own engine saved from`.
+pub fn own_copy_text(text: &str, source: &str) -> String {
+    let _ = (text, source);
+    todo!("piece: files")
+}
+
+/// Writes `text` to `path` whole or not at all: a temporary file beside it,
+/// synced, then renamed. `expected` is what was read from `path`, or `None`
+/// for a file that must not exist yet. Makes the folder. Nothing under
+/// `shipped` is written.
+pub fn save(
+    path: &Path,
+    text: &str,
+    expected: Option<&str>,
+    shipped: &Path,
+) -> Result<(), SaveError> {
+    save_with(path, text, expected, shipped, |file, text| {
+        file.write_all(text.as_bytes())
+    })
+}
+
+/// [`save`] with the writing of the temporary file handed in, so that a
+/// failure part way can be made.
+fn save_with(
+    path: &Path,
+    text: &str,
+    expected: Option<&str>,
+    shipped: &Path,
+    write: impl FnOnce(&mut std::fs::File, &str) -> std::io::Result<()>,
+) -> Result<(), SaveError> {
+    let _ = (path, text, expected, shipped, write);
+    todo!("piece: files")
+}
+
+#[cfg(test)]
+mod tests;
