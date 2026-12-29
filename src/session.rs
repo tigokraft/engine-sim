@@ -245,6 +245,9 @@ impl Rig {
         let mut config = preset.synth_config(&block, 48_000.0);
         config.group_sources = true;
         // The catalogue read the file without checking its source names.
+        #[cfg(test)]
+        injected_fault(preset.name, "open");
+
         let started = match preset.check_sources() {
             Ok(()) => EngineAudio::start_with_gas(config, &block),
             Err(why) => Err(anyhow::anyhow!(
@@ -317,6 +320,14 @@ fn injected_fault(name: &str, at: &str) {
         !name.contains(&format!("__panic_{at}")),
         "injected {at} fault"
     );
+}
+
+/// Lets a test say an engine's gas solver has died, where there is no audio
+/// device to run one: one whose name holds `__dead_solver`.
+#[cfg(test)]
+#[allow(dead_code)] // piece: session, which asks it where the rig is asked
+fn injected_dead_solver(name: &str) -> bool {
+    name.contains("__dead_solver")
 }
 
 /// Runs the engine until told to stop. Returns the closing summary.
