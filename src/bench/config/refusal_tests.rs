@@ -2,8 +2,8 @@
 
 use super::*;
 
-const S65: &str = include_str!("../../../engines/bmw_s65.toml");
-const TURBO: &str = include_str!("../../../engines/turbo_inline_4.toml");
+const S65: &str = include_str!("../../../app/tests/fixtures/bmw_s65.toml");
+const TURBO: &str = include_str!("../../../app/tests/fixtures/turbo_inline_4.toml");
 
 /// `file` with `change` made to it.
 fn altered(file: &str, change: impl FnOnce(&mut EngineConfig)) -> String {

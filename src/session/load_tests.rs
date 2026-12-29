@@ -6,9 +6,9 @@ use std::sync::mpsc;
 use super::*;
 use crate::ui::telemetry::Loaded;
 
-/// The S65's file, so that the engine under test is one the catalogue has not.
+/// The frozen copy of the S65's file, so that the engine under test is one the catalogue has not.
 fn s65() -> EnginePreset {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/engines/bmw_s65.toml");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/app/tests/fixtures/bmw_s65.toml");
     let text = std::fs::read_to_string(path).expect("the S65's file");
     EnginePreset::from_toml(&text).expect("it loads")
 }

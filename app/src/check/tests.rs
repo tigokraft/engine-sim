@@ -1,6 +1,6 @@
 use super::*;
 
-const S65: &str = include_str!("../../../engines/bmw_s65.toml");
+const S65: &str = include_str!("../../tests/fixtures/bmw_s65.toml");
 
 fn edited(from: &str, to: &str) -> String {
     assert!(S65.contains(from), "{from:?} is not in the file");

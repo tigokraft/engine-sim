@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use super::*;
 use crate::check::{check, Problem};
 
-const S65: &str = include_str!("../../../engines/bmw_s65.toml");
+const S65: &str = include_str!("../../tests/fixtures/bmw_s65.toml");
 
 fn row(rows: &[Row], path: &str) -> Row {
     rows.iter()

@@ -2,7 +2,7 @@ use std::fs;
 
 use super::*;
 
-const S65: &str = include_str!("../../../engines/bmw_s65.toml");
+const S65: &str = include_str!("../../tests/fixtures/bmw_s65.toml");
 
 /// A shipped folder holding the S65, and an empty own folder.
 fn folders(test: &str) -> (PathBuf, PathBuf) {
