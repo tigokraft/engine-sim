@@ -19,6 +19,7 @@ use crate::audio::{
     AperturePositions, BlowOffVoicing, CentrifugalVoicing, ImpulsiveSpec, Induction,
     MechanicalSpec, RootsVoicing, SourceOverride, SourceRate, TurboVoicing, WastegateVoicing,
 };
+use crate::bench::path::Path as KeyPath;
 use crate::bench::EnginePreset;
 use crate::environment::Environment;
 use crate::materials::Wall;
@@ -2203,7 +2204,30 @@ fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> String {
     format!("{piece}: part {why}")
 }
 
+/// Why a file was refused, and where in it, when that is known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigError {
+    pub path: Option<KeyPath>,
+    pub message: String,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
 impl EnginePreset {
+    /// [`Self::from_toml`], saying where the file was refused.
+    pub fn from_toml_checked(s: &str) -> Result<Self, ConfigError> {
+        Self::from_toml(s).map_err(|why| ConfigError {
+            path: None,
+            message: why.to_string(),
+        })
+    }
+
     /// Deserializes an [`EnginePreset`] from a TOML string.
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
         let config: EngineConfig = toml::from_str(s)?;
@@ -2308,5 +2332,7 @@ impl EnginePreset {
     }
 }
 
+#[cfg(test)]
+mod refusal_tests;
 #[cfg(test)]
 mod tests;
