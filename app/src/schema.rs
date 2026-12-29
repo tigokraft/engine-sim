@@ -14,6 +14,8 @@ pub enum Unit {
     Millimetre,
     /// Square metres in the file.
     SquareMillimetre,
+    /// Square metres in the file and as shown: an area a car's size.
+    SquareMetre,
     /// Cubic metres in the file.
     CubicCentimetre,
     Metre,
@@ -37,6 +39,7 @@ impl Unit {
             Self::None => "",
             Self::Millimetre => "mm",
             Self::SquareMillimetre => "mm2",
+            Self::SquareMetre => "m2",
             Self::CubicCentimetre => "cc",
             Self::Metre => "m",
             Self::Degree => "deg",
