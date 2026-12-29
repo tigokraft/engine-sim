@@ -609,10 +609,42 @@ fn sizes_are_shown_in_the_units_a_drawing_uses() {
         ("induction.hardware.wastegate.max_flow_area", "mm2", 6),
         ("block.redline", "rpm", 0),
         ("cylinder.intake_open_deg", "deg", 0),
+        ("driveline.road_load.drag_area", "m2", 0),
     ] {
         let unit = entry(pattern).unit;
         assert_eq!((unit.label(), unit.places()), (label, places), "{pattern}");
     }
+    // And every key by its ending, a list and its elements alike. A car's own
+    // places and size stay in metres.
+    for field in FIELDS {
+        let number = matches!(field.kind, Kind::Float | Kind::Integer | Kind::List(_));
+        if !number || field.pattern.starts_with("acoustics.") || field.pattern.starts_with("body.")
+        {
+            continue;
+        }
+        let key = last_key(field.pattern);
+        let ends = |words: &[&str]| words.iter().any(|word| key.ends_with(word));
+        let label = if ends(&[
+            "length", "diameter", "bore", "stroke", "lift", "radius", "thickness",
+        ]) {
+            "mm"
+        } else if ends(&["_deg"]) {
+            "deg"
+        } else if ends(&["rpm"]) {
+            "rpm"
+        } else if ends(&["volume"]) {
+            "cc"
+        } else {
+            continue;
+        };
+        assert_eq!(field.unit.label(), label, "{}", field.pattern);
+    }
+}
+
+/// The key a pattern ends in, a list's elements counted as the list.
+fn last_key(pattern: &str) -> &str {
+    let pattern = pattern.trim_end_matches("[]");
+    pattern.rsplit('.').next().unwrap_or(pattern)
 }
 
 #[test]
@@ -635,4 +667,24 @@ fn every_size_is_bounded() {
             );
         }
     }
+    // What else sets how much the solver allocates, by name. A cap of 100 is
+    // far above any of these: metres of radius or position, or a count.
+    let mut named = BTreeMap::new();
+    for field in FIELDS {
+        let key = last_key(field.pattern);
+        let bounded = match key {
+            "radius" | "stages" | "outlets" => {
+                matches!(field.range, Range::UpTo(max) if max <= 100.0)
+            }
+            // Nothing from the start of the pipe is a place too.
+            "position" => matches!(field.range, Range::ZeroUpTo(max) if max <= 100.0),
+            _ => continue,
+        };
+        assert!(bounded, "{}: {:?}", field.pattern, field.range);
+        *named.entry(key).or_insert(0) += 1;
+    }
+    assert_eq!(
+        named.keys().copied().collect::<Vec<_>>(),
+        ["outlets", "position", "radius", "stages"]
+    );
 }
