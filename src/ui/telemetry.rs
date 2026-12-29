@@ -19,10 +19,21 @@
 use std::sync::{Arc, Mutex};
 
 use crate::audio::{AudioScope, StreamInfo};
-use crate::bench::{DynoMode, DynoRun};
+use crate::bench::{DynoMode, DynoRun, EnginePreset};
 use crate::physics::control::{CylinderHealth, LimiterCut, LimiterMode};
 use crate::physics::engine_block::ManifoldMode;
 use crate::physics::vehicle::{ClutchState, Gear};
+
+/// An engine read and checked, ready to be run. Two are the same only if they
+/// are the same load.
+#[derive(Debug, Clone)]
+pub struct Loaded(pub Arc<EnginePreset>);
+
+impl PartialEq for Loaded {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 /// Shared handle to the published telemetry.
 pub type SharedTelemetry = Arc<Mutex<Telemetry>>;
@@ -42,6 +53,9 @@ pub enum Command {
     ToggleCut,
     /// Load catalogue entry `n`, rebuilding the block and the audio stream.
     SelectPreset(usize),
+    /// Run an engine that is not from the catalogue, rebuilding as for
+    /// [`Self::SelectPreset`].
+    LoadEngine(Loaded),
     /// Switch the acoustic environment by shipped name, rebuilding the stream.
     SelectAcousticEnvironment(String),
     /// Toggle audio mute by pausing the output stream.
@@ -92,6 +106,8 @@ pub enum SimEvent {
     /// The dashboard keeps running. An engine simulator with no sound card is
     /// still a working engine simulator, and saying so is better than exiting.
     AudioFailed(String),
+    /// An engine could not be built or run, and why.
+    EngineFailed(String),
     /// The simulation thread has finished and the stream is closed.
     Stopped,
 }
@@ -272,6 +288,8 @@ pub struct GasHealth {
 pub struct Telemetry {
     /// Index of the selected catalogue entry.
     pub preset: usize,
+    /// Whether the running engine came from [`Command::LoadEngine`].
+    pub loaded: bool,
     /// Its display name.
     pub preset_name: String,
     /// Its one-line character note.
@@ -442,6 +460,7 @@ impl Default for Telemetry {
     fn default() -> Self {
         Self {
             preset: 0,
+            loaded: false,
             preset_name: String::new(),
             preset_note: String::new(),
             preset_spec: String::new(),

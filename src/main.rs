@@ -85,6 +85,9 @@ fn run_dashboard(session: &Session) -> Result<()> {
                     dashboard.attach_scope(*scope, status);
                 }
                 SimEvent::AudioFailed(reason) => dashboard.audio_failed(reason),
+                SimEvent::EngineFailed(reason) => {
+                    dashboard.audio_failed(format!("engine failed: {reason}"));
+                }
                 SimEvent::Stopped => {}
             }
         }

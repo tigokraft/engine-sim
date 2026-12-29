@@ -177,6 +177,8 @@ impl Drop for Session {
 struct Rig {
     preset: EnginePreset,
     index: usize,
+    /// Whether `preset` was handed in rather than taken from the catalogue.
+    loaded: bool,
     block: EngineBlock,
     driveline: Driveline,
     source: SnapshotSource,
@@ -198,7 +200,23 @@ impl Rig {
     ) -> Self {
         let catalogue = EnginePreset::catalogue();
         let index = index.min(catalogue.len() - 1);
-        let mut preset = catalogue[index].clone();
+        let preset = catalogue[index].clone();
+        Self::on(preset, index, false, environment, acoustic_env, events)
+    }
+
+    /// Builds a rig on `preset`; `index` is the catalogue entry it came from,
+    /// or the last one chosen when it was `loaded`.
+    fn on(
+        mut preset: EnginePreset,
+        index: usize,
+        loaded: bool,
+        environment: Environment,
+        acoustic_env: &AcousticEnvironment,
+        events: &Sender<SimEvent>,
+    ) -> Self {
+        #[cfg(test)]
+        injected_fault(preset.name, "build");
+
         let position = if acoustic_env.is_cabin() {
             ListeningPosition::Driver
         } else {
@@ -231,7 +249,9 @@ impl Rig {
             Ok(()) => EngineAudio::start_with_gas(config, &block),
             Err(why) => Err(anyhow::anyhow!(
                 "{}: {why}",
-                EnginePreset::catalogue_file(index).unwrap_or(preset.name)
+                EnginePreset::catalogue_file(index)
+                    .filter(|_| !loaded)
+                    .unwrap_or(preset.name)
             )),
         };
         let audio = match started {
@@ -267,6 +287,7 @@ impl Rig {
         Self {
             preset,
             index,
+            loaded,
             block,
             driveline,
             source,
@@ -287,6 +308,15 @@ fn set_exhaust(rig: &Rig, gas_wanted: bool) {
     if let Some(gas) = rig.audio.as_ref().and_then(EngineAudio::gas_stats) {
         gas.set_enabled(gas_wanted);
     }
+}
+
+/// Lets a test make an engine fail: one whose name holds `__panic_<at>`.
+#[cfg(test)]
+fn injected_fault(name: &str, at: &str) {
+    assert!(
+        !name.contains(&format!("__panic_{at}")),
+        "injected {at} fault"
+    );
 }
 
 /// Runs the engine until told to stop. Returns the closing summary.
@@ -358,6 +388,25 @@ fn simulation_thread(
                         }
                     }
                 }
+                Ok(Command::LoadEngine(engine)) => {
+                    #[cfg(test)]
+                    injected_fault(rig.preset.name, "discard");
+                    rig.audio = None;
+                    rig = Rig::on(
+                        EnginePreset::clone(&engine.0),
+                        rig.index,
+                        true,
+                        environment,
+                        &acoustic_env,
+                        &events,
+                    );
+                    set_exhaust(&rig, gas_wanted);
+                    if muted {
+                        if let Some(audio) = rig.audio.as_mut() {
+                            let _ = audio.pause();
+                        }
+                    }
+                }
                 Ok(Command::SelectAcousticEnvironment(name)) => {
                     if name != acoustic_env.as_str() {
                         match AcousticEnvironment::load(&name) {
@@ -413,6 +462,8 @@ fn simulation_thread(
         // Read before the update: the starter can let go inside it, and that
         // frame's torque is still the instantaneous one (see `records_torque`).
         let cranking = rig.driveline.starter.engaged;
+        #[cfg(test)]
+        injected_fault(rig.preset.name, "step");
         rig.driveline.update(&mut rig.block, dt);
         let output = rig.block.update(dt, rig.driveline.rpm);
         frames += 1;
@@ -532,6 +583,7 @@ fn publish(
     }
     shared.induction = rig.preset.induction.label();
     shared.preset = rig.index;
+    shared.loaded = rig.loaded;
     shared.cylinders = block.firing.len();
     shared.banks = block.exhaust_banks.len();
     if shared.acoustic_environment != rig.preset.listening.environment.as_str() {
@@ -729,6 +781,9 @@ fn request_realtime_priority() -> bool {
 fn request_realtime_priority() -> bool {
     false
 }
+
+#[cfg(test)]
+mod load_tests;
 
 #[cfg(test)]
 mod tests {

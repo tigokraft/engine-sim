@@ -103,6 +103,7 @@ impl Bench {
                     self.analyzer.reset();
                     format!("audio: off ({reason})")
                 }
+                SimEvent::EngineFailed(reason) => format!("engine failed: {reason}"),
                 SimEvent::Stopped => {
                     self.scope = None;
                     self.analyzer.reset();

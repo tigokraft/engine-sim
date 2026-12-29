@@ -1,0 +1,165 @@
+//! Loading an engine that is not in the catalogue, and surviving a bad one.
+
+use std::f64::consts::PI;
+use std::sync::mpsc;
+
+use super::*;
+use crate::ui::telemetry::Loaded;
+
+/// The S65's file, so that the engine under test is one the catalogue has not.
+fn s65() -> EnginePreset {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/engines/bmw_s65.toml");
+    let text = std::fs::read_to_string(path).expect("the S65's file");
+    EnginePreset::from_toml(&text).expect("it loads")
+}
+
+fn named(name: &'static str) -> Loaded {
+    let mut preset = s65();
+    preset.name = name;
+    Loaded(Arc::new(preset))
+}
+
+fn load(session: &Session, engine: Loaded) {
+    session
+        .commands()
+        .send(Command::LoadEngine(engine))
+        .expect("the thread is listening");
+}
+
+/// The telemetry once `done` accepts it; fails after 60 s.
+fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
+    let mut telemetry = Telemetry::default();
+    let started = Instant::now();
+    loop {
+        session.read_telemetry(&mut telemetry);
+        if done(&telemetry) {
+            return telemetry;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "stuck on {:?}",
+            telemetry.preset_name
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The reason of the next `EngineFailed`; fails after 60 s.
+fn failure(session: &Session) -> String {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if let Ok(SimEvent::EngineFailed(why)) =
+            session.events().recv_timeout(Duration::from_millis(50))
+        {
+            return why;
+        }
+    }
+    panic!("no engine failure was reported");
+}
+
+/// Stops the session from another thread, so that a hang fails.
+fn stop(session: Session) {
+    let (done, stopped) = mpsc::channel();
+    thread::spawn(move || done.send(session.stop()));
+    stopped
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the session stops")
+        .expect("the thread ends cleanly");
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn the_same_name_loaded_again_refreshes_the_spec_line() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Twice"));
+    // 8 x pi/4 x 0.092^2 x 0.0752 m^3 = 3.999 L, and the S65's 12:1.
+    wait_for(&session, |t| t.preset_spec == "4.0 L  8 cyl  12.0:1");
+
+    let mut bigger = s65();
+    bigger.name = "Twice";
+    bigger.model.geometry.bore = 0.100;
+    let litres = 8.0 * PI / 4.0 * 0.100_f64.powi(2) * 0.0752 * 1e3;
+    assert_eq!(format!("{litres:.1}"), "4.7");
+    load(&session, Loaded(Arc::new(bigger)));
+    wait_for(&session, |t| t.preset_spec == "4.7 L  8 cyl  12.0:1");
+    stop(session);
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn changing_the_place_keeps_the_loaded_engine() {
+    let session = Session::start().expect("the thread starts");
+    let mut edited = s65();
+    edited.name = "Edited";
+    edited.redline = 7000.0;
+    load(&session, Loaded(Arc::new(edited)));
+    wait_for(&session, |t| t.preset_name == "Edited");
+
+    let _ = session
+        .commands()
+        .send(Command::SelectAcousticEnvironment("garage".to_string()));
+    let after = wait_for(&session, |t| t.acoustic_environment == "garage");
+    assert_eq!(after.preset_name, "Edited");
+    assert_eq!(after.redline, 7000.0);
+    assert!(after.loaded);
+    stop(session);
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn choosing_the_catalogue_entry_again_leaves_the_loaded_engine() {
+    let session = Session::start().expect("the thread starts");
+    let first = wait_for(&session, |t| !t.preset_name.is_empty()).preset_name;
+    load(&session, named("Mine"));
+    wait_for(&session, |t| t.preset_name == "Mine" && t.loaded);
+
+    let _ = session.commands().send(Command::SelectPreset(0));
+    let back = wait_for(&session, |t| t.preset_name == first);
+    assert!(!back.loaded);
+    stop(session);
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn an_engine_that_panics_being_built_is_reported_and_the_old_one_stays() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Good"));
+    wait_for(&session, |t| t.preset_name == "Good");
+
+    load(&session, named("Bad __panic_build"));
+    assert!(failure(&session).contains("injected build fault"));
+    wait_for(&session, |t| t.preset_name == "Good" && t.loaded);
+
+    // The thread still takes commands.
+    let _ = session.commands().send(Command::SetThrottle(0.5));
+    wait_for(&session, |t| t.throttle_target == 0.5);
+    stop(session);
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn an_engine_that_panics_running_is_dropped_for_the_one_before() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Good"));
+    wait_for(&session, |t| t.preset_name == "Good");
+
+    load(&session, named("Bad __panic_step"));
+    assert!(failure(&session).contains("injected step fault"));
+    wait_for(&session, |t| t.preset_name == "Good");
+    let _ = session.commands().send(Command::SetThrottle(0.25));
+    wait_for(&session, |t| t.throttle_target == 0.25);
+    stop(session);
+}
+
+#[test]
+#[ignore = "piece: session"]
+fn a_panic_while_an_engine_is_discarded_still_loads_the_next() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Bad __panic_discard"));
+    wait_for(&session, |t| t.preset_name == "Bad __panic_discard");
+
+    load(&session, named("Next"));
+    assert!(failure(&session).contains("injected discard fault"));
+    wait_for(&session, |t| t.preset_name == "Next");
+    stop(session);
+}
