@@ -990,6 +990,17 @@ cargo run --release --example compile -- --preset standard \
     --engine engines/bmw_s65.toml --rpm 4100 --throttle 1.0 --out s65.engc
 ```
 
+Before recording, the solver runs the engine for `settle_cycles` cycles or for
+`settle_seconds` seconds, whichever is longer, so that a high speed is given as
+much time as a low one. `--settle N` and `--settle-seconds S` override the two.
+The presets' 2 s is a proposal: one knock adds 2 degrees of retard, which is
+recovered at 1 degree a second. It is not shown that this is enough at high
+speed, and it does not settle the exhaust walls, which take about a minute.
+
+`--threads N` solves on N threads, 1 if it is not given. It changes how long a
+compile takes and nothing in the file. The solver's helper threads busy-wait, so
+ask for no more than the machine has cores to spare.
+
 Hear it beside the same point solved, through the same sound chain at one gain:
 
 ```bash
@@ -1000,6 +1011,7 @@ cargo run --release --example pull -- engines/bmw_s65.toml \
 This writes `s65_direct.wav`, `s65_compiled.wav` and `s65_ab.wav` (one after
 the other). The solved side takes far longer than the file's. A file is refused
 once the engine or the solver it was made from has changed: compile it again.
-Its settings are read from the file itself, so editing `compile.toml` refuses
-nothing; compile again to use the new ones. `tests/compiled_point.rs` measures
+A file of format version 1, from before `settle_seconds`, is refused too and has
+to be compiled again. A file's settings are read from the file itself, so editing
+`compile.toml` refuses nothing; compile again to use the new ones. `tests/compiled_point.rs` measures
 the two against each other and says when to run it.
