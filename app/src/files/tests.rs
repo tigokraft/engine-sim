@@ -84,7 +84,14 @@ fn a_shipped_file_is_never_written() {
     let shipped = scratch("shipped");
     let path = shipped.join("a.toml");
     fs::write(&path, "old").expect("a file");
-    for target in [path.clone(), shipped.join("sub/../a.toml")] {
+    fs::create_dir(shipped.join("sub")).expect("a folder");
+    let link = scratch("shipped-link").join("engines");
+    std::os::unix::fs::symlink(&shipped, &link).expect("a link");
+    for target in [
+        path.clone(),
+        shipped.join("sub/../a.toml"),
+        link.join("a.toml"),
+    ] {
         assert_eq!(
             save(&target, "new", Some("old"), &shipped),
             Err(SaveError::Shipped),
@@ -92,6 +99,16 @@ fn a_shipped_file_is_never_written() {
             target.display()
         );
     }
+    // A new file in a folder that is not there yet, by either way in.
+    for target in [shipped.join("new/b.toml"), link.join("new/b.toml")] {
+        assert_eq!(
+            save(&target, "new", None, &shipped),
+            Err(SaveError::Shipped),
+            "{}",
+            target.display()
+        );
+    }
+    assert!(!shipped.join("new").exists(), "no folder was made");
     assert_eq!(fs::read_to_string(path).expect("a file"), "old");
 }
 
