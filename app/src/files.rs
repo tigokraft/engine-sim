@@ -33,11 +33,12 @@ pub enum SaveError {
     Io(String),
 }
 
-/// The folder for the user's own engines. `env` reads an environment
-/// variable; `ENGINE_SIM_USER_DIR` comes first, then on Linux
-/// `$XDG_DATA_HOME/engine-sim/engines` or `$HOME/.local/share/...`, on a Mac
-/// `$HOME/Library/Application Support/engine-sim/engines`. An empty variable
-/// is an unset one.
+/// The folder for the user's own engines: `engines` in the user data root.
+/// `env` reads an environment variable. The root is `ENGINE_SIM_USER_DIR`
+/// where set, else on Linux `$XDG_DATA_HOME/engine-sim` or
+/// `$HOME/.local/share/engine-sim`, on a Mac
+/// `$HOME/Library/Application Support/engine-sim`. An empty variable is an
+/// unset one.
 pub fn own_dir(os: Os, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let _ = (os, env("HOME"));
     todo!("piece: files")

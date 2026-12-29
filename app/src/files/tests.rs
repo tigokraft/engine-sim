@@ -36,8 +36,10 @@ fn linux_keeps_own_engines_in_the_data_folder() {
     assert_eq!(at(&[("HOME", "/h"), ("XDG_DATA_HOME", "")]), home);
     assert_eq!(
         at(&[("HOME", "/h"), ("ENGINE_SIM_USER_DIR", "/o")]),
-        Some("/o".into())
+        Some("/o/engines".into()),
+        "it names the data root, not the engines' folder"
     );
+    assert_eq!(at(&[("HOME", "/h"), ("ENGINE_SIM_USER_DIR", "")]), home);
     assert_eq!(at(&[]), None);
 }
 
