@@ -21,6 +21,7 @@
 //! displays — is the solver's own output and is not scaled here.
 
 pub mod config;
+pub mod path;
 pub use config::EngineConfig;
 
 use std::collections::BTreeMap;
