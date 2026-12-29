@@ -330,6 +330,14 @@ fn injected_dead_solver(name: &str) -> bool {
     name.contains("__dead_solver")
 }
 
+/// Whether a step left the engine in a state that can be shown and run on:
+/// its speed and torque are both finite numbers.
+#[cfg_attr(not(test), allow(dead_code))] // piece: session
+fn healthy(rpm: f64, torque: f64) -> bool {
+    let _ = (rpm, torque);
+    todo!("piece: session")
+}
+
 /// Runs the engine until told to stop. Returns the closing summary.
 fn simulation_thread(
     telemetry: SharedTelemetry,
