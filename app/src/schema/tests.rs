@@ -7,6 +7,7 @@ use rust_engine_sim::audio::car_body::CarBody;
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use rust_engine_sim::audio::SourceOverride;
 use rust_engine_sim::bench::config::*;
+use rust_engine_sim::bench::path::Seg;
 use rust_engine_sim::physics::cam::{CamPhasing, CamSwitch};
 use rust_engine_sim::physics::control::{LimiterCut, LimiterMode};
 use rust_engine_sim::physics::gas_engine::cylinder::rings::PistonRings;
@@ -687,4 +688,87 @@ fn every_size_is_bounded() {
         named.keys().copied().collect::<Vec<_>>(),
         ["outlets", "position", "radius", "stages"]
     );
+}
+
+/// `value` without what is at `path`.
+fn remove(value: &mut Value, path: &[Seg]) {
+    match (path, value) {
+        ([Seg::Key(key)], Value::Table(table)) => {
+            table.remove(key);
+        }
+        ([Seg::Key(key), rest @ ..], Value::Table(table)) => {
+            remove(table.get_mut(key).expect("a key"), rest);
+        }
+        ([Seg::Index(i), rest @ ..], Value::Array(list)) => remove(&mut list[*i], rest),
+        _ => panic!("no such place"),
+    }
+}
+
+fn loads(file: &Value) -> Result<(), toml::de::Error> {
+    let text = toml::to_string(file).expect("it serializes");
+    toml::from_str::<EngineConfig>(&text).map(drop)
+}
+
+/// Takes each key under `value` out of `file` once for its entry, and holds
+/// `required` against whether the file then still loads.
+fn leave_out(
+    file: &Value,
+    value: &Value,
+    path: &Path,
+    sibling: Option<&toml::Table>,
+    seen: &mut BTreeSet<usize>,
+) {
+    if excepted(&path.pattern()) {
+        return;
+    }
+    match value {
+        Value::Table(table) => {
+            for (key, inner) in table {
+                let path = path.key(key);
+                if !excepted(&path.pattern()) {
+                    let entry = field(&path, |key| table.get(key)?.as_str().map(str::to_string))
+                        .unwrap_or_else(|| panic!("no entry for {path}"));
+                    let index = FIELDS
+                        .iter()
+                        .position(|f| std::ptr::eq(f, entry))
+                        .expect("in the table");
+                    if seen.insert(index) {
+                        let mut without = file.clone();
+                        remove(&mut without, path.segments());
+                        let loaded = loads(&without);
+                        assert_eq!(
+                            loaded.is_err(),
+                            entry.required,
+                            "{path} left out: {loaded:?}"
+                        );
+                    }
+                }
+                leave_out(file, inner, &path, Some(table), seen);
+            }
+        }
+        Value::Array(list) => {
+            for (i, inner) in list.iter().enumerate() {
+                leave_out(file, inner, &path.index(i), sibling, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+#[ignore = "piece: fields"]
+fn a_key_is_required_exactly_when_the_simulator_will_not_load_without_it() {
+    let mut seen = BTreeSet::new();
+    for file in files() {
+        let value = Value::try_from(&file).expect("it serializes");
+        loads(&value).expect("the whole file loads");
+        leave_out(&value, &value, &Path::root(), None, &mut seen);
+    }
+    for (i, entry) in FIELDS.iter().enumerate() {
+        assert!(
+            entry.pattern.ends_with("[]") || seen.contains(&i),
+            "{} was never left out",
+            entry.pattern
+        );
+    }
 }
