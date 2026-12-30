@@ -46,9 +46,7 @@ Paused. The app comes first.
 
 ## Editor: known gaps
 
-- Fields are labelled with their place in the file, not with readable names.
 - You can change values but not add or remove a part, or change its type.
-- With more than four exhaust mouths the live gas exhaust does not start, and nothing says why.
 - Saving does not keep the file's permissions.
 - A few extreme engines take over 10 seconds to load, and a load cannot be stopped.
 - The intake solver and the engine solver have no cap on work per sample. This matters once the app compiles engines.
