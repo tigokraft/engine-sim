@@ -649,6 +649,8 @@ pub enum Progress {
     Time {
         per_cycle: Duration,
         cycles_left: u32,
+        /// The threads the engine says it is being solved on.
+        threads: usize,
     },
 }
 
@@ -690,12 +692,14 @@ impl From<CaptureError> for CompileError {
 /// # Errors
 ///
 /// As [`compile`], and for a file that cannot be written.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_file(
     preset: &EnginePreset,
     environment: Environment,
     settings: &Settings,
     rpm: f64,
     throttle: f64,
+    threads: usize,
     out: &Path,
     progress: impl FnMut(Progress),
 ) -> Result<usize, CompileError> {
@@ -710,7 +714,15 @@ pub fn compile_file(
             out.display()
         )));
     }
-    let compiled = compile(preset, environment, settings, rpm, throttle, progress)?;
+    let compiled = compile(
+        preset,
+        environment,
+        settings,
+        rpm,
+        throttle,
+        threads,
+        progress,
+    )?;
     let failed = |why: String| CompileError::Write(format!("writing {}: {why}", out.display()));
     let bytes = encode(&compiled, key(preset, &environment, settings))
         .map_err(|why| failed(why.to_string()))?;
@@ -720,12 +732,20 @@ pub fn compile_file(
 
 /// `preset` solved at `rpm` and `throttle` and recorded as a file of one point
 /// of [`Settings::cycles`] cycles and the run-on.
+///
+/// `threads` is the total number of solver threads, the calling one included,
+/// and at least 1. Both pipe networks share them. The number changes the time
+/// taken, never the file, so it is not one of the [`Settings`]. Helpers keep
+/// their cores busy even while they wait: ask for no more than the spare cores.
+/// More threads can be slower than 1. They help one point; for many points,
+/// several compiles of one thread each, side by side, are the better use.
 pub fn compile(
     preset: &EnginePreset,
     environment: Environment,
     settings: &Settings,
     rpm: f64,
     throttle: f64,
+    threads: usize,
     mut progress: impl FnMut(Progress),
 ) -> Result<Compiled, CompileError> {
     settings.check().map_err(CompileError::Settings)?;
@@ -734,6 +754,9 @@ pub fn compile(
     }
     if !(0.0..=1.0).contains(&throttle) {
         return Err(CompileError::Argument("throttle must be 0 to 1"));
+    }
+    if threads == 0 {
+        return Err(CompileError::Argument("threads must be at least 1"));
     }
     let turned = rpm / 120.0 / f64::from(SAMPLE_RATE);
     let samples_per_cycle = checked_samples_in(turned)?;
@@ -760,6 +783,8 @@ pub fn compile(
     };
     let mut path =
         EnginePath::new(&block, SAMPLE_RATE as f32, grid).map_err(CompileError::Engine)?;
+    let engine = path.engine_mut().ok_or(CaptureError::NotSolved)?;
+    engine.set_threads(threads);
     let head = header(preset.name, &environment, settings, SAMPLE_RATE, &path)?;
     progress(Progress::Size {
         stored_cycles: stored,
@@ -775,7 +800,8 @@ pub fn compile(
     let mut intake = vec![0.0; intakes];
     let mut exhaust = vec![0.0; exhausts];
     let control = (f64::from(SAMPLE_RATE) / PHYSICS_HZ).round() as u64;
-    let settle = (f64::from(settings.settle_cycles) / turned).round() as u64;
+    let settling = settings.settling(rpm);
+    let settle = (f64::from(settling) / turned).round() as u64;
     let one_cycle = u64::from(samples_per_cycle);
     let started = Instant::now();
     let mut capture = None;
@@ -802,11 +828,13 @@ pub fn compile(
         }
         k += 1;
         if k == one_cycle {
+            let engine = path.engine().ok_or(CaptureError::NotSolved)?;
             // The settling, the cycles stored and the part of one before them,
             // less the one just run.
             progress(Progress::Time {
                 per_cycle: started.elapsed(),
-                cycles_left: settings.settle_cycles.saturating_add(stored),
+                cycles_left: settling.saturating_add(stored),
+                threads: engine.threads(),
             });
         }
     }

@@ -9,7 +9,8 @@ use rust_engine_sim::compiled::format::{
     decode, encode, Compiled, Point, Rate, SampleType, Samples,
 };
 use rust_engine_sim::compiled::record::{
-    compile, compile_file, header, payload_bytes, write_atomic, Capture, CaptureError, SAMPLE_RATE,
+    compile, compile_file, header, payload_bytes, write_atomic, Capture, CaptureError,
+    CompileError, Progress, SAMPLE_RATE,
 };
 use rust_engine_sim::compiled::settings::{presets, Settings, SettingsError};
 use rust_engine_sim::environment::Environment;
@@ -25,12 +26,26 @@ fn a_loop_lasts_its_seconds_and_at_least_its_cycles() {
         cell_length: 0.01,
         cfl: 0.8,
         settle_cycles: 20,
+        settle_seconds: 0.0,
         min_cycles: 64,
         seconds: 2.0,
     };
     assert_eq!(settings.cycles(1000.0), 64);
     assert_eq!(settings.cycles(4100.0), 69);
     assert_eq!(settings.cycles(8400.0), 140);
+}
+
+#[test]
+fn settling_lasts_its_seconds_and_at_least_its_cycles() {
+    let settings = Settings {
+        settle_cycles: 20,
+        settle_seconds: 2.0,
+        ..COARSE
+    };
+    assert_eq!(settings.settling(1000.0), 20);
+    // 68.2 cycles: the last is run whole.
+    assert_eq!(settings.settling(4090.0), 69);
+    assert_eq!(settings.settling(8400.0), 140);
 }
 
 #[test]
@@ -50,14 +65,12 @@ fn the_presets_load_and_a_wrong_file_is_refused() {
         ]
     );
     for s in all.values() {
-        assert_eq!(
-            (s.cfl, s.settle_cycles, s.min_cycles, s.seconds),
-            (0.8, 20, 64, 2.0)
-        );
+        assert_eq!((s.cfl, s.settle_cycles, s.settle_seconds), (0.8, 20, 2.0));
+        assert_eq!((s.min_cycles, s.seconds), (64, 2.0));
     }
 
     let good = "[draft]\ncell_length = 0.02\ncfl = 0.8\nsettle_cycles = 20\n\
-                min_cycles = 64\nseconds = 2.0\n";
+                settle_seconds = 2.0\nmin_cycles = 64\nseconds = 2.0\n";
     assert!(presets(good).is_ok());
     let refused = |from: &str, to: &str| presets(&good.replace(from, to)).unwrap_err();
     assert!(matches!(
@@ -65,6 +78,11 @@ fn the_presets_load_and_a_wrong_file_is_refused() {
         SettingsError::Toml(_)
     ));
     assert!(matches!(refused("cfl = 0.8\n", ""), SettingsError::Toml(_)));
+    assert!(matches!(
+        refused("settle_seconds = 2.0\n", ""),
+        SettingsError::Toml(_)
+    ));
+    assert!(presets(&good.replace("settle_seconds = 2.0", "settle_seconds = 0.0")).is_ok());
     assert!(matches!(
         refused("[draft]", "[quick]"),
         SettingsError::Preset(_)
@@ -77,8 +95,11 @@ fn the_presets_load_and_a_wrong_file_is_refused() {
         ("cfl = 0.8", "cfl = 1.1"),
         ("cfl = 0.8", "cfl = nan"),
         ("min_cycles = 64", "min_cycles = 0"),
-        ("seconds = 2.0", "seconds = -1.0"),
-        ("seconds = 2.0", "seconds = nan"),
+        ("\nseconds = 2.0", "\nseconds = -1.0"),
+        ("\nseconds = 2.0", "\nseconds = nan"),
+        ("settle_seconds = 2.0", "settle_seconds = -1.0"),
+        ("settle_seconds = 2.0", "settle_seconds = nan"),
+        ("settle_seconds = 2.0", "settle_seconds = inf"),
     ] {
         assert!(
             matches!(refused(from, to), SettingsError::Value(_)),
@@ -101,6 +122,7 @@ const COARSE: Settings = Settings {
     cell_length: 0.08,
     cfl: 0.8,
     settle_cycles: 2,
+    settle_seconds: 0.0,
     min_cycles: 4,
     seconds: 0.0,
 };
@@ -117,6 +139,7 @@ fn coarse_s65() -> Compiled {
         &COARSE,
         4100.0,
         1.0,
+        1,
         |_| {},
     )
     .unwrap()
@@ -524,6 +547,7 @@ fn a_compiled_path_keeps_each_wall_in_its_place() {
         cell_length: 0.08,
         cfl: Grid::default().cfl,
         settle_cycles: 0,
+        settle_seconds: 0.0,
         min_cycles: 1,
         seconds: 0.0,
     };
@@ -581,35 +605,47 @@ fn a_compiled_path_keeps_each_wall_in_its_place() {
 }
 
 /// Settling leaves out the first cycles: a point settled for `SETTLE` is, cycle
-/// for cycle, what an unsettled one holds `SETTLE` cycles later.
+/// for cycle, what an unsettled one holds `SETTLE` cycles later. Here the
+/// seconds ask for more cycles than `settle_cycles` does.
 #[test]
 fn a_point_is_recorded_after_its_settling_cycles() {
     const SETTLE: u32 = 4;
     let preset = fixture("turbo_inline_4");
-    let cycles = |settle_cycles: u32, min_cycles: u32| -> Vec<f64> {
+    // And the cycles the estimate said were left.
+    let cycles = |settle_cycles: u32, settle_seconds: f64, min_cycles: u32| -> (Vec<f64>, u32) {
         let settings = Settings {
             cell_length: 0.08,
             cfl: Grid::default().cfl,
             settle_cycles,
+            settle_seconds,
             min_cycles,
             seconds: 0.0,
         };
+        let mut left = 0;
         let file = compile(
             &preset,
             Environment::default(),
             &settings,
             4_100.0,
             1.0,
-            |_| {},
+            1,
+            |progress| {
+                if let Progress::Time { cycles_left, .. } = progress {
+                    left = cycles_left;
+                }
+            },
         )
         .unwrap();
         let samples = channel(&file, "cylinder0.work");
-        (0..file.points[0].n.len())
+        let work = (0..file.points[0].n.len())
             .map(|i| samples.value(i))
-            .collect()
+            .collect();
+        (work, left)
     };
-    let settled = cycles(SETTLE, 2);
-    let from_the_start = cycles(0, SETTLE + 2);
+    // 0.11 s at 4100 rev/min is 3.76 cycles.
+    let (settled, left) = cycles(1, 0.11, 2);
+    let (from_the_start, _) = cycles(0, 0.0, SETTLE + 2);
+    assert_eq!(left, SETTLE + settled.len() as u32);
     let at = SETTLE as usize;
     assert_eq!(from_the_start.len(), at + settled.len());
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-5 * a.abs();
@@ -634,6 +670,7 @@ fn a_folder_that_is_not_there_is_refused_before_anything_is_solved() {
         &COARSE,
         4_100.0,
         1.0,
+        1,
         &folder.join("s65.engc"),
         |_| solving = true,
     )
@@ -708,4 +745,53 @@ fn each_wall_is_recorded_under_its_own_name() {
             }
         }
     }
+}
+
+#[test]
+fn any_number_of_threads_writes_the_same_file() {
+    let preset = fixture("bmw_s65");
+    let written = |threads: usize| {
+        let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("threads-{}-{threads}.engc", std::process::id()));
+        let mut said = 0;
+        compile_file(
+            &preset,
+            Environment::default(),
+            &COARSE,
+            4_100.0,
+            1.0,
+            threads,
+            &out,
+            |progress| {
+                if let Progress::Time { threads, .. } = progress {
+                    said = threads;
+                }
+            },
+        )
+        .unwrap();
+        let bytes = fs::read(&out).unwrap();
+        fs::remove_file(&out).unwrap();
+        (bytes, said)
+    };
+    let (one, said_one) = written(1);
+    let (three, said_three) = written(3);
+    assert_eq!((said_one, said_three), (1, 3));
+    assert!(one == three, "the files differ");
+}
+
+#[test]
+fn no_threads_is_refused_before_anything_is_solved() {
+    let mut solving = false;
+    let refused = compile(
+        &fixture("bmw_s65"),
+        Environment::default(),
+        &COARSE,
+        4_100.0,
+        1.0,
+        0,
+        |_| solving = true,
+    )
+    .unwrap_err();
+    assert!(matches!(refused, CompileError::Argument(_)), "{refused}");
+    assert!(!solving);
 }

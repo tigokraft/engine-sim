@@ -486,11 +486,17 @@ impl GasEngine {
         self.exhaust.network.set_flow_noise(on);
     }
 
-    /// Solves each network on `threads` threads; see
-    /// [`GasNetwork::set_threads`].
+    /// Solves the engine on `threads` threads in all, this one among them: the
+    /// two networks share the helpers. See [`GasNetwork::set_threads`].
     pub fn set_threads(&mut self, threads: usize) {
         self.intake.network.set_threads(threads);
         self.exhaust.network.set_threads(threads);
+    }
+
+    /// The threads the engine is solved on, the calling one and every helper
+    /// running: 1 before the first substep. See [`GasNetwork::helpers`].
+    pub fn threads(&self) -> usize {
+        1 + self.intake.network.helpers() + self.exhaust.network.helpers()
     }
 
     /// Intake mouth `mouth` as of the last sample.
@@ -739,8 +745,13 @@ impl GasEngine {
                 .set_valve_area(valves[1], outlet * (1.0 + fluctuation));
         }
 
+        // The networks step in turn, so one crew serves both. It goes back to
+        // the intake, which shared its work out for it, even after an error.
         self.intake.network.step(h)?;
-        self.exhaust.network.step(h)?;
+        self.intake.network.swap_crew(&mut self.exhaust.network);
+        let stepped = self.exhaust.network.step(h);
+        self.intake.network.swap_crew(&mut self.exhaust.network);
+        stepped?;
 
         let mut work = 0.0;
         let mut swept = 0.0;

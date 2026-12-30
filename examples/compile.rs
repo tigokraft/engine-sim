@@ -8,8 +8,10 @@
 //! - `--preset NAME` — `draft`, `standard`, `high` or `reference`, from
 //!   `compile.toml`; no default. None of them has been validated.
 //! - `--engine FILE`, `--rpm R`, `--throttle T` (0 to 1), `--out FILE`
-//! - `--cell-mm N`, `--cfl X`, `--settle N`, `--min-cycles N`, `--seconds S` —
-//!   override the preset's values; the settings are then custom
+//! - `--cell-mm N`, `--cfl X`, `--settle N`, `--settle-seconds S`,
+//!   `--min-cycles N`, `--seconds S` — override the preset's values; the settings are then custom
+//! - `--threads N` — solver threads, 1 if not given; the file is the same for
+//!   any number
 //! - `--estimate-only` — print the estimate and stop; `--out` is not needed
 //!
 //! The size of the file's samples is printed before anything is solved. The
@@ -29,8 +31,9 @@ use rust_engine_sim::environment::Environment;
 
 const PRESET_FILE: &str = include_str!("../compile.toml");
 const USAGE: &str = "compile --preset NAME --engine FILE --rpm R --throttle T --out FILE \
-                     [--cell-mm N] [--cfl X] [--settle N] [--min-cycles N] [--seconds S] \
-                     [--estimate-only]";
+                     [--cell-mm N] [--cfl X] [--settle N] [--settle-seconds S] \
+                     [--min-cycles N] [--seconds S] \
+                     [--threads N] [--estimate-only]";
 
 struct Arguments {
     preset: String,
@@ -39,6 +42,7 @@ struct Arguments {
     engine: String,
     rpm: f64,
     throttle: f64,
+    threads: usize,
     out: Option<PathBuf>,
     estimate_only: bool,
 }
@@ -53,6 +57,8 @@ fn arguments() -> Result<Arguments> {
     let (mut preset, mut engine, mut rpm, mut throttle, mut out) = (None, None, None, None, None);
     let (mut cell_mm, mut cfl, mut settle, mut min_cycles, mut seconds) =
         (None, None, None, None, None);
+    let mut settle_seconds = None;
+    let mut threads = 1;
     let mut estimate_only = false;
     let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -69,9 +75,11 @@ fn arguments() -> Result<Arguments> {
             "--out" => out = Some(PathBuf::from(value)),
             "--rpm" => rpm = Some(number(&flag, &value)?),
             "--throttle" => throttle = Some(number(&flag, &value)?),
+            "--threads" => threads = number(&flag, &value)?,
             "--cell-mm" => cell_mm = Some(number::<f64>(&flag, &value)?),
             "--cfl" => cfl = Some(number(&flag, &value)?),
             "--settle" => settle = Some(number(&flag, &value)?),
+            "--settle-seconds" => settle_seconds = Some(number(&flag, &value)?),
             "--min-cycles" => min_cycles = Some(number(&flag, &value)?),
             "--seconds" => seconds = Some(number(&flag, &value)?),
             _ => bail!("unknown flag {flag}\n{USAGE}"),
@@ -85,6 +93,7 @@ fn arguments() -> Result<Arguments> {
     let custom = cell_mm.is_some()
         || cfl.is_some()
         || settle.is_some()
+        || settle_seconds.is_some()
         || min_cycles.is_some()
         || seconds.is_some();
     if let Some(mm) = cell_mm {
@@ -92,6 +101,7 @@ fn arguments() -> Result<Arguments> {
     }
     settings.cfl = cfl.unwrap_or(settings.cfl);
     settings.settle_cycles = settle.unwrap_or(settings.settle_cycles);
+    settings.settle_seconds = settle_seconds.unwrap_or(settings.settle_seconds);
     settings.min_cycles = min_cycles.unwrap_or(settings.min_cycles);
     settings.seconds = seconds.unwrap_or(settings.seconds);
     settings.check()?;
@@ -105,6 +115,7 @@ fn arguments() -> Result<Arguments> {
         engine: engine.ok_or_else(|| needed("--engine"))?,
         rpm: rpm.ok_or_else(|| needed("--rpm"))?,
         throttle: throttle.ok_or_else(|| needed("--throttle"))?,
+        threads,
         out,
         estimate_only,
     })
@@ -135,11 +146,13 @@ fn main() -> Result<()> {
         Progress::Time {
             per_cycle,
             cycles_left,
+            threads,
         } => {
             let left = per_cycle.as_secs_f64() * f64::from(cycles_left);
             println!(
                 "estimate: {left:.0} s more ({cycles_left} cycles at {:.2} s), \
-                 after {:.0} s of priming and one cycle already spent",
+                 after {:.0} s of priming and one cycle already spent, \
+                 solver threads: {threads}",
                 per_cycle.as_secs_f64(),
                 started.elapsed().as_secs_f64()
             );
@@ -156,6 +169,7 @@ fn main() -> Result<()> {
             &a.settings,
             a.rpm,
             a.throttle,
+            a.threads,
             progress,
         )?;
         return Ok(());
@@ -166,6 +180,7 @@ fn main() -> Result<()> {
         &a.settings,
         a.rpm,
         a.throttle,
+        a.threads,
         &out,
         progress,
     )?;

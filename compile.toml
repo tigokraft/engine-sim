@@ -5,14 +5,21 @@
 #
 # cell_length    cells of the gas solver [m]
 # cfl            the solver's time step as a share of its stability limit [-]
-# settle_cycles  engine cycles run, after priming, before recording
+# settle_cycles  fewest engine cycles run, after priming, before recording
+# settle_seconds shortest such run in time; the longer of the two is taken
 # min_cycles     fewest cycles in a point's loop
 # seconds        shortest loop in time; a point stores one cycle more
+#
+# settle_seconds = 2.0 is a PROPOSAL. One knock adds 2 degrees of retard, which
+# is recovered at 1 degree a second, so one step takes 2 s to go. It is not
+# shown that this is enough at high speed, and the exhaust walls, which take
+# about a minute, are not settled by it.
 
 [draft]
 cell_length = 0.020
 cfl = 0.8
 settle_cycles = 20
+settle_seconds = 2.0
 min_cycles = 64
 seconds = 2.0
 
@@ -20,6 +27,7 @@ seconds = 2.0
 cell_length = 0.010
 cfl = 0.8
 settle_cycles = 20
+settle_seconds = 2.0
 min_cycles = 64
 seconds = 2.0
 
@@ -27,6 +35,7 @@ seconds = 2.0
 cell_length = 0.005
 cfl = 0.8
 settle_cycles = 20
+settle_seconds = 2.0
 min_cycles = 64
 seconds = 2.0
 
@@ -34,5 +43,6 @@ seconds = 2.0
 cell_length = 0.0025
 cfl = 0.8
 settle_cycles = 20
+settle_seconds = 2.0
 min_cycles = 64
 seconds = 2.0

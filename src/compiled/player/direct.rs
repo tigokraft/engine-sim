@@ -180,6 +180,7 @@ fn compiled_playback_is_within_30_db_of_the_direct_solve() {
         cell_length: 0.08,
         cfl: Grid::default().cfl,
         settle_cycles: 20,
+        settle_seconds: 0.0,
         min_cycles: CYCLES - 1,
         seconds: 0.0,
     };
