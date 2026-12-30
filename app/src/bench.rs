@@ -312,7 +312,7 @@ impl eframe::App for Bench {
             .show(ui, |ui| readouts(ui, telemetry, &mut commands));
         let analyzer = &self.analyzer;
         let engine_tab = &mut self.engine_tab;
-        let room_tab = &self.room_tab;
+        let room_tab = &mut self.room_tab;
         let screenshot = self.screenshot;
         egui::CentralPanel::default().show(ui, |ui| match tab {
             Tab::Bench => centre(ui, telemetry, analyzer),

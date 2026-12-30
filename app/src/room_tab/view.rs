@@ -15,6 +15,7 @@ pub const MOUTH: Color32 = Color32::from_rgb(240, 160, 50);
 pub const BLOCK: Color32 = Color32::from_gray(150);
 pub const WALL: Color32 = Color32::from_rgb(120, 170, 230);
 const BODY: Color32 = Color32::from_gray(110);
+const GROUND: Color32 = Color32::from_rgb(130, 105, 70);
 
 /// Which way the scene is looked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -22,6 +23,8 @@ pub enum Plane {
     /// From above: +x to the right, +y up.
     #[default]
     Top,
+    /// From the car's right: +y to the right, +z up.
+    Side,
 }
 
 impl Plane {
@@ -29,6 +32,7 @@ impl Plane {
     pub fn axes(self) -> [usize; 2] {
         match self {
             Self::Top => [0, 1],
+            Self::Side => [1, 2],
         }
     }
 }
@@ -117,6 +121,7 @@ pub fn paint(ui: &Ui, rect: Rect, view: &View, heard: &Heard, listener: [f32; 3]
     };
     let caption = match view.plane {
         Plane::Top => "Seen from above. The front of the car is up.",
+        Plane::Side => "Seen from the right side. The front of the car is right.",
     };
     text(
         rect.left_top() + Vec2::new(8.0, 6.0),
@@ -124,6 +129,16 @@ pub fn paint(ui: &Ui, rect: Rect, view: &View, heard: &Heard, listener: [f32; 3]
         caption,
         Color32::from_gray(170),
     );
+    if view.plane == Plane::Side {
+        let road = view.to_screen([0.0; 3]).y;
+        painter.hline(rect.x_range(), road, Stroke::new(1.0, GROUND));
+        text(
+            Pos2::new(rect.right() - 8.0, road + 3.0),
+            Align2::RIGHT_TOP,
+            "ground",
+            GROUND,
+        );
+    }
     if let Some(car) = &heard.car {
         paint_car(&painter, view, car);
     }
