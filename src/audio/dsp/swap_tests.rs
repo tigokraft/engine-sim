@@ -304,6 +304,47 @@ fn a_move_out_of_a_garage_corner_is_no_louder_than_its_end() {
     );
 }
 
+/// What the DC blockers hold when the places are exchanged belongs to the old
+/// one. Kept, an offset left in them is heard dying away in the new.
+#[test]
+fn a_move_forgets_the_offset_of_the_place_left() {
+    let held = Held::idling();
+    let mut synths = [(); 2].map(|()| {
+        let mut synth = held.synth("asphalt", ListeningPosition::Beside);
+        synth.set_snapshot(&held.snapshot);
+        synth.render(&mut vec![0.0; HALF_SECOND * 2], 2);
+        let place = held
+            .synth("asphalt", ListeningPosition::Trackside)
+            .into_place();
+        let ramps = Ramps::between(synth.vantage(), place.vantage(), FS);
+        assert!(synth.request_swap(place, ramps).is_ok());
+        synth
+    });
+
+    // 15 ms out, silence, 30 ms in.
+    let (out, back) = (720, 1440);
+    let hold = held.longest_delay([7.5, 0.0, 1.2]);
+    let mut loudest = 0.0f32;
+    for k in 0..out + hold + back {
+        if k == out {
+            for blocker in &mut synths[1].dc {
+                blocker.process(0.5);
+            }
+        }
+        let mut frames = [[0.0f32; 2]; 2];
+        for (synth, frame) in synths.iter_mut().zip(&mut frames) {
+            synth.render(frame, 2);
+        }
+        if k >= out + hold {
+            for (a, b) in frames[0].iter().zip(&frames[1]) {
+                assert!((a - b).abs() <= 1e-6, "sample {k}: {a} and {b}");
+                loudest = loudest.max(a.abs());
+            }
+        }
+    }
+    assert!(loudest > 1e-4, "nothing was heard");
+}
+
 /// A model, or the room's name beside it, dropped where the sound is made.
 #[test]
 fn a_move_leaves_the_allocator_alone() {
