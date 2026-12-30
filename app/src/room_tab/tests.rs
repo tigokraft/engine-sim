@@ -247,9 +247,9 @@ fn a_typed_value_is_sent_as_typed_once_the_field_is_left() {
 }
 
 /// Wrong version: Automatic waits for a place the telemetry never names, or a
-/// place asked for in one room is still held in the next.
+/// place asked for in one room or engine is still held in the next.
 #[test]
-fn a_held_place_gives_way_to_automatic_and_to_a_new_room() {
+fn a_held_place_gives_way_to_automatic_a_new_room_and_a_new_engine() {
     let mut window = window();
     hear(&mut window, ListeningPosition::Trackside, [7.5, 0.0, 1.2]);
     window.get_by_label("Automatic").click();
@@ -265,6 +265,13 @@ fn a_held_place_gives_way_to_automatic_and_to_a_new_room() {
     drag(&mut window, [1.9, -0.5, 1.2], [1.0, 2.0]);
     near(shown(&window), [2.9, 1.5, 1.2]);
     window.state_mut().telemetry.acoustic_environment = "garage".to_string();
+    window.run();
+    near(shown(&window), [1.9, -0.5, 1.2]);
+
+    window.state_mut().commands.clear();
+    drag(&mut window, [1.9, -0.5, 1.2], [1.0, 2.0]);
+    near(shown(&window), [2.9, 1.5, 1.2]);
+    window.state_mut().telemetry.preset_name = "Beta".to_string();
     window.run();
     near(shown(&window), [1.9, -0.5, 1.2]);
 }
