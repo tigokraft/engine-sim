@@ -18,6 +18,7 @@
 //! synth is built.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 use crate::audio::propagation::{distance, Aperture, Listener, SPEED_OF_SOUND_AIR};
 use crate::audio::reflections::{beaming, off_axis};
@@ -91,16 +92,24 @@ fn faddeeva(z: C) -> C {
     let iz = C::new(-z.im, z.re);
     let denominator = C::new(l, 0.0).sub(iz);
     let ratio = C::new(l, 0.0).add(iz).div(denominator);
+    // The coefficients do not depend on `z`, and every bin of every filter
+    // needs them.
+    static COEFFICIENTS: OnceLock<[f64; N]> = OnceLock::new();
+    let coefficients = COEFFICIENTS.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let n = i + 1;
+            (1 - m..m)
+                .map(|k| {
+                    let angle = k as f64 * PI / m as f64;
+                    let t = l * (0.5 * angle).tan();
+                    (-t * t).exp() * (l * l + t * t) * (n as f64 * angle).cos()
+                })
+                .sum::<f64>()
+                / (2 * m) as f64
+        })
+    });
     let mut polynomial = C::new(0.0, 0.0);
-    for n in (1..=N).rev() {
-        let coefficient: f64 = (1 - m..m)
-            .map(|k| {
-                let angle = k as f64 * PI / m as f64;
-                let t = l * (0.5 * angle).tan();
-                (-t * t).exp() * (l * l + t * t) * (n as f64 * angle).cos()
-            })
-            .sum::<f64>()
-            / (2 * m) as f64;
+    for &coefficient in coefficients.iter().rev() {
         polynomial = polynomial.mul(ratio).add(C::new(coefficient, 0.0));
     }
     polynomial
