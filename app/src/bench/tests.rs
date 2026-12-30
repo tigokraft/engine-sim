@@ -127,3 +127,61 @@ fn picking_the_running_engine_clears_an_old_error() {
     assert!(bench.load(&good).is_none());
     assert_eq!(bench.engine_error, None);
 }
+
+/// Presses and lets go of a bench key, over frames of the whole window.
+fn tap(window: &mut Harness<'static, Bench>, key: Key) {
+    window.key_down(key);
+    window.key_up(key);
+    window.run_steps(3);
+}
+
+/// What the Engine tab has open, seen by looking at it.
+fn tab_shows(window: &mut Harness<'static, Bench>, name: &str) {
+    window.get_by_label("Engine").click();
+    window.run_steps(3);
+    let file = format!("{name}.toml (shipped)");
+    window.get_by_label(&file);
+    window.get_by_label("Bench").click();
+    window.run_steps(3);
+}
+
+/// Wrong version: only the list moves the tab and the keys do not, or the
+/// tab follows only once it has a file open and shows an older engine.
+#[test]
+fn a_tab_with_nothing_to_lose_follows_the_keys_and_the_list() {
+    let folder = Folder::new();
+    for (file, name) in [("a.toml", "Alpha"), ("b.toml", "Beta"), ("c.toml", "Gamma")] {
+        folder.shipped(file, name);
+    }
+    let mut window = bench(&folder);
+    // The tab has never been looked at.
+    tap(&mut window, Key::CloseBracket);
+    assert_eq!(window.state().engines.loaded_file(), Some("a.toml"));
+    tab_shows(&mut window, "a");
+    tap(&mut window, Key::CloseBracket);
+    tab_shows(&mut window, "b");
+
+    window
+        .get_all_by_role(Role::ComboBox)
+        .next()
+        .expect("the picker")
+        .click();
+    window.run_steps(3);
+    window.get_by_label("Gamma").click();
+    window.run_steps(3);
+    tab_shows(&mut window, "c");
+}
+
+/// Wrong version: the tab goes by what was picked, not by what loaded.
+#[test]
+fn a_pick_that_fails_leaves_the_tab() {
+    let folder = Folder::new();
+    let good = folder.shipped("a.toml", "Alpha");
+    let broken = folder.shipped("b.toml", "Beta");
+    std::fs::write(&broken, "[identity]\nname = \"Beta\"\n").expect("written");
+    let mut window = bench(&folder);
+    window.state_mut().load(&good);
+    window.state_mut().load(&broken);
+    window.run_steps(3);
+    tab_shows(&mut window, "a");
+}

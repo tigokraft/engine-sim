@@ -132,6 +132,11 @@ impl Document {
         true
     }
 
+    /// Whether there is a step to go back to, or one taken back.
+    pub fn has_history(&self) -> bool {
+        !(self.undone.is_empty() && self.redone.is_empty())
+    }
+
     /// Whether the committed text differs from what was saved.
     pub fn is_dirty(&self) -> bool {
         self.text != self.saved

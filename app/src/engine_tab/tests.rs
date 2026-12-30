@@ -238,3 +238,79 @@ fn a_second_save_as_does_not_stack_numbers() {
         assert!(names.contains(&name), "{names:?}");
     }
 }
+
+/// The file the tab has open, and the text it holds.
+fn open_file(window: &Shown) -> (PathBuf, String) {
+    let editor = window.state().tab.editor.as_ref().expect("a file open");
+    (editor.path.clone(), editor.doc.text().to_string())
+}
+
+/// Picks `path` on the bench, as its list and keys do.
+fn follow(window: &mut Shown, path: &Path) {
+    let state = window.state_mut();
+    state.tab.follow(path, &state.list);
+    window.run();
+}
+
+/// An own file open and nothing done to it, and another to pick.
+fn two_files() -> (Folder, PathBuf, PathBuf) {
+    let folder = Folder::new();
+    let first = folder.own("a.toml", "Alpha");
+    let second = folder.own("b.toml", "Beta");
+    (folder, first, second)
+}
+
+/// Wrong version: a pick opens whatever the tab holds, or `is_dirty` alone
+/// is asked, and a saved file's undo history, or one undone to the start
+/// with its redo, is dropped.
+#[test]
+fn a_pick_leaves_a_tab_with_a_history() {
+    let (folder, first, second) = two_files();
+    for done in ["edited", "saved", "undone"] {
+        std::fs::write(&first, engine("Alpha")).expect("written");
+        let mut window = window(folder.list(), "Alpha");
+        type_redline(&mut window, "5000");
+        click(&mut window, "Undo");
+        click(&mut window, "Redo");
+        match done {
+            "saved" => click(&mut window, "Save"),
+            "undone" => click(&mut window, "Undo"),
+            _ => {}
+        }
+        let before = open_file(&window);
+        assert_eq!(before.0, first, "{done}");
+        follow(&mut window, &second);
+        assert_eq!(open_file(&window), before, "{done}");
+    }
+}
+
+/// Wrong version: the pick is made before what was typed is committed, so
+/// the file looks untouched.
+#[test]
+fn a_pick_keeps_what_is_still_being_typed() {
+    let (folder, first, second) = two_files();
+    let mut window = window(folder.list(), "Alpha");
+    type_redline(&mut window, "5000");
+    let editor = window.state().tab.editor.as_ref().expect("a file open");
+    assert!(!editor.doc.has_history() && !editor.drafts.is_empty());
+    follow(&mut window, &second);
+    let (path, text) = open_file(&window);
+    assert_eq!(path, first);
+    assert!(text.contains("redline = 5000.0"), "{text}");
+}
+
+/// Wrong version: the name typed for a copy is written over.
+#[test]
+fn a_pick_keeps_a_typed_name_for_a_copy() {
+    let (folder, first, second) = two_files();
+    let mut window = window(folder.list(), "Alpha");
+    window.state_mut().tab.name = "Mine".to_string();
+    follow(&mut window, &second);
+    assert_eq!(open_file(&window).0, first);
+    assert_eq!(window.state().tab.name, "Mine");
+    // With the proposed name back, there is nothing to lose.
+    let proposed = window.state().tab.proposed.clone();
+    window.state_mut().tab.name = proposed;
+    follow(&mut window, &second);
+    assert_eq!(open_file(&window).0, second);
+}

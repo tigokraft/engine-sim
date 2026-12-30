@@ -93,6 +93,12 @@ impl EngineList {
         }
     }
 
+    /// The name of the file last loaded.
+    #[cfg(test)]
+    pub fn loaded_file(&self) -> Option<&str> {
+        self.loaded.as_ref()?.path.file_name()?.to_str()
+    }
+
     /// Takes what was loaded for gone: after a failure another engine may run.
     pub fn engine_failed(&mut self) {
         self.loaded = None;
@@ -353,6 +359,17 @@ impl EngineTab {
         self.commit();
         let dirty = self.editor.as_ref().is_some_and(|e| e.doc.is_dirty());
         live::must_ask(dirty, screenshot)
+    }
+
+    /// Opens the file at `path`, just picked on the bench, if nothing is
+    /// lost by it: no step to undo or redo, and no name typed for a copy.
+    pub fn follow(&mut self, path: &Path, list: &EngineList) {
+        // This leaves no drafts behind.
+        self.commit();
+        let history = self.editor.as_ref().is_some_and(|e| e.doc.has_history());
+        if !history && self.name == self.proposed {
+            self.open(path, list);
+        }
     }
 
     /// Opens the file at `path`, or says why not and keeps the one open.

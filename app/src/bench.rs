@@ -178,6 +178,7 @@ impl Bench {
             Ok(command) => {
                 // With no command to send, nothing else clears the last one.
                 self.engine_error = None;
+                self.engine_tab.follow(path, &self.engines);
                 command
             }
             Err(why) => {
