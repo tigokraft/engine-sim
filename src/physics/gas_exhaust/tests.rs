@@ -302,7 +302,6 @@ mod engine {
     /// stored and never read fails here. Each run starts at rest, as a sample
     /// already waiting in the queue takes no substep.
     #[test]
-    #[ignore = "piece: limits"]
     fn a_raised_stop_flag_ends_the_sample() {
         let mut block = EnginePreset::inline_four().block(Environment::default());
         block.prime_ring(3_000.0);

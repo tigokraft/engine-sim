@@ -20,6 +20,8 @@
 //! out, and noise from collectors and area steps.
 
 use std::f32::consts::TAU;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use crate::audio::dsp::MAX_CYLINDERS;
 use crate::audio::gas_source::{GasSource, SolvedSource, Source};
@@ -292,6 +294,11 @@ impl GasPath {
     /// that radiates from the same pipes.
     pub fn mouth_radiators(&self) -> Vec<Mouth> {
         self.tailpipes.mouths.clone()
+    }
+
+    /// Lets another thread end a step; see [`GasExhaust::set_stop`].
+    pub fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.exhaust.set_stop(stop);
     }
 
     /// Solves on `threads` threads; see [`GasExhaust::set_threads`].

@@ -186,6 +186,8 @@ pub enum DuctError {
     Positivity,
     /// The stable substep is so small that the step is not worth finishing.
     TooManySubsteps,
+    /// Whoever wanted the step has let go of it.
+    Stopped,
 }
 
 impl fmt::Display for DuctError {
@@ -193,6 +195,7 @@ impl fmt::Display for DuctError {
         match self {
             DuctError::Positivity => write!(f, "gas duct lost positivity"),
             DuctError::TooManySubsteps => write!(f, "gas duct needs too many substeps"),
+            DuctError::Stopped => write!(f, "gas duct was stopped"),
         }
     }
 }

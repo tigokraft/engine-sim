@@ -10,7 +10,7 @@
 //! whatever steps the gas needed.
 
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::audio::filters::Noise;
@@ -212,6 +212,8 @@ pub struct GasExhaust {
     ducts: ExhaustDucts,
     /// Most substeps an output sample may take: see [`MAX_SAMPLE_WORK`].
     most_substeps: usize,
+    /// See [`Self::set_stop`].
+    stop: Option<Arc<AtomicBool>>,
     gas: Gas,
     geometry: CylinderGeometry,
     valve: ValveEvent,
@@ -280,6 +282,7 @@ impl GasExhaust {
         let cells = ducts.network.cells();
         let mut exhaust = Self {
             most_substeps: MAX_SAMPLE_WORK / (cells + SUBSTEP_OVERHEAD),
+            stop: None,
             taps: WallTaps::new(&walls, sample_rate),
             walls,
             ambient_pressure: ambient.pressure,
@@ -341,7 +344,9 @@ impl GasExhaust {
 
     /// Lets another thread end a sample that is being solved: once `stop` is
     /// raised, [`Self::next_sample`] returns an error.
-    pub fn set_stop(&mut self, _stop: Arc<AtomicBool>) {}
+    pub fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
+    }
 
     /// Solves on `threads` threads; see
     /// [`GasNetwork::set_threads`](super::gas_junction::GasNetwork::set_threads).
@@ -407,10 +412,18 @@ impl GasExhaust {
 
     /// Runs the gas until the next output sample is complete and writes each
     /// mouth's mass flow into `mass_flow` [kg/s], positive outward. An error
-    /// when the sample would take more work than [`MAX_SAMPLE_WORK`].
+    /// when the sample would take more work than [`MAX_SAMPLE_WORK`], or once
+    /// the flag of [`Self::set_stop`] is raised.
     pub fn next_sample(&mut self, mass_flow: &mut [f64]) -> Result<(), DuctError> {
         let mut used = 0;
         while self.queues.iter().any(VecDeque::is_empty) || self.taps.waiting() {
+            if self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::Relaxed))
+            {
+                return Err(DuctError::Stopped);
+            }
             if used == self.most_substeps {
                 return Err(DuctError::TooManySubsteps);
             }
