@@ -77,3 +77,14 @@ fn no_two_rows_of_a_shipped_engine_have_one_name() {
     assert!(engines >= 19, "{engines} engines");
     assert!(without_help > 0, "no row without help was tried");
 }
+
+/// Wrong version: an entry of the firing order is called a cylinder number,
+/// so its place in the order reads as the cylinder itself.
+#[test]
+fn an_entry_of_the_firing_order_is_named_by_its_position() {
+    let engine = file("[firing]\nsequence = [1, 5]\n");
+    assert_eq!(
+        named(&engine, "firing.sequence[1]"),
+        pair("Firing", "Firing position 2")
+    );
+}

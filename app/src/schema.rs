@@ -1112,7 +1112,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
         Integer,
         NONE,
         UpTo(BYTE),
-        "Cylinder number",
+        "Firing position",
     ),
     req(
         "firing.banks",
