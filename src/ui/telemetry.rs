@@ -135,13 +135,12 @@ pub struct CurvePoint {
 /// The torque curve, filled in as the engine sweeps through the range.
 ///
 /// This is not a swept dyno run computed up front — it is a record of what the
-/// block actually solved at each speed the engine has visited, which is why it
-/// appears a section at a time as you rev. The value recorded is
-/// [`EngineBlock::mean_brake_torque`], the torque the block makes at that speed
-/// with the cylinder full; the pedal scales torque downstream in
-/// [`Driveline`](crate::bench::Driveline) and is deliberately not applied here,
-/// so what the curve shows is the engine's capability rather than the driver's
-/// current request.
+/// block actually solved at each speed the engine has visited at full load,
+/// which is why it appears a section at a time. The value recorded is
+/// [`Driveline::torque`](crate::bench::Driveline::torque), which is
+/// [`EngineBlock::mean_brake_torque`] at the applied throttle. The session
+/// records it only once the throttle has been wide open, with nothing cutting
+/// the engine, for a whole cycle, so the curve compares with a dyno's.
 ///
 /// [`EngineBlock::mean_brake_torque`]: crate::physics::engine_block::EngineBlock::mean_brake_torque
 #[derive(Debug, Clone)]

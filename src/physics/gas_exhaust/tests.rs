@@ -299,6 +299,31 @@ mod engine {
         assert_eq!(error, Some(DuctError::TooManySubsteps));
     }
 
+    /// The cap leaves room for a sample that is merely slow. A tailpipe of
+    /// 7e-6 m is two cells of 3.5e-6 m, which gas at about 500 m/s crosses in
+    /// steps of 0.8 * 3.5e-6 / 500 = 5.6e-9 s: some 3700 to a sample of
+    /// 1/48000 s, each costing the network's 71 cells and the overhead of 1000,
+    /// 4 million work in all. The first two samples take less, with the filter
+    /// still filling.
+    #[test]
+    fn a_sample_that_takes_four_million_work_succeeds() {
+        let mut preset = EnginePreset::inline_four();
+        preset.exhaust.tailpipe.length = 7e-6;
+        let mut block = preset.block(Environment::default());
+        block.prime_ring(3_000.0);
+        let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+        exhaust.set_cycle_hz(3_000.0 / 120.0);
+        let mut flow = vec![0.0; exhaust.mouths()];
+        for _ in 0..2 {
+            assert_eq!(exhaust.next_sample(&mut flow), Ok(()));
+        }
+        let before = exhaust.time;
+        assert_eq!(exhaust.next_sample(&mut flow), Ok(()));
+        let substeps = (exhaust.time - before) / exhaust.last;
+        let work = substeps * (exhaust.ducts.network.cells() + SUBSTEP_OVERHEAD) as f64;
+        assert!((3e6..5e6).contains(&work), "the sample took {work:.0} work");
+    }
+
     /// Whoever lets go of the solver does not wait for a sample. A flag that is
     /// stored and never read fails here. Each run starts at rest, as a sample
     /// already waiting in the queue takes no substep.
