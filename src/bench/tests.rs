@@ -199,11 +199,11 @@ fn overlap_raises_reversion() {
     // only path between the two runners. At large enough overlap the two
     // valves are open together for long enough that exhaust pressure can
     // push straight through the cylinder and out the intake valve into
-    // the plenum, which is a real effect (see `TURBO_PLAN.md` TB3's
-    // reversion work) but a different one from what this test measures —
-    // it re-pressurises the manifold past the shut throttle altogether
-    // and, past around forty-five degrees, actually erodes the residual
-    // *fraction* by flooding the cylinder with more trapped mass overall.
+    // the plenum, which is a real effect (reversion) but a different one from
+    // what this test measures — it re-pressurises the manifold past the shut
+    // throttle altogether and, past around forty-five degrees, actually erodes
+    // the residual *fraction* by flooding the cylinder with more trapped mass
+    // overall.
     let stock_residual = residual_at(0.0);
     let lopey_residual = residual_at(deg(30.0));
     assert!(
@@ -2124,8 +2124,8 @@ fn the_diesel_pressure_trace_spikes_before_it_humps() {
     let flat_rate = closed
         .map(|k| flat[k] - flat[k - 1])
         .fold(f64::MIN, f64::max);
-    // The margin used to be at least 2x; `docs/TURBO_PLAN.md`'s TB6 gave
-    // this preset a real, boosted intake, which raises the trapped mass — and
+    // The margin used to be at least 2x; this preset now has
+    // a real, boosted intake, which raises the trapped mass — and
     // so both rates — before either combustion model ever runs, narrowing
     // the gap without touching the claim itself: the premixed stage is still
     // most of the rate, just against a taller shared floor.

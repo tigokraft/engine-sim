@@ -583,7 +583,7 @@ impl EnginePreset {
     /// A high-compression, naturally aspirated 427 cu in American pushrod V8
     /// with a radical solid-roller camshaft: 82 degrees of overlap at the
     /// same lobe separation and near-maximal flank speed drive the idle
-    /// governor deep into its limit cycle (docs/measurements/mechanism-m4.md),
+    /// governor deep into its limit cycle,
     /// vented through open, unsilenced 4-into-1 headers for the raw bark.
     pub fn big_cam_chopping_v8() -> Self {
         Self {
@@ -955,13 +955,12 @@ shells: Default::default(),
     /// distortion at all:
     ///
     /// - **A very long rod** (l/r = 12) flattens the slider-crank motion towards
-    ///   the sinusoid a rotor's volume curve is closer to. Stage M5 of
-    ///   `docs/MECHANISM_PLAN.md` looked at replacing this with a first-class
-    ///   `RotorGeometry` and chose not to: the long rod is already within a
-    ///   percent of the sinusoid, and re-deriving the same curve from an
-    ///   honest epitrochoid would have spent the stage on geometry nobody can
-    ///   hear. See [`crate::physics::rotor::RotorGeometry`] for what *is* now a
-    ///   type instead of a comment — the 3:1 eccentric shaft ratio.
+    ///   the sinusoid a rotor's volume curve is closer to. A first-class
+    ///   `RotorGeometry` volume curve was not put in its place: the long rod is
+    ///   already within a percent of the sinusoid, and re-deriving the same
+    ///   curve from an honest epitrochoid would be geometry nobody can hear. See
+    ///   [`crate::physics::rotor::RotorGeometry`] for what *is* now a type
+    ///   instead of a comment — the 3:1 eccentric shaft ratio.
     /// - **A stretched Wiebe** (90 degrees, started early) stands in for the
     ///   long, thin, moving chamber, which burns slowly and is still burning
     ///   when the port uncovers. That is why a rotary's exhaust is so hot and
