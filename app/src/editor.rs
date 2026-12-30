@@ -36,6 +36,15 @@ impl Editor {
         todo!("piece: editor")
     }
 
+    /// Makes every draft an edit of its own, one undo step each, and takes
+    /// them all out; one that is no value is dropped, as the form drops it.
+    /// [`Self::undo`], [`Self::redo`], [`Self::save`] and [`Self::save_as`]
+    /// do this first: a button can report its click before the form has
+    /// committed the field just typed in.
+    pub fn commit_drafts(&mut self) {
+        todo!("piece: editor")
+    }
+
     pub fn undo(&mut self) {
         todo!("piece: editor")
     }
