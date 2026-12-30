@@ -116,7 +116,6 @@ fn a_refusal_between_parts_names_the_table_or_key() {
 }
 
 #[test]
-#[ignore = "piece: errors-sim"]
 fn a_cam_refusal_names_the_cam_table() {
     let falling = edited(S65, "rpm = [1000, 2000", "rpm = [2000, 1000");
     assert_eq!(refused_at(&falling), "cylinder.cam_phasing");

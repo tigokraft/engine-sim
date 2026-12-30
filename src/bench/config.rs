@@ -2257,6 +2257,15 @@ impl ConfigError {
     }
 }
 
+/// The cam table a refusal from reading the file is about, which its words
+/// name: the cam types check themselves as they are read.
+fn cam_table(why: &str) -> Option<KeyPath> {
+    ["cam_phasing", "cam_switch"]
+        .into_iter()
+        .find(|table| why.contains(&format!("{table}:")))
+        .map(|table| KeyPath::root().key("cylinder").key(table))
+}
+
 /// A refusal before it is put as either of the two public errors.
 enum Refusal {
     /// From reading the TOML itself, passed on as it came.
@@ -2282,7 +2291,7 @@ impl EnginePreset {
     pub fn from_toml_checked(s: &str) -> Result<Self, ConfigError> {
         Self::read_toml(s).map_err(|refusal| match refusal {
             Refusal::Toml(why) => ConfigError {
-                path: None,
+                path: cam_table(why.message()),
                 message: why.to_string(),
             },
             Refusal::Checked(why) => why,
@@ -2332,15 +2341,17 @@ impl EnginePreset {
                 .zip(cam.ranges())
                 .any(|(&x, r)| outside(x, r))
             {
-                return Err(Refusal::Toml(serde::de::Error::custom(
-                    "cam_phasing: the opening angles put a cam outside its range",
-                )));
+                return Err(ConfigError::at(
+                    KeyPath::root().key("cylinder").key("cam_phasing"),
+                    "cam_phasing: the opening angles put a cam outside its range".to_string(),
+                )
+                .into());
             }
         }
         if let Some(switch) = &preset.cam_switch {
-            switch
-                .check(preset.model.valves)
-                .map_err(|why| Refusal::Toml(serde::de::Error::custom(why)))?;
+            switch.check(preset.model.valves).map_err(|why| {
+                ConfigError::at(KeyPath::root().key("cylinder").key("cam_switch"), why)
+            })?;
         }
         Ok(preset)
     }
