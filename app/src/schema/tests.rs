@@ -668,7 +668,11 @@ fn every_size_is_bounded() {
         if size && !place && field.kind == Kind::Float {
             assert_ne!(field.range, Range::Any, "{}", field.pattern);
         }
-        if field.pattern.ends_with("length") || field.pattern.ends_with("diameter") {
+        // A cone's end diameters set a delay line's length too.
+        if ["length", "diameter", "diameter_in", "diameter_out"]
+            .iter()
+            .any(|end| field.pattern.ends_with(end))
+        {
             assert!(
                 matches!(field.range, Range::UpTo(max) if max <= 100.0) || place,
                 "{} can allocate without end",
