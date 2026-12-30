@@ -34,6 +34,14 @@ const INSIDE: [(&str, Option<ListeningPosition>); 2] = [
 /// The surroundings and the engine a place was chosen in.
 type Scene = (String, String);
 
+/// What a place is called on its button.
+fn name_of(position: ListeningPosition) -> &'static str {
+    let mut names = OUTSIDE.iter().chain(&INSIDE);
+    names
+        .find(|(_, named)| *named == Some(position))
+        .map_or("another place", |&(name, _)| name)
+}
+
 /// One typed coordinate.
 #[derive(Default)]
 struct Field {
@@ -67,8 +75,16 @@ pub struct RoomTab {
     pending: Option<([f32; 3], Scene)>,
     /// Whether the last place was not asked for, being too near a mouth.
     too_close: bool,
-    /// The place and the surroundings heard when last looked.
-    heard: Option<(ListeningPosition, String)>,
+    /// The place and the scene heard when last looked.
+    heard: Option<(ListeningPosition, Scene)>,
+    /// The place last asked for here; `None` for the room's own, or for none.
+    asked: Option<ListeningPosition>,
+    /// Places sent and neither heard nor refused yet, oldest first, which is
+    /// the order they are answered in.
+    awaiting: Vec<ListeningPosition>,
+    /// The last place asked for here that was heard: what the simulation goes
+    /// back to wherever it fits.
+    accepted: Option<ListeningPosition>,
     /// X, Y and Z as typed.
     fields: [Field; 3],
 }
@@ -83,6 +99,9 @@ fn scene(telemetry: &Telemetry) -> Scene {
 impl RoomTab {
     /// Takes the reason the simulation refused a place.
     pub fn refused(&mut self, reason: String) {
+        if !self.awaiting.is_empty() {
+            self.awaiting.remove(0);
+        }
         self.refused = Some(reason);
         self.pending = None;
     }
@@ -108,15 +127,19 @@ impl RoomTab {
         let Some(position) = position else {
             return;
         };
-        let heard = Some((position, now.0));
-        if self.heard != heard {
-            // What was refused or held back was about another place or room.
-            if self.heard.is_some() {
+        if let Some(at) = self.awaiting.iter().position(|&sent| sent == position) {
+            self.accepted = Some(position);
+            self.awaiting.drain(..=at);
+        }
+        if let Some((before, then)) = &self.heard {
+            // An earlier place arriving says nothing about one asked for since.
+            let answered = self.asked.is_none_or(|asked| asked == position);
+            if *then != now || (*before != position && answered) {
                 self.refused = None;
                 self.too_close = false;
             }
-            self.heard = heard;
         }
+        self.heard = Some((position, now));
     }
 
     /// Where the listener is drawn.
@@ -137,6 +160,7 @@ impl RoomTab {
                 apart.sqrt() < MOUTH_CLEARANCE
             })
         };
+        self.asked = Some(ListeningPosition::Custom(point));
         self.refused = None;
         self.pending = None;
         self.too_close = telemetry
@@ -146,6 +170,7 @@ impl RoomTab {
         if !self.too_close {
             self.pending = Some((point, scene(telemetry)));
             let position = ListeningPosition::Custom(point);
+            self.awaiting.push(position);
             commands.push(Command::SetListeningPosition(Some(position)));
         }
     }
@@ -153,9 +178,17 @@ impl RoomTab {
     /// Asks for a place by its name, or with `None` for the room's own. No
     /// marker is held for it: the telemetry says where it is.
     fn choose(&mut self, position: Option<ListeningPosition>, commands: &mut Vec<Command>) {
+        self.asked = position;
         self.refused = None;
         self.too_close = false;
         self.pending = None;
+        match position {
+            Some(place) => self.awaiting.push(place),
+            None => {
+                self.awaiting.clear();
+                self.accepted = None;
+            }
+        }
         commands.push(Command::SetListeningPosition(position));
     }
 
@@ -190,17 +223,28 @@ impl RoomTab {
             }
         });
         let inside = !heard.cabin && heard.car.is_some_and(|car| car.contains(self.point(heard)));
-        if self.too_close || self.refused.is_some() || inside {
+        // The room or the engine has no space for the user's place.
+        let elsewhere = !self.too_close
+            && self.refused.is_none()
+            && self.accepted.is_some_and(|place| place != heard.position);
+        if self.too_close || self.refused.is_some() || inside || elsewhere {
             ui.separator();
         }
         let warning = ui.visuals().warn_fg_color;
         let error = ui.visuals().error_fg_color;
         if self.too_close {
-            let why = "Too close to a tailpipe or the intake. Stay 0.5 m away.";
+            let why = "Too close to a tailpipe or the intake. Stay 0.5\u{a0}m away.";
             ui.colored_label(error, why);
         }
         if let Some(reason) = &self.refused {
             ui.colored_label(error, reason);
+        }
+        if elsewhere {
+            ui.label(format!(
+                "Your place does not fit in {}. Listening from {} until it does.",
+                telemetry.acoustic_environment,
+                name_of(heard.position),
+            ));
         }
         if inside {
             ui.colored_label(warning, "The car is not modelled from inside.");
