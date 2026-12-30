@@ -762,23 +762,29 @@ impl SilencerConfig {
 
 impl ExhaustConfig {
     /// What the file's types cannot rule out.
-    fn check(&self) -> Result<(), String> {
-        let primaries = self
-            .primaries
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (format!("exhaust.primaries[{}]", i + 1), p));
-        let secondary = self
-            .secondary
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (format!("exhaust.secondary[{}]", i + 1), p));
-        let tail = std::iter::once(("exhaust.tailpipe".to_string(), &self.tailpipe));
-        for (name, pipe) in primaries.chain(secondary).chain(tail) {
-            pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
+    fn check(&self) -> Result<(), ConfigError> {
+        let exhaust = KeyPath::root().key("exhaust");
+        let primaries = self.primaries.iter().enumerate().map(|(i, p)| {
+            let name = format!("exhaust.primaries[{}]", i + 1);
+            (name, exhaust.key("primaries").index(i), p)
+        });
+        let secondary = self.secondary.iter().enumerate().map(|(i, p)| {
+            let name = format!("exhaust.secondary[{}]", i + 1);
+            (name, exhaust.key("secondary").index(i), p)
+        });
+        let tail = std::iter::once((
+            "exhaust.tailpipe".to_string(),
+            exhaust.key("tailpipe"),
+            &self.tailpipe,
+        ));
+        for (name, at, pipe) in primaries.chain(secondary).chain(tail) {
+            pipe.try_section()
+                .map_err(|why| ConfigError::at(at, format!("{name}: {why}")))?;
         }
         for (i, silencer) in self.silencers.iter().enumerate() {
-            let name = |why| format!("exhaust.silencers[{}]: {why}", i + 1);
+            let at = exhaust.key("silencers").index(i);
+            let words = |why: String| format!("exhaust.silencers[{}]: {why}", i + 1);
+            let name = |why| ConfigError::at(at.clone(), words(why));
             let (thickness, material) = silencer.wall_fields();
             Wall::from_file_fields(thickness, material).map_err(name)?;
             if let SilencerConfig::Catalyst {
@@ -787,9 +793,12 @@ impl ExhaustConfig {
             } = *silencer
             {
                 if !(open > 0.0 && open <= 1.0) {
-                    return Err(name(format!(
-                        "open_area_ratio must be above 0 and at most 1, not {open}"
-                    )));
+                    return Err(ConfigError::at(
+                        at.key("open_area_ratio"),
+                        words(format!(
+                            "open_area_ratio must be above 0 and at most 1, not {open}"
+                        )),
+                    ));
                 }
             }
             if let Some(pipe) = silencer.pipe(self.tailpipe.temperature) {
@@ -800,7 +809,12 @@ impl ExhaustConfig {
             self.collector.wall_thickness,
             self.collector.wall_material.as_deref(),
         )
-        .map_err(|why| format!("exhaust.collector: {why}"))?;
+        .map_err(|why| {
+            ConfigError::at(
+                exhaust.key("collector"),
+                format!("exhaust.collector: {why}"),
+            )
+        })?;
         let after = match self.crossover {
             CrossoverConfig::XPipe {
                 after_silencers, ..
@@ -810,19 +824,26 @@ impl ExhaustConfig {
             } => after_silencers,
             CrossoverConfig::None | CrossoverConfig::Balance180 => 0,
         };
+        let after_at = exhaust.key("crossover").key("after_silencers");
         let Some(ahead) = self.silencers.get(..after) else {
-            return Err(format!(
-                "crossover after_silencers is {after}, but the exhaust has {} silencers",
-                self.silencers.len()
+            return Err(ConfigError::at(
+                after_at,
+                format!(
+                    "crossover after_silencers is {after}, but the exhaust has {} silencers",
+                    self.silencers.len()
+                ),
             ));
         };
         if ahead
             .iter()
             .any(|s| matches!(s, SilencerConfig::SharedMuffler { .. }))
         {
-            return Err(format!(
-                "crossover after_silencers is {after}, which puts it behind the SharedMuffler, \
-                 where the banks have already met"
+            return Err(ConfigError::at(
+                after_at,
+                format!(
+                    "crossover after_silencers is {after}, which puts it behind the \
+                     SharedMuffler, where the banks have already met"
+                ),
             ));
         }
         Ok(())
@@ -863,12 +884,12 @@ pub struct IntakeConfig {
 
 impl IntakeConfig {
     /// Intake pipes are one straight tube each.
-    fn check(&self) -> Result<(), String> {
-        let runners = self
-            .runners
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (format!("intake.runners[{}]", i + 1), p));
+    fn check(&self) -> Result<(), ConfigError> {
+        let intake = KeyPath::root().key("intake");
+        let runners = self.runners.iter().enumerate().map(|(i, p)| {
+            let name = format!("intake.runners[{}]", i + 1);
+            (name, intake.key("runners").index(i), p)
+        });
         let others = [
             ("airbox", &self.airbox),
             ("snorkel", &self.snorkel),
@@ -876,14 +897,16 @@ impl IntakeConfig {
             ("tube", &self.tube),
         ]
         .into_iter()
-        .filter_map(|(field, p)| Some((format!("intake.{field}"), p.as_ref()?)));
-        for (name, pipe) in runners.chain(others) {
+        .filter_map(|(field, p)| Some((format!("intake.{field}"), intake.key(field), p.as_ref()?)));
+        for (name, at, pipe) in runners.chain(others) {
             if !pipe.sections.is_empty() || pipe.length.is_none() || pipe.diameter.is_none() {
-                return Err(
+                return Err(ConfigError::at(
+                    at,
                     "every intake pipe takes a length and a diameter, not sections".to_string(),
-                );
+                ));
             }
-            pipe.try_section().map_err(|why| format!("{name}: {why}"))?;
+            pipe.try_section()
+                .map_err(|why| ConfigError::at(at, format!("{name}: {why}")))?;
         }
         Ok(())
     }
@@ -2153,7 +2176,7 @@ impl EngineConfig {
 /// Refuses a file whose pipes cannot be built: makes the layouts of its intake
 /// and of its exhaust, and checks them, at the default air and grid. The
 /// exhaust with its cutout open only lacks silencers, so it is not made.
-fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
+fn check_pipes(preset: &EnginePreset) -> Result<(), ConfigError> {
     let firing = &preset.firing;
     let banks = firing.banks();
     let positions = firing.positions();
@@ -2178,30 +2201,36 @@ fn check_pipes(preset: &EnginePreset) -> Result<(), String> {
     );
     layout
         .check(firing.len())
-        .map_err(|why| format!("intake {why}"))
+        .map_err(|why| ConfigError::at(KeyPath::root().key("intake"), format!("intake {why}")))
 }
 
 /// The exhaust's layout numbers its parts; this says which piece of the file
 /// the refused one is in.
-fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> String {
+fn exhaust_refusal(why: &str, table: &gas_exhaust::layout::Table) -> ConfigError {
     let shell = why
         .split_once(':')
         .and_then(|(part, _)| table.rows.get(part.parse::<usize>().ok()?)?.shell);
-    let piece = match shell.map(|shell| shell.part) {
-        Some(Part::Header) => "exhaust.primaries".to_string(),
+    let exhaust = KeyPath::root().key("exhaust");
+    let (piece, at) = match shell.map(|shell| shell.part) {
+        Some(Part::Header) => ("exhaust.primaries".to_string(), exhaust.key("primaries")),
         // The collector's taper and the turbine's throat both narrow to what
         // the file gives as the outlet.
-        Some(Part::Collector) if why.contains("area at b") => {
-            "exhaust.collector.outlet_diameter".to_string()
-        }
-        Some(Part::Collector) => "exhaust.collector".to_string(),
-        Some(Part::Pipe) => "exhaust pipe".to_string(),
-        Some(Part::Catalyst) => "exhaust catalyst".to_string(),
-        Some(Part::Silencer(i)) => format!("exhaust.silencers[{}]", i + 1),
-        Some(Part::Tail) => "exhaust.tailpipe".to_string(),
-        None => "exhaust".to_string(),
+        Some(Part::Collector) if why.contains("area at b") => (
+            "exhaust.collector.outlet_diameter".to_string(),
+            exhaust.key("collector").key("outlet_diameter"),
+        ),
+        Some(Part::Collector) => ("exhaust.collector".to_string(), exhaust.key("collector")),
+        // The layout has lost which of the file's pipes and cans these are.
+        Some(Part::Pipe) => ("exhaust pipe".to_string(), exhaust),
+        Some(Part::Catalyst) => ("exhaust catalyst".to_string(), exhaust),
+        Some(Part::Silencer(i)) => (
+            format!("exhaust.silencers[{}]", i + 1),
+            exhaust.key("silencers").index(i),
+        ),
+        Some(Part::Tail) => ("exhaust.tailpipe".to_string(), exhaust.key("tailpipe")),
+        None => ("exhaust".to_string(), exhaust),
     };
-    format!("{piece}: part {why}")
+    ConfigError::at(at, format!("{piece}: part {why}"))
 }
 
 /// Why a file was refused, and where in it, when that is known.
@@ -2219,39 +2248,80 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+impl ConfigError {
+    fn at(path: KeyPath, message: String) -> Self {
+        Self {
+            path: Some(path),
+            message,
+        }
+    }
+}
+
+/// A refusal before it is put as either of the two public errors.
+enum Refusal {
+    /// From reading the TOML itself, passed on as it came.
+    Toml(toml::de::Error),
+    /// From a check of what was read.
+    Checked(ConfigError),
+}
+
+impl From<toml::de::Error> for Refusal {
+    fn from(why: toml::de::Error) -> Self {
+        Self::Toml(why)
+    }
+}
+
+impl From<ConfigError> for Refusal {
+    fn from(why: ConfigError) -> Self {
+        Self::Checked(why)
+    }
+}
+
 impl EnginePreset {
     /// [`Self::from_toml`], saying where the file was refused.
     pub fn from_toml_checked(s: &str) -> Result<Self, ConfigError> {
-        Self::from_toml(s).map_err(|why| ConfigError {
-            path: None,
-            message: why.to_string(),
+        Self::read_toml(s).map_err(|refusal| match refusal {
+            Refusal::Toml(why) => ConfigError {
+                path: None,
+                message: why.to_string(),
+            },
+            Refusal::Checked(why) => why,
         })
     }
 
     /// Deserializes an [`EnginePreset`] from a TOML string.
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
+        Self::read_toml(s).map_err(|refusal| match refusal {
+            Refusal::Toml(why) => why,
+            Refusal::Checked(why) => serde::de::Error::custom(why.message),
+        })
+    }
+
+    fn read_toml(s: &str) -> Result<Self, Refusal> {
         let config: EngineConfig = toml::from_str(s)?;
-        config
-            .exhaust
-            .check()
-            .and_then(|()| config.intake.check())
-            .and_then(|()| {
-                for (name, ov) in &config.sources {
-                    ov.validate(name)?;
-                }
-                Ok(())
-            })
-            .map_err(<toml::de::Error as serde::de::Error>::custom)?;
+        config.exhaust.check()?;
+        config.intake.check()?;
+        for (name, ov) in &config.sources {
+            ov.validate(name)
+                .map_err(|why| ConfigError::at(KeyPath::root().key("sources").key(name), why))?;
+        }
         if config.intake.filter_box.is_some() != config.intake.tube.is_some() {
-            return Err(serde::de::Error::custom(
-                "[intake.filter_box] and [intake.tube] go together: fit both or neither",
-            ));
+            return Err(ConfigError::at(
+                KeyPath::root().key("intake"),
+                "[intake.filter_box] and [intake.tube] go together: fit both or neither"
+                    .to_string(),
+            )
+            .into());
         }
         let preset = config.to_preset();
         if preset.firing.is_empty() {
-            return Err(serde::de::Error::custom("firing.sequence is empty"));
+            return Err(ConfigError::at(
+                KeyPath::root().key("firing").key("sequence"),
+                "firing.sequence is empty".to_string(),
+            )
+            .into());
         }
-        check_pipes(&preset).map_err(<toml::de::Error as serde::de::Error>::custom)?;
+        check_pipes(&preset)?;
         if let Some(cam) = &preset.cam_phasing {
             let valves = preset.model.valves;
             let centres = [valves.intake_centreline(), valves.exhaust_centreline()];
@@ -2262,15 +2332,15 @@ impl EnginePreset {
                 .zip(cam.ranges())
                 .any(|(&x, r)| outside(x, r))
             {
-                return Err(serde::de::Error::custom(
+                return Err(Refusal::Toml(serde::de::Error::custom(
                     "cam_phasing: the opening angles put a cam outside its range",
-                ));
+                )));
             }
         }
         if let Some(switch) = &preset.cam_switch {
             switch
                 .check(preset.model.valves)
-                .map_err(<toml::de::Error as serde::de::Error>::custom)?;
+                .map_err(|why| Refusal::Toml(serde::de::Error::custom(why)))?;
         }
         Ok(preset)
     }

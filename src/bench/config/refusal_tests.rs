@@ -48,7 +48,6 @@ fn catalyst(open_area_ratio: f64, wall_material: Option<&str>) -> SilencerConfig
 }
 
 #[test]
-#[ignore = "piece: errors-sim"]
 fn a_pipe_refusal_names_that_pipe_counted_from_zero() {
     let fourth = altered(S65, |c| {
         c.exhaust.primaries[3].sections[0] = SectionConfig::Straight {
@@ -75,7 +74,6 @@ fn a_pipe_refusal_names_that_pipe_counted_from_zero() {
 }
 
 #[test]
-#[ignore = "piece: errors-sim"]
 fn a_silencer_refusal_names_the_third_of_three_that_differ() {
     let shut = altered(S65, |c| {
         c.exhaust.crossover = CrossoverConfig::None;
@@ -91,7 +89,6 @@ fn a_silencer_refusal_names_the_third_of_three_that_differ() {
 }
 
 #[test]
-#[ignore = "piece: errors-sim"]
 fn a_refusal_between_parts_names_the_table_or_key() {
     let collector = altered(S65, |c| {
         c.exhaust.collector.wall_material = Some("no_such_metal".to_string());
