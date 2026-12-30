@@ -653,15 +653,23 @@ fn last_key(pattern: &str) -> &str {
     pattern.rsplit('.').next().unwrap_or(pattern)
 }
 
+/// The most `range` takes, where there is a most.
+fn upper(range: Range) -> Option<f64> {
+    match range {
+        Range::UpTo(high) | Range::ZeroUpTo(high) | Range::Between(_, high) => Some(high),
+        _ => None,
+    }
+}
+
 #[test]
 fn every_size_is_bounded() {
+    let capped = |field: &Field| upper(field.range).is_some_and(|most| most <= 100.0);
     for field in FIELDS {
         let size = matches!(
             field.unit,
             Unit::Millimetre | Unit::SquareMillimetre | Unit::CubicCentimetre
         );
-        let place = field.pattern.starts_with("acoustics.");
-        if size && !place && field.kind == Kind::Float {
+        if size && field.kind == Kind::Float {
             assert_ne!(field.range, Range::Any, "{}", field.pattern);
         }
         // A cone's end diameters set a delay line's length too.
@@ -669,41 +677,35 @@ fn every_size_is_bounded() {
             .iter()
             .any(|end| field.pattern.ends_with(end))
         {
-            assert!(
-                matches!(field.range, Range::UpTo(max) if max <= 100.0) || place,
-                "{} can allocate without end",
-                field.pattern
-            );
+            assert!(capped(field), "{} can allocate without end", field.pattern);
         }
     }
-    // What else sets how much the solver allocates, by name. A cap of 100 is
-    // far above any of these: metres of radius or position, a count, or a
-    // volume or area that sets a pipe's length.
-    let mut named = BTreeMap::new();
+    // What else sets how much the solver allocates or how long it takes, by
+    // name. A cap of 100 is far above any of these: metres of radius or
+    // position, a count, or a volume or area that sets a pipe's length.
+    let names = [
+        "bore",
+        "chamber_volume",
+        "neck_length",
+        "outlets",
+        "packing_thickness",
+        "position",
+        "radius",
+        "stages",
+        "stroke",
+        "taper_length",
+        "volume",
+        "window_area",
+    ];
+    let mut named = BTreeSet::new();
     for field in FIELDS {
         let key = last_key(field.pattern);
-        let bounded = match key {
-            "radius" | "stages" | "outlets" | "chamber_volume" | "window_area" => {
-                matches!(field.range, Range::UpTo(max) if max <= 100.0)
-            }
-            // Nothing from the start of the pipe is a place too.
-            "position" => matches!(field.range, Range::ZeroUpTo(max) if max <= 100.0),
-            _ => continue,
-        };
-        assert!(bounded, "{}: {:?}", field.pattern, field.range);
-        *named.entry(key).or_insert(0) += 1;
+        if names.contains(&key) {
+            assert!(capped(field), "{}: {:?}", field.pattern, field.range);
+            named.insert(key);
+        }
     }
-    assert_eq!(
-        named.keys().copied().collect::<Vec<_>>(),
-        [
-            "chamber_volume",
-            "outlets",
-            "position",
-            "radius",
-            "stages",
-            "window_area"
-        ]
-    );
+    assert_eq!(named.into_iter().collect::<Vec<_>>(), names);
 }
 
 /// `value` without what is at `path`.

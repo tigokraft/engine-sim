@@ -250,7 +250,8 @@ struct State {
 #[derive(Debug)]
 struct Shared {
     state: Mutex<State>,
-    stop: AtomicBool,
+    /// The solver's exhausts hold it too, so that it ends a sample half done.
+    stop: Arc<AtomicBool>,
 }
 
 /// One sample from the solver.
@@ -328,6 +329,7 @@ pub fn start(
     sample_rate: f32,
     options: &LiveOptions,
 ) -> std::io::Result<(GasFeed, GasTap)> {
+    let stop = Arc::new(AtomicBool::new(false));
     let cutouts = if block.exhaust.cutout_fitted { 2 } else { 1 };
     // Every grid, with the cutout shut and open: built here, where the block
     // is, so that changing over later needs nothing from it.
@@ -336,7 +338,11 @@ pub fn start(
         .iter()
         .map(|&grid| {
             (0..cutouts)
-                .map(|open| GasPath::with_cutout(block, sample_rate, grid, open == 1))
+                .map(|open| {
+                    let mut path = GasPath::with_cutout(block, sample_rate, grid, open == 1);
+                    path.set_stop(Arc::clone(&stop));
+                    path
+                })
                 .collect()
         })
         .collect();
@@ -358,7 +364,7 @@ pub fn start(
             cutout: false,
             version: 0,
         }),
-        stop: AtomicBool::new(false),
+        stop,
     });
     let stats = Arc::new(GasStats {
         enabled: AtomicBool::new(true),
@@ -476,6 +482,10 @@ impl Solver {
 
             let started = Instant::now();
             for _ in 0..CHUNK {
+                // Whoever drops the feed waits for this thread.
+                if self.shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 // Speed glides over some 10 ms, as it does in the synth.
                 cycle_hz += (target_hz - cycle_hz) * 0.002;
                 if target_hz <= 0.0 && cycle_hz < 0.05 {

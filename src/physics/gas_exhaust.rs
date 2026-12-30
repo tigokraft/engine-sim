@@ -10,6 +10,8 @@
 //! whatever steps the gas needed.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::audio::filters::Noise;
 use crate::physics::cylinder::{wrap_cycle, CylinderGeometry, CYCLE_ANGLE};
@@ -195,10 +197,26 @@ pub(crate) fn set_walls(ducts: &mut ExhaustDucts, frame: &ExhaustFrame) {
     }
 }
 
+/// Most work one output sample may take: its substeps times the network's
+/// cells and [`SUBSTEP_OVERHEAD`]. It makes sure that a sample ends at all: a
+/// pipe of a tenth of a micrometre, or gas as hot as a star, asks for steps
+/// almost without end.
+/// The shipped engines need some 3 thousand, for moments 120 thousand on the
+/// live grids and 4 million on cells of 2.5 mm, and must stay far below it.
+/// Ending a sample nobody wants any more is [`GasExhaust::set_stop`]'s work.
+const MAX_SAMPLE_WORK: usize = 40_000_000;
+
+/// What a substep costs apart from the cells, in cells.
+const SUBSTEP_OVERHEAD: usize = 1_000;
+
 /// The exhaust of one engine, run at audio rate.
 #[derive(Debug, Clone)]
 pub struct GasExhaust {
     ducts: ExhaustDucts,
+    /// Most substeps an output sample may take: see [`MAX_SAMPLE_WORK`].
+    most_substeps: usize,
+    /// See [`Self::set_stop`].
+    stop: Option<Arc<AtomicBool>>,
     gas: Gas,
     geometry: CylinderGeometry,
     valve: ValveEvent,
@@ -264,7 +282,10 @@ impl GasExhaust {
         let outlets = vec![OutletResampler::new(sample_rate); ducts.tailpipes.len()];
         let queues = vec![VecDeque::with_capacity(64); ducts.tailpipes.len()];
         let walls = walls::groups(&ducts.shells, &ducts.network);
+        let cells = ducts.network.cells();
         let mut exhaust = Self {
+            most_substeps: MAX_SAMPLE_WORK / (cells + SUBSTEP_OVERHEAD),
+            stop: None,
             taps: WallTaps::new(&walls, sample_rate),
             walls,
             ambient_pressure: ambient.pressure,
@@ -322,6 +343,12 @@ impl GasExhaust {
     pub fn set_jet_noise(&mut self, on: bool) {
         self.jet_noise = on;
         self.ducts.network.set_flow_noise(on);
+    }
+
+    /// Lets another thread end a sample that is being solved: once `stop` is
+    /// raised, [`Self::next_sample`] returns an error.
+    pub fn set_stop(&mut self, stop: Arc<AtomicBool>) {
+        self.stop = Some(stop);
     }
 
     /// Solves on `threads` threads; see
@@ -387,9 +414,23 @@ impl GasExhaust {
     }
 
     /// Runs the gas until the next output sample is complete and writes each
-    /// mouth's mass flow into `mass_flow` [kg/s], positive outward.
+    /// mouth's mass flow into `mass_flow` [kg/s], positive outward. An error
+    /// when the sample would take more work than [`MAX_SAMPLE_WORK`], or once
+    /// the flag of [`Self::set_stop`] is raised.
     pub fn next_sample(&mut self, mass_flow: &mut [f64]) -> Result<(), DuctError> {
+        let mut used = 0;
         while self.queues.iter().any(VecDeque::is_empty) || self.taps.waiting() {
+            if self
+                .stop
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::Relaxed))
+            {
+                return Err(DuctError::Stopped);
+            }
+            if used == self.most_substeps {
+                return Err(DuctError::TooManySubsteps);
+            }
+            used += 1;
             self.substep()?;
         }
         for (out, queue) in mass_flow.iter_mut().zip(&mut self.queues) {

@@ -77,6 +77,11 @@ const PUBLISH_HZ: f64 = 60.0;
 /// an engine at all.
 const MAX_CATCH_UP: f64 = 0.05;
 
+/// Fastest a crank may turn [rpm], some ten times what any engine does. The
+/// block solves a frame in pieces of a few degrees, so one that runs away
+/// would hold the thread for ever.
+const MAX_RPM: f64 = 400_000.0;
+
 // ---------------------------------------------------------------------------
 // The handle
 // ---------------------------------------------------------------------------
@@ -472,9 +477,9 @@ fn injected_dead_solver(name: &str) -> bool {
 }
 
 /// Whether a step left the engine in a state that can be shown and run on:
-/// its speed and torque are both finite numbers.
+/// its torque is a finite number and its speed one the block can turn at.
 fn healthy(rpm: f64, torque: f64) -> bool {
-    rpm.is_finite() && torque.is_finite()
+    rpm.abs() <= MAX_RPM && torque.is_finite()
 }
 
 /// Advances the engine by `dt` and hands the audio its new state. An error when
@@ -486,13 +491,14 @@ fn advance(rig: &mut Rig, dt: f64, muted: bool) -> Result<BlockOutput, String> {
     #[cfg(test)]
     injected_fault(rig.preset.name, "step");
     rig.driveline.update(&mut rig.block, dt);
-    let output = rig.block.update(dt, rig.driveline.rpm);
+    // Before the block turns: a frame's cost goes with its crank angle.
     if !healthy(rig.driveline.rpm, rig.driveline.torque) {
         return Err(format!(
             "{}: speed {} rpm, torque {} N m",
             rig.preset.name, rig.driveline.rpm, rig.driveline.torque
         ));
     }
+    let output = rig.block.update(dt, rig.driveline.rpm);
 
     let is_spark_cut = rig.driveline.manual_cut
         || rig.block.ecu.active_cut == LimiterCut::Spark

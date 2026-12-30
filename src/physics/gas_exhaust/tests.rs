@@ -276,6 +276,46 @@ mod engine {
         assert!(mass > 0.0 && ratio > 1.5, "volume ratio {ratio:.2}");
     }
 
+    /// A pipe of a tenth of a micrometre asks for steps so short that a sample
+    /// would never come. The first is there after a few steps, with the filter
+    /// still empty.
+    /// On a thread, so that a missing cap fails and does not hang.
+    #[test]
+    fn a_sample_that_takes_too_many_substeps_is_an_error() {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut preset = EnginePreset::inline_four();
+            preset.exhaust.tailpipe.length = 1e-7;
+            let mut block = preset.block(Environment::default());
+            block.prime_ring(3_000.0);
+            let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+            exhaust.set_cycle_hz(3_000.0 / 120.0);
+            let mut flow = vec![0.0; exhaust.mouths()];
+            done.send((0..100).find_map(|_| exhaust.next_sample(&mut flow).err()))
+        });
+        let error = result
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("every sample ends");
+        assert_eq!(error, Some(DuctError::TooManySubsteps));
+    }
+
+    /// Whoever lets go of the solver does not wait for a sample. A flag that is
+    /// stored and never read fails here. Each run starts at rest, as a sample
+    /// already waiting in the queue takes no substep.
+    #[test]
+    fn a_raised_stop_flag_ends_the_sample() {
+        let mut block = EnginePreset::inline_four().block(Environment::default());
+        block.prime_ring(3_000.0);
+        let first = |stop| {
+            let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+            exhaust.set_cycle_hz(3_000.0 / 120.0);
+            exhaust.set_stop(Arc::new(AtomicBool::new(stop)));
+            exhaust.next_sample(&mut vec![0.0; exhaust.mouths()])
+        };
+        assert_eq!(first(false), Ok(()));
+        assert!(first(true).is_err());
+    }
+
     #[test]
     fn output_does_not_depend_on_the_thread_count() {
         let block = warmed(3_000.0);

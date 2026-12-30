@@ -1,6 +1,7 @@
 //! Loading an engine that is not in the catalogue, and surviving a bad one.
 
 use std::f64::consts::PI;
+use std::mem::ManuallyDrop;
 use std::sync::mpsc;
 
 use super::*;
@@ -219,11 +220,50 @@ fn a_dead_solver_is_reported_once_and_the_engine_kept() {
     stop(session);
 }
 
+/// The speed a bore of a kilometre gives is caught before the block is asked
+/// to turn through it, which would take for ever.
+#[test]
+fn an_engine_that_runs_away_is_dropped_for_the_one_before() {
+    // Not dropped if this fails: that would wait for the thread that hangs.
+    let session = ManuallyDrop::new(Session::start().expect("the thread starts"));
+    load(&session, named("Good"));
+    wait_for(&session, |t| t.preset_name == "Good");
+
+    let mut vast = s65();
+    vast.name = "Vast";
+    vast.model.geometry.bore = 1e6;
+    load(&session, Loaded(Arc::new(vast)));
+    failure(&session);
+    wait_for(&session, |t| t.preset_name == "Good");
+    stop(ManuallyDrop::into_inner(session));
+}
+
+/// Not 1e9 rpm: the drag at that speed brings it to a stop in one frame.
+#[test]
+fn a_frame_that_starts_too_fast_is_an_error() {
+    let choice = Choice {
+        preset: s65(),
+        index: 0,
+        loaded: true,
+    };
+    let environment = AcousticEnvironment::default();
+    let (mut rig, _) = Rig::build(choice, Environment::default(), &environment);
+    rig.driveline.starter.engaged = false;
+    rig.driveline.rpm = 100_000.0;
+    assert!(advance(&mut rig, 1.0 / SIM_HZ, true).is_ok());
+    rig.driveline.rpm = 1e6;
+    assert!(advance(&mut rig, 1.0 / SIM_HZ, true).is_err());
+}
+
 #[test]
 fn a_speed_or_torque_that_is_no_number_is_a_failure() {
     assert!(healthy(3000.0, 200.0));
     // Standing still, and braking.
     assert!(healthy(0.0, -40.0));
+    // A frame's cost goes with its angle, so a speed has a most.
+    assert!(healthy(400_000.0, 200.0));
+    assert!(!healthy(400_001.0, 200.0));
+    assert!(!healthy(-400_001.0, 200.0));
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(!healthy(bad, 200.0), "rpm {bad}");
         assert!(!healthy(3000.0, bad), "torque {bad}");

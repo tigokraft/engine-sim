@@ -27,3 +27,27 @@ fn a_solver_thread_that_panicked_is_reported_dead() {
 
     assert!(feed.dead());
 }
+
+/// A pipe the solver cannot step ends its thread, on the last grid as on the
+/// first, and letting go of the feed does not wait for it.
+#[test]
+fn a_solver_that_cannot_step_its_exhaust_is_dead_and_let_go() {
+    let (done, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut preset = EnginePreset::inline_four();
+        preset.exhaust.tailpipe.length = 1e-7;
+        let mut block = preset.block(Environment::default());
+        block.prime_ring(3_000.0);
+        let (mut feed, _tap) = start(&block, 48_000.0, &LiveOptions::default()).expect("a solver");
+        feed.update(&block, 3_000.0, false);
+        while !feed.dead() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        done.send(()).expect("the test waits");
+        drop(feed);
+        done.send(()).expect("the test waits");
+    });
+    for what in ["the solver dies", "the feed is let go"] {
+        ended.recv_timeout(Duration::from_secs(60)).expect(what);
+    }
+}
