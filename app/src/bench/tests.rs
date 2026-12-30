@@ -185,3 +185,31 @@ fn a_pick_that_fails_leaves_the_tab() {
     window.run_steps(3);
     tab_shows(&mut window, "a");
 }
+
+/// Wrong version: the engine that failed is still taken to be running, so the
+/// tab that followed to it shows as the running one.
+#[test]
+fn a_failed_engine_leaves_the_one_that_runs_named() {
+    let folder = Folder::new();
+    // The simulation starts on an engine of this name.
+    folder.shipped("a.toml", "Inline-4");
+    let bad = folder.shipped("b.toml", "Beta");
+    let mut window = bench(&folder);
+    let patience = Instant::now() + Duration::from_secs(60);
+    while window.state().telemetry.preset_name != "Inline-4" {
+        assert!(Instant::now() < patience, "no engine running");
+        std::thread::sleep(Duration::from_millis(20));
+        window.run_steps(1);
+    }
+    // Loaded, but the command is never sent, as for one that fails.
+    window.state_mut().load(&bad);
+    window.get_by_label("Engine").click();
+    window.run_steps(3);
+    assert!(window.query_by_label_contains("Running:").is_none());
+    window.state_mut().engine_failed("it broke");
+    window.run_steps(3);
+    window.get_by_label("Running: Inline-4");
+    window.get_by_label("Open it").click();
+    window.run_steps(3);
+    window.get_by_label("a.toml (shipped)");
+}

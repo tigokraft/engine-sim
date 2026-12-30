@@ -33,10 +33,11 @@ pub struct EngineList {
     open: Option<&'static str>,
 }
 
-/// An engine given to the simulation: the file it came from and the text it
-/// was made from, which may not be what the file holds.
+/// An engine given to the simulation: the file it came from, its name and the
+/// text it was made from, which may not be what the file holds.
 struct Driven {
     path: PathBuf,
+    name: String,
     text: String,
 }
 
@@ -97,6 +98,16 @@ impl EngineList {
     #[cfg(test)]
     pub fn loaded_file(&self) -> Option<&str> {
         self.loaded.as_ref()?.path.file_name()?.to_str()
+    }
+
+    /// Follows the running engine's file to the copy at `to`, if that file is
+    /// `from`. The engine keeps the name it was given.
+    fn copied(&mut self, from: &Path, to: &Path) {
+        if let Some(driven) = &mut self.loaded {
+            if driven.path == from {
+                driven.path = to.to_path_buf();
+            }
+        }
     }
 
     /// Takes what was loaded for gone: after a failure another engine may run.
@@ -168,6 +179,7 @@ impl EngineList {
         self.tried = Some(path.to_path_buf());
         self.loaded = Some(Driven {
             path: path.to_path_buf(),
+            name: engine.0.name.to_string(),
             text: text.to_string(),
         });
         Command::LoadEngine(engine)
@@ -429,7 +441,11 @@ impl EngineTab {
         let (Some(editor), Ok(own)) = (&mut self.editor, &list.own) else {
             return false;
         };
+        let from = editor.path.clone();
         let saved = editor.save_as(self.name.trim(), own, &list.shipped);
+        if let Ok(to) = &saved {
+            list.copied(&from, to);
+        }
         let done = self.saved(saved.map(|_| ()), list);
         if done {
             self.remake_rows();
@@ -461,6 +477,7 @@ impl EngineTab {
             }
         }
         list.show_searched(ui);
+        self.running_line(ui, list, running, screenshot);
         self.file_line(ui, list, screenshot);
         self.buttons(ui, list, commands);
         if let Some(message) = &self.message {
@@ -479,6 +496,37 @@ impl EngineTab {
         // Each on its own, so that each is its own undo step.
         for edit in form::show(ui, &self.rows, &report.problems, &mut editor.drafts) {
             self.message = editor.edit(&[edit]).err();
+        }
+    }
+
+    /// Says that another file runs than the one open, and offers it. Worked
+    /// out each time, as either may change.
+    fn running_line(&mut self, ui: &mut Ui, list: &EngineList, running: &str, screenshot: bool) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let Some(path) = list.running(running).filter(|path| *path != editor.path) else {
+            return;
+        };
+        let name = list.loaded.as_ref().map_or(running, |driven| &driven.name);
+        let mut wanted = false;
+        ui.horizontal_wrapped(|ui| {
+            let text = RichText::new(format!("Running: {name}")).color(ui.visuals().warn_fg_color);
+            ui.label(text).on_hover_text(path.display().to_string());
+            wanted = ui.button("Open it").clicked();
+        });
+        if wanted {
+            let path = path.to_path_buf();
+            self.ask_or_open(path, list, screenshot);
+        }
+    }
+
+    /// Opens the file at `path`, asking first if changes would be lost.
+    fn ask_or_open(&mut self, path: PathBuf, list: &EngineList, screenshot: bool) {
+        if self.unsaved(screenshot) {
+            self.asking = Some(Next::Open(path));
+        } else {
+            self.open(&path, list);
         }
     }
 
@@ -507,11 +555,7 @@ impl EngineTab {
                 .on_hover_text(editor.path.display().to_string());
         });
         if let Some(path) = picked {
-            if self.unsaved(screenshot) {
-                self.asking = Some(Next::Open(path));
-            } else {
-                self.open(&path, list);
-            }
+            self.ask_or_open(path, list, screenshot);
         }
     }
 

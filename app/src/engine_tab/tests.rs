@@ -314,3 +314,44 @@ fn a_pick_keeps_a_typed_name_for_a_copy() {
     follow(&mut window, &second);
     assert_eq!(open_file(&window).0, second);
 }
+
+/// Wrong version: the line is kept from the last pick, so it stays after the
+/// tab's file is driven, or "Open it" drops unsaved changes unasked.
+#[test]
+fn another_engine_running_is_said_until_the_tab_file_is_driven() {
+    let folder = Folder::new();
+    let first = folder.shipped("a.toml", "Alpha");
+    let second = folder.shipped("b.toml", "Beta");
+    let mut window = window(folder.list(), "Alpha");
+    assert!(window.query_by_label_contains("Running:").is_none());
+    type_redline(&mut window, "5000");
+    // Picked while the tab has something to lose.
+    let state = window.state_mut();
+    state.list.load(&second).expect("a file");
+    state.tab.follow(&second, &state.list);
+    window.run();
+    window.get_by_label("Running: Beta");
+    click(&mut window, "Open it");
+    window.get_by_label_contains("has unsaved changes");
+    assert_eq!(open_file(&window).0, first);
+    click(&mut window, "Cancel");
+    assert!(open_file(&window).1.contains("redline = 5000.0"));
+
+    click(&mut window, "Drive");
+    assert!(window.query_by_label_contains("Running:").is_none());
+}
+
+/// Wrong version: the running file stays the one before the copy, so the tab
+/// says the engine just driven is another one.
+#[test]
+fn a_copy_of_the_running_file_is_not_another_engine() {
+    let folder = Folder::new();
+    folder.shipped("a.toml", "Alpha");
+    let mut window = window(folder.list(), "Alpha");
+    type_redline(&mut window, "5000");
+    click(&mut window, "Drive");
+    click(&mut window, "Save As");
+    let (path, _) = open_file(&window);
+    assert_eq!(path, folder.0.join("own").join("my_alpha.toml"));
+    assert!(window.query_by_label_contains("Running:").is_none());
+}
