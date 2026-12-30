@@ -42,8 +42,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
-use crate::audio::propagation::AperturePositions;
-use crate::audio::{EngineAudio, EngineControls, SnapshotSource, SynthConfig};
+use crate::audio::propagation::distance;
+use crate::audio::{EngineAudio, EngineControls, EngineSynth, SnapshotSource, SynthConfig};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
 use crate::physics::engine_block::{BlockOutput, EngineBlock, PHASE_CELLS};
@@ -82,6 +82,11 @@ const MAX_CATCH_UP: f64 = 0.05;
 /// block solves a frame in pieces of a few degrees, so one that runs away
 /// would hold the thread for ever.
 const MAX_RPM: f64 = 400_000.0;
+
+/// Closest an ear may be put to a tailpipe or intake mouth by its coordinates
+/// [m]. Ten centimetres off a tailpipe is some 27 dB louder than beside the
+/// car, which is no place to put headphones by a slip of the pointer.
+const MOUTH_CLEARANCE: f32 = 0.5;
 
 // ---------------------------------------------------------------------------
 // The handle
@@ -191,6 +196,10 @@ struct Rig {
     driveline: Driveline,
     source: SnapshotSource,
     audio: Option<EngineAudio>,
+    /// What the audio is built from.
+    config: SynthConfig,
+    /// Where the openings the engine breathes through are [m].
+    mouths: Vec<[f32; 3]>,
     curve: CurveTrace,
     /// Crank angle turned at steady full load up to the last frame [deg].
     full_load_deg: f64,
@@ -198,6 +207,76 @@ struct Rig {
     unpublished: bool,
     /// Whether this rig's dead gas solver has been reported.
     solver_reported: bool,
+}
+
+/// Where the engine is asked to be heard from.
+#[derive(Clone, Default)]
+struct Scene {
+    surroundings: AcousticEnvironment,
+    /// The position last asked for, or `None` for the surroundings' own. It
+    /// stays while the engine or the surroundings have no such place, and is
+    /// taken up again once they do.
+    wish: Option<ListeningPosition>,
+}
+
+impl Scene {
+    fn at(&self, position: ListeningPosition) -> Listening {
+        Listening {
+            position,
+            environment: self.surroundings.clone(),
+        }
+    }
+
+    /// Where the surroundings are heard from when nothing else is asked for.
+    fn own_place(&self) -> Listening {
+        self.at(if self.surroundings.is_cabin() {
+            ListeningPosition::Driver
+        } else {
+            ListeningPosition::Beside
+        })
+    }
+}
+
+/// Why the engine of `config`, which breathes through `mouths`, cannot be heard
+/// from `listening`, if it cannot.
+fn check_place(
+    config: &SynthConfig,
+    mouths: &[[f32; 3]],
+    listening: &Listening,
+) -> Result<(), String> {
+    let listener = listening
+        .listener(&config.aperture_positions)
+        .map_err(|why| why.to_string())?;
+    if matches!(listening.position, ListeningPosition::Custom(_)) {
+        let (left, right) = listener.ears();
+        for &mouth in mouths {
+            let nearest = distance(mouth, left).min(distance(mouth, right));
+            if nearest < MOUTH_CLEARANCE {
+                return Err(format!(
+                    "cannot listen at {}: an ear is {nearest:.2} m from a tailpipe or intake \
+                     mouth, and the closest allowed is {MOUTH_CLEARANCE} m",
+                    listening.position
+                ));
+            }
+        }
+    }
+    let mut config = config.clone();
+    config.listening = listening.clone();
+    EngineSynth::check_sources(&config)
+}
+
+/// The place `scene` gives that engine: the wish where it can be had, else the
+/// surroundings' own. An error when they cannot hold the engine at all.
+fn place_in(config: &SynthConfig, mouths: &[[f32; 3]], scene: &Scene) -> Result<Listening, String> {
+    let wished = scene
+        .wish
+        .map(|position| scene.at(position))
+        .filter(|place| check_place(config, mouths, place).is_ok());
+    if let Some(place) = wished {
+        return Ok(place);
+    }
+    let own = scene.own_place();
+    check_place(config, mouths, &own).map(|()| own)
 }
 
 /// What it takes to build a rig again.
@@ -226,11 +305,14 @@ impl Rig {
     /// Builds everything but the audio, which [`Self::open_audio`] adds: the
     /// two fail apart, and only this half can be done while another engine
     /// still holds the device.
+    ///
+    /// An error beside the rig says why `scene` cannot hold this engine. The
+    /// rig then runs, but its audio will not open.
     fn build(
         choice: Choice,
         environment: Environment,
-        acoustic_env: &AcousticEnvironment,
-    ) -> (Self, SynthConfig) {
+        scene: &Scene,
+    ) -> (Self, Result<(), String>) {
         let Choice {
             mut preset,
             index,
@@ -238,16 +320,6 @@ impl Rig {
         } = choice;
         #[cfg(test)]
         injected_fault(preset.name, "build");
-
-        let position = if acoustic_env.is_cabin() {
-            ListeningPosition::Driver
-        } else {
-            ListeningPosition::Beside
-        };
-        preset.listening = Listening {
-            position,
-            environment: acoustic_env.clone(),
-        };
 
         // The dashboard is somebody starting an engine, not a dyno reading a
         // steady state: it begins stone cold, on the starter, and warms up while
@@ -266,6 +338,14 @@ impl Rig {
         // tuned to the rate it will actually be played at.
         let mut config = preset.synth_config(&block, 48_000.0);
         config.group_sources = true;
+        let mouths = EngineSynth::mouths(&config);
+
+        let (place, fits) = match place_in(&config, &mouths, scene) {
+            Ok(place) => (place, Ok(())),
+            Err(why) => (scene.own_place(), Err(format!("{}: {why}", preset.name))),
+        };
+        config.listening = place.clone();
+        preset.listening = place;
 
         let rig = Self {
             preset,
@@ -275,12 +355,14 @@ impl Rig {
             driveline,
             source,
             audio: None,
+            config,
+            mouths,
             curve: CurveTrace::new(),
             full_load_deg: 0.0,
             unpublished: true,
             solver_reported: false,
         };
-        (rig, config)
+        (rig, fits)
     }
 
     /// Opens an audio stream for the rig.
@@ -288,13 +370,13 @@ impl Rig {
     /// A failure to open the device is reported and then ignored: an engine
     /// simulator with no sound card is still a working engine simulator, and
     /// exiting would be a worse answer than a silent one.
-    fn open_audio(&mut self, config: SynthConfig, events: &Sender<SimEvent>) {
+    fn open_audio(&mut self, events: &Sender<SimEvent>) {
         #[cfg(test)]
         injected_fault(self.preset.name, "open");
 
         // The catalogue read the file without checking its source names.
         let started = match self.preset.check_sources() {
-            Ok(()) => EngineAudio::start_with_gas(config, &self.block),
+            Ok(()) => EngineAudio::start_with_gas(self.config.clone(), &self.block),
             Err(why) => Err(anyhow::anyhow!(
                 "{}: {why}",
                 EnginePreset::catalogue_file(self.index)
@@ -340,6 +422,15 @@ impl Rig {
             index: self.index,
             loaded: self.loaded,
         }
+    }
+
+    /// The place `scene` wishes for, refused where [`place_in`] would settle
+    /// for another.
+    fn place_asked_for(&self, scene: &Scene) -> Result<Listening, String> {
+        let place = scene
+            .wish
+            .map_or_else(|| scene.own_place(), |wish| scene.at(wish));
+        check_place(&self.config, &self.mouths, &place).map(|()| place)
     }
 
     /// Whether the gas solver has died under this rig.
@@ -393,49 +484,66 @@ fn discard(rig: &mut Rig, events: &Sender<SimEvent>) {
     });
 }
 
-/// The first of `choices` that can be built and have its audio opened.
+/// The first of `choices` that can be built, fits `scene` and has its audio
+/// opened. The last need not fit: an engine running silent is better than none.
 fn first_working(
     choices: impl IntoIterator<Item = Choice>,
     environment: Environment,
-    acoustic_env: &AcousticEnvironment,
+    scene: &Scene,
     events: &Sender<SimEvent>,
 ) -> Option<Rig> {
-    choices.into_iter().find_map(|choice| {
-        let (mut rig, config) = guarded(events, || Rig::build(choice, environment, acoustic_env))?;
-        guarded(events, || rig.open_audio(config, events))?;
-        Some(rig)
-    })
+    let mut choices = choices.into_iter().peekable();
+    while let Some(choice) = choices.next() {
+        let built = guarded(events, || Rig::build(choice, environment, scene));
+        let Some((mut rig, fits)) = built else {
+            continue;
+        };
+        if let (Err(why), true) = (fits, choices.peek().is_some()) {
+            let _ = events.send(SimEvent::EngineFailed(why));
+            continue;
+        }
+        if guarded(events, || rig.open_audio(events)).is_some() {
+            return Some(rig);
+        }
+    }
+    None
 }
 
 /// Puts `choice` in the rig's place, and says whether it did.
 ///
-/// An engine that cannot be built leaves the running one untouched. One whose
+/// An engine that cannot be built, or that the surroundings cannot hold, leaves
+/// the running one untouched. One whose
 /// audio cannot be opened finds the old audio already gone, so the engine before
 /// is built again where it was, else the first of the catalogue.
 fn switch(
     rig: &mut Rig,
     choice: Choice,
     environment: Environment,
-    acoustic_env: &AcousticEnvironment,
+    scene: &Scene,
     events: &Sender<SimEvent>,
 ) -> bool {
-    let Some((mut next, config)) =
-        guarded(events, || Rig::build(choice, environment, acoustic_env))
-    else {
+    let Some((mut next, fits)) = guarded(events, || Rig::build(choice, environment, scene)) else {
         return false;
     };
+    if let Err(why) = fits {
+        let _ = events.send(SimEvent::EngineFailed(why));
+        return false;
+    }
     let before = rig.choice();
-    let before_env = rig.preset.listening.environment.clone();
+    let before_scene = Scene {
+        surroundings: rig.preset.listening.environment.clone(),
+        wish: scene.wish,
+    };
     // Dropped before the new one is opened, so the old device is released before
     // another is asked for — some backends will not open a second stream
     // otherwise.
     discard(rig, events);
-    if guarded(events, || next.open_audio(config, events)).is_some() {
+    if guarded(events, || next.open_audio(events)).is_some() {
         *rig = next;
         return true;
     }
     let choices = [before, Choice::catalogue(0)];
-    if let Some(restored) = first_working(choices, environment, &before_env, events) {
+    if let Some(restored) = first_working(choices, environment, &before_scene, events) {
         *rig = restored;
     }
     false
@@ -589,12 +697,12 @@ fn simulation_thread(
 ) -> Result<String> {
     let realtime = request_realtime_priority();
     let environment = Environment::default();
-    let mut acoustic_env = AcousticEnvironment::default();
+    let mut scene = Scene::default();
 
     // Nothing to fall back on yet: a first engine that cannot be built ends the
     // thread, and one whose audio panics runs silent.
-    let (mut rig, config) = Rig::build(Choice::catalogue(0), environment, &acoustic_env);
-    guarded(&events, || rig.open_audio(config, &events));
+    let (mut rig, _) = Rig::build(Choice::catalogue(0), environment, &scene);
+    guarded(&events, || rig.open_audio(&events));
     // The engine to go back to if the running one fails.
     let mut before: Option<Choice> = None;
     let mut muted = false;
@@ -644,7 +752,7 @@ fn simulation_thread(
                     if index != rig.index || rig.loaded {
                         let old = rig.choice();
                         let choice = Choice::catalogue(index);
-                        if switch(&mut rig, choice, environment, &acoustic_env, &events) {
+                        if switch(&mut rig, choice, environment, &scene, &events) {
                             before = Some(old);
                         }
                         settle(&mut rig, muted, gas_wanted);
@@ -657,18 +765,22 @@ fn simulation_thread(
                         index: rig.index,
                         loaded: true,
                     };
-                    if switch(&mut rig, choice, environment, &acoustic_env, &events) {
+                    if switch(&mut rig, choice, environment, &scene, &events) {
                         before = Some(old);
                     }
                     settle(&mut rig, muted, gas_wanted);
                 }
                 Ok(Command::SelectAcousticEnvironment(name)) => {
-                    if name != acoustic_env.as_str() {
+                    if name != scene.surroundings.as_str() {
                         match AcousticEnvironment::load(&name) {
-                            Ok(next) => {
+                            Ok(surroundings) => {
+                                let next = Scene {
+                                    surroundings,
+                                    wish: scene.wish,
+                                };
                                 let choice = rig.choice();
                                 if switch(&mut rig, choice, environment, &next, &events) {
-                                    acoustic_env = next;
+                                    scene = next;
                                 }
                                 settle(&mut rig, muted, gas_wanted);
                             }
@@ -678,10 +790,17 @@ fn simulation_thread(
                         }
                     }
                 }
-                // piece: P1b
-                Ok(Command::SetListeningPosition(_)) => {
-                    let why = "the listening position cannot be moved yet";
-                    let _ = events.send(SimEvent::ListeningRefused(why.to_string()));
+                Ok(Command::SetListeningPosition(wish)) => {
+                    let next = Scene {
+                        surroundings: scene.surroundings.clone(),
+                        wish,
+                    };
+                    match rig.place_asked_for(&next) {
+                        Ok(_) => scene = next,
+                        Err(why) => {
+                            let _ = events.send(SimEvent::ListeningRefused(why));
+                        }
+                    }
                 }
                 Ok(Command::SetDynoMode(mode)) => rig.driveline.dyno_mode = mode,
                 Ok(Command::TriggerDynoPull) => rig.driveline.trigger_sweep_pull(),
@@ -743,7 +862,7 @@ fn simulation_thread(
             let _ = events.send(SimEvent::EngineFailed(why));
             discard(&mut rig, &events);
             let choices = before.take().into_iter().chain([Choice::catalogue(0)]);
-            if let Some(restored) = first_working(choices, environment, &acoustic_env, &events) {
+            if let Some(restored) = first_working(choices, environment, &scene, &events) {
                 rig = restored;
                 settle(&mut rig, muted, gas_wanted);
             }
@@ -797,25 +916,17 @@ fn simulation_thread(
     ))
 }
 
-/// The listening scene of `preset` as the dashboard draws it.
-fn heard(preset: &EnginePreset) -> Heard {
+/// The listening scene of `rig` as the dashboard draws it.
+fn heard(rig: &Rig) -> Heard {
     let narrow = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
-    let apertures = &preset.aperture_positions;
-    let listening = &preset.listening;
-    // The synth gives a car with no tailpipes the same one.
-    let fallback = AperturePositions::front_engine_single();
-    let tailpipes = if apertures.tailpipes.is_empty() {
-        &fallback.tailpipes
-    } else {
-        &apertures.tailpipes
-    };
-    let mouths = tailpipes.iter().chain([&apertures.intake]);
+    let apertures = &rig.preset.aperture_positions;
+    let listening = &rig.preset.listening;
     Heard {
         position: listening.position,
         point: listening.position.point(apertures),
         room: listening.environment.room().map(|room| (room.lo, room.hi)),
         cabin: listening.environment.is_cabin(),
-        mouths: mouths.map(|&mouth| narrow(mouth)).collect(),
+        mouths: rig.mouths.clone(),
         block: narrow(apertures.block),
         car: apertures.car_body(),
     }
@@ -844,7 +955,7 @@ fn publish(
         shared.preset_note.push_str(rig.preset.note);
         shared.preset_spec = rig.preset.spec();
         // piece: P1b
-        shared.heard = Some(heard(&rig.preset));
+        shared.heard = Some(heard(rig));
     }
     shared.induction = rig.preset.induction.label();
     shared.preset = rig.index;
@@ -1048,6 +1159,9 @@ fn request_realtime_priority() -> bool {
 }
 
 #[cfg(test)]
+mod listening_tests;
+
+#[cfg(test)]
 mod load_tests;
 
 #[cfg(test)]
@@ -1115,7 +1229,7 @@ mod tests {
         let (mut rig, _) = Rig::build(
             Choice::catalogue(0),
             Environment::default(),
-            &AcousticEnvironment::default(),
+            &Scene::default(),
         );
         for _ in 0..(480 * 5) {
             advance(&mut rig, 1.0 / SIM_HZ, true).expect("the engine runs");

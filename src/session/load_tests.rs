@@ -8,7 +8,7 @@ use super::*;
 use crate::ui::telemetry::Loaded;
 
 /// The frozen copy of the S65's file, so that the engine under test is one the catalogue has not.
-fn s65() -> EnginePreset {
+pub(super) fn s65() -> EnginePreset {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/app/tests/fixtures/bmw_s65.toml"
@@ -17,13 +17,13 @@ fn s65() -> EnginePreset {
     EnginePreset::from_toml(&text).expect("it loads")
 }
 
-fn named(name: &'static str) -> Loaded {
+pub(super) fn named(name: &'static str) -> Loaded {
     let mut preset = s65();
     preset.name = name;
     Loaded(Arc::new(preset))
 }
 
-fn load(session: &Session, engine: Loaded) {
+pub(super) fn load(session: &Session, engine: Loaded) {
     session
         .commands()
         .send(Command::LoadEngine(engine))
@@ -31,7 +31,7 @@ fn load(session: &Session, engine: Loaded) {
 }
 
 /// The telemetry once `done` accepts it; fails after 60 s.
-fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
+pub(super) fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
     let mut telemetry = Telemetry::default();
     let started = Instant::now();
     loop {
@@ -49,7 +49,7 @@ fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
 }
 
 /// The reason of the next `EngineFailed`; fails after 60 s.
-fn failure(session: &Session) -> String {
+pub(super) fn failure(session: &Session) -> String {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60) {
         if let Ok(SimEvent::EngineFailed(why)) =
@@ -62,7 +62,7 @@ fn failure(session: &Session) -> String {
 }
 
 /// Stops the session from another thread, so that a hang fails.
-fn stop(session: Session) {
+pub(super) fn stop(session: Session) {
     let (done, stopped) = mpsc::channel();
     thread::spawn(move || done.send(session.stop()));
     stopped
@@ -246,8 +246,7 @@ fn a_frame_that_starts_too_fast_is_an_error() {
         index: 0,
         loaded: true,
     };
-    let environment = AcousticEnvironment::default();
-    let (mut rig, _) = Rig::build(choice, Environment::default(), &environment);
+    let (mut rig, _) = Rig::build(choice, Environment::default(), &Scene::default());
     rig.driveline.starter.engaged = false;
     rig.driveline.rpm = 100_000.0;
     assert!(advance(&mut rig, 1.0 / SIM_HZ, true).is_ok());

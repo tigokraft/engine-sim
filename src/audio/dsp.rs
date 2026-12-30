@@ -5516,6 +5516,21 @@ impl EngineSynth {
         probe.check_inside()
     }
 
+    /// Where the openings an engine breathes through radiate from [m]: each
+    /// tailpipe and each intake mouth or trumpet, `config.sources` applied.
+    pub(crate) fn mouths(config: &SynthConfig) -> Vec<[f32; 3]> {
+        let mut probe = config.clone();
+        // They stand where they stand, wherever they are heard from.
+        probe.listening = Listening::default();
+        Self::new(probe)
+            .propagation
+            .sources
+            .iter()
+            .filter(|source| is_mouth(&source.name))
+            .map(|source| source.path.aperture.position)
+            .collect()
+    }
+
     /// Refuses a `[sources.<name>]` no source of this engine answers to, or one
     /// that describes no geometry, wherever it is listened to. Live play groups
     /// sources away ([`SynthConfig::group_sources`]), so the names are those of
