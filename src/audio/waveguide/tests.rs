@@ -32,7 +32,7 @@ fn wall_loss_follows_alpha_across_the_band() {
         let c = speed_of_sound(GAMMA, R, temperature);
         let mut loss = ViscothermalLoss::new(radius, length, c, GAMMA, R, temperature, FS);
 
-        // The analytic target, straight from the formula in Appendix A.
+        // The analytic target, straight from the wall-loss formula.
         let nu = kinematic_viscosity(temperature, R) * BOUNDARY_LAYER_TURBULENCE_FACTOR;
         let analytic_db = |f: f64| {
             let alpha = viscothermal_alpha(
@@ -1368,7 +1368,7 @@ fn impulse_resonance_hz(
 
 #[test]
 fn single_pipe_resonates_at_the_quarter_wave_prediction() {
-    // Appendix A's `f = c(1 - M^2) / 4L`, with M = 0 here (no mean flow is
+    // The quarter wave `f = c(1 - M^2) / 4L`, with M = 0 here (no mean flow is
     // set on this network) and L the pipe's *acoustic* length — physical
     // length plus the mouth's own Karal-Flugge end correction, per
     // `examples/calibrate.rs`'s treatment of the same mode.

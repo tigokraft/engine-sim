@@ -144,7 +144,7 @@ const TILT_BAND_HZ: (f64, f64) = (200.0, 12_000.0);
 struct Predicted {
     /// What it is.
     label: &'static str,
-    /// The formula, in the shape Appendix A writes it.
+    /// The formula, written out with its symbols.
     formula: String,
     /// Where it should be [Hz].
     hz: f64,

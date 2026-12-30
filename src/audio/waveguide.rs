@@ -2719,7 +2719,7 @@ pub const MAX_MEAN_FLOW_MACH: f32 = 0.85;
 /// `u = mdot / (rho A)` with `rho = p / (R T)` at the reference pressure, and
 /// `M = u / c`. It is what tilts a pipe's two delays apart — downstream at
 /// `c + u` and upstream at `c - u` — and therefore what drops its resonance to
-/// `c (1 - M^2) / 4L`, the mean-flow line of Appendix A.
+/// `c (1 - M^2) / 4L`, the quarter-wave line with mean flow.
 ///
 /// Named here rather than written out inside the network because the
 /// calibration in `examples/calibrate.rs` predicts that resonance and has to be
