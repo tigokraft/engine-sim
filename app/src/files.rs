@@ -40,14 +40,30 @@ pub enum SaveError {
 /// `$HOME/Library/Application Support/engine-sim`. An empty variable is an
 /// unset one.
 pub fn own_dir(os: Os, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let _ = (os, env("HOME"));
-    todo!("piece: files")
+    let set = |name| {
+        env(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let root = match set("ENGINE_SIM_USER_DIR") {
+        Some(root) => root,
+        None => match os {
+            Os::Linux => set("XDG_DATA_HOME")
+                .or_else(|| Some(set("HOME")?.join(".local/share")))?
+                .join("engine-sim"),
+            Os::Mac => set("HOME")?.join("Library/Application Support/engine-sim"),
+        },
+    };
+    Some(root.join("engines"))
 }
 
 /// `local` if it is a folder, else `source`; neither gives both, searched.
 pub fn shipped_dir(local: &Path, source: &Path) -> Result<PathBuf, Vec<PathBuf>> {
-    let _ = (local, source);
-    todo!("piece: files")
+    [local, source]
+        .into_iter()
+        .find(|dir| dir.is_dir())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| vec![local.to_path_buf(), source.to_path_buf()])
 }
 
 /// Every `.toml` of the two folders, shipped first, each by file name. A

@@ -24,7 +24,6 @@ fn shipped_engines() -> PathBuf {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn linux_keeps_own_engines_in_the_data_folder() {
     let at = |set| own_dir(Os::Linux, env(set));
     assert_eq!(
@@ -44,7 +43,6 @@ fn linux_keeps_own_engines_in_the_data_folder() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_mac_keeps_them_in_application_support() {
     assert_eq!(
         own_dir(Os::Mac, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")])),
