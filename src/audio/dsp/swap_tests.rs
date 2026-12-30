@@ -129,8 +129,7 @@ impl Held {
         for (i, out) in sound.chunks_exact_mut(FRAMES * 2).enumerate() {
             if i == MOVE_AT {
                 if let Some(place) = place.take() {
-                    let ramps = Ramps::between(synth.vantage(), place.vantage(), FS);
-                    assert!(synth.request_swap(place, ramps).is_ok(), "refused");
+                    assert!(synth.request_swap(place).is_ok(), "refused");
                 }
             }
             synth.set_snapshot(&self.snapshot);
@@ -193,8 +192,7 @@ fn a_move_before_the_first_sample_is_a_synth_built_there() {
         let mut built = held.synth(environment, position);
         let mut moved = held.synth("asphalt", ListeningPosition::Beside);
         let place = held.synth(environment, position).into_place();
-        let ramps = Ramps::between(moved.vantage(), place.vantage(), FS);
-        assert!(moved.request_swap(place, ramps).is_ok());
+        assert!(moved.request_swap(place).is_ok());
         assert!(!moved.swapping(), "{environment}: faded from nothing");
         assert_eq!(moved.config().listening, built.config().listening);
 
@@ -218,20 +216,28 @@ fn a_move_before_the_first_sample_is_a_synth_built_there() {
     }
 }
 
-/// The two moves that get louder: to half a metre behind a tailpipe, and out of
-/// the car. An exchange with no silence round it, no fade before it or a short
-/// one after it breaks a bound.
+/// Moves that get louder: to half a metre behind a tailpipe, out of the car,
+/// and from beside it to behind it, by 13 dB though hardly nearer. An exchange
+/// with no silence round it, no fade before it or a short one after it breaks a
+/// bound.
 #[test]
 fn a_move_to_a_louder_place_fades_out_and_slowly_in() {
     let held = Held::idling();
     let behind = [0.45, -2.8, 0.35];
     let beside = ListeningPosition::Beside;
+    let chase = ListeningPosition::Chase;
+    let apertures = &held.config.aperture_positions;
     for (from, to, point) in [
         (("asphalt", beside), custom(behind), behind),
         (
             ("cabin", ListeningPosition::Driver),
             beside,
-            beside.point(&held.config.aperture_positions),
+            beside.point(apertures),
+        ),
+        (
+            ("asphalt", ListeningPosition::Trackside),
+            chase,
+            chase.point(apertures),
         ),
     ] {
         let there = || held.synth("asphalt", to);
@@ -304,47 +310,6 @@ fn a_move_out_of_a_garage_corner_is_no_louder_than_its_end() {
     );
 }
 
-/// What the DC blockers hold when the places are exchanged belongs to the old
-/// one. Kept, an offset left in them is heard dying away in the new.
-#[test]
-fn a_move_forgets_the_offset_of_the_place_left() {
-    let held = Held::idling();
-    let mut synths = [(); 2].map(|()| {
-        let mut synth = held.synth("asphalt", ListeningPosition::Beside);
-        synth.set_snapshot(&held.snapshot);
-        synth.render(&mut vec![0.0; HALF_SECOND * 2], 2);
-        let place = held
-            .synth("asphalt", ListeningPosition::Trackside)
-            .into_place();
-        let ramps = Ramps::between(synth.vantage(), place.vantage(), FS);
-        assert!(synth.request_swap(place, ramps).is_ok());
-        synth
-    });
-
-    // 15 ms out, silence, 30 ms in.
-    let (out, back) = (720, 1440);
-    let hold = held.longest_delay([7.5, 0.0, 1.2]);
-    let mut loudest = 0.0f32;
-    for k in 0..out + hold + back {
-        if k == out {
-            for blocker in &mut synths[1].dc {
-                blocker.process(0.5);
-            }
-        }
-        let mut frames = [[0.0f32; 2]; 2];
-        for (synth, frame) in synths.iter_mut().zip(&mut frames) {
-            synth.render(frame, 2);
-        }
-        if k >= out + hold {
-            for (a, b) in frames[0].iter().zip(&frames[1]) {
-                assert!((a - b).abs() <= 1e-6, "sample {k}: {a} and {b}");
-                loudest = loudest.max(a.abs());
-            }
-        }
-    }
-    assert!(loudest > 1e-4, "nothing was heard");
-}
-
 /// A model, or the room's name beside it, dropped where the sound is made.
 #[test]
 fn a_move_leaves_the_allocator_alone() {
@@ -358,10 +323,9 @@ fn a_move_leaves_the_allocator_alone() {
     let mut retired = None;
     let calls = allocator_calls(|| {
         let next = place.take().expect("built");
-        let ramps = Ramps::between(synth.vantage(), next.vantage(), FS);
-        place = synth.request_swap(next, ramps).err();
-        // Longer than the 15 ms, 58 ms and 30 ms of this move.
-        for _ in 0..20 {
+        place = synth.request_swap(next).err();
+        // Longer than the 15 ms, 58 ms and half second of this move.
+        for _ in 0..60 {
             synth.set_snapshot(&held.snapshot);
             synth.render(&mut out, 2);
             if let Some(old) = synth.take_retired() {
@@ -392,36 +356,36 @@ fn a_place_sent_during_a_move_waits_for_it() {
     synth.set_snapshot(&held.snapshot);
     synth.render(&mut frame, 2);
 
-    let ramps = Ramps {
-        out: 100,
-        hold: 200,
-        back: 300,
-    };
-    assert!(synth.request_swap(first, ramps).is_ok());
+    // 15 ms out, the silence, half a second in.
+    let out = 720;
+    let whole = out + held.longest_delay([7.5, 0.0, 1.2]) + HALF_SECOND;
+    assert!(synth.request_swap(first).is_ok());
     let mut waiting = Some(second);
     let mut waited = 0;
     while let Some(second) = waiting.take() {
-        waiting = synth.request_swap(second, ramps).err();
+        waiting = synth.request_swap(second).err();
         if waiting.is_some() {
             waited += 1;
-            assert!(waited < 2000, "never taken");
+            assert!(waited < 2 * whole, "never taken");
             synth.render(&mut frame, 2);
             let position = synth.config().listening.position;
-            let expected = if waited <= 100 {
+            let expected = if waited <= out {
                 ListeningPosition::Beside
             } else {
                 ListeningPosition::Trackside
             };
             assert_eq!(position, expected, "after {waited} samples");
-            if waited == 400 {
-                assert!(synth.take_retired().is_some(), "the first place left");
+            if waited > out && !synth.swapping() {
+                // The move is over, but the box of the place left is still here.
+                waiting = synth.request_swap(waiting.take().unwrap()).err();
+                assert!(waiting.is_some(), "taken over the first place left");
+                let left = synth.take_retired().expect("the first place left");
+                assert_eq!(left.listening.position, ListeningPosition::Beside);
             }
         }
     }
-    assert!(waited >= 600, "taken after {waited} samples");
-    for _ in 0..=600 {
-        synth.render(&mut frame, 2);
-    }
+    assert!(waited >= whole, "taken after {waited} samples");
+    synth.render(&mut vec![0.0; 2 * 2 * whole], 2);
     assert!(!synth.swapping());
     assert_eq!(synth.config().listening.environment.as_str(), "garage");
     let left = synth.take_retired().expect("the second place left");
@@ -429,7 +393,8 @@ fn a_place_sent_during_a_move_waits_for_it() {
 }
 
 /// Three places sent on while one is on its way or being moved to: whichever
-/// had to wait, the newest is the one that counts.
+/// had to wait, the newest is the one that counts. One picked while muted and
+/// thought better of is never heard.
 #[test]
 fn the_last_of_the_places_sent_is_the_one_in_force() {
     let held = Held::idling();
@@ -471,15 +436,59 @@ fn the_last_of_the_places_sent_is_the_one_in_force() {
             sender.send(config).unwrap();
             sender.service();
         }
-        // Half a second for each move that may be a slow one.
+        // Room for three moves of up to 55 buffers.
         for _ in 0..200 {
             callback(&mut synth);
             sender.service();
+            let now = &synth.config().listening;
+            assert!(
+                !muted || *now == held.config.listening || *now == garage.listening,
+                "heard from {now:?}"
+            );
         }
         assert!(!synth.swapping());
         assert_eq!(synth.config().listening, garage.listening, "muted {muted}");
         assert_eq!(calls, 0, "muted {muted}: the callback used the allocator");
     }
+}
+
+/// With the feeding thread held up, nobody takes the place left. A second move
+/// would leave another with no room to go back, to be freed in the callback.
+#[test]
+fn a_move_waits_until_the_place_left_is_taken_back() {
+    let held = Held::idling();
+    let mut trackside = held.config.clone();
+    trackside.listening.position = ListeningPosition::Trackside;
+    let mut garage = held.config.clone();
+    garage.listening.environment = "garage".parse().unwrap();
+
+    let mut synth = held.synth("asphalt", ListeningPosition::Beside);
+    let (mut sender, mut receiver) = place_queues(&synth);
+    let mut out = vec![0.0; FRAMES * 2];
+    synth.set_snapshot(&held.snapshot);
+    synth.render(&mut out, 2);
+    let mut callback = |synth: &mut EngineSynth| {
+        allocator_calls(|| {
+            receiver.service(synth);
+            synth.render(&mut out, 2);
+        })
+    };
+
+    sender.send(&trackside).unwrap();
+    let mut calls = callback(&mut synth);
+    sender.send(&garage).unwrap();
+    // Room for two moves of up to 55 buffers.
+    for _ in 0..150 {
+        calls += callback(&mut synth);
+    }
+    assert_eq!(calls, 0, "the callback used the allocator");
+    for _ in 0..150 {
+        sender.service();
+        calls += callback(&mut synth);
+    }
+    assert_eq!(calls, 0, "the callback used the allocator");
+    assert_eq!(synth.config().listening, garage.listening);
+    assert!(!synth.swapping());
 }
 
 /// The session's configuration says 48 kHz whatever the device runs at: a

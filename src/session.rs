@@ -440,14 +440,14 @@ impl Rig {
         if place == self.preset.listening {
             return Ok(());
         }
-        #[cfg(test)]
-        injected_fault(self.preset.name, "place");
         let mut config = self.config.clone();
         config.listening = place.clone();
         // Built while the old place still sounds.
         if let Some(audio) = self.audio.as_mut() {
             audio.listen_from(&config)?;
         }
+        #[cfg(test)]
+        injected_fault(self.preset.name, "place");
         self.config = config;
         self.preset.listening = place;
         self.unpublished = true;

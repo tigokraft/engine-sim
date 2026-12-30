@@ -58,6 +58,8 @@
 //! with a call to the allocator, so the callback does neither. The thread that
 //! feeds the stream builds it and sends it through one queue; the callback
 //! trades it for the old one and sends that back through another to be freed.
+//! Each place is numbered, so that one overtaken on its way, as when the stream
+//! was paused, goes back unheard.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -71,7 +73,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::audio::dsp::{EngineSnapshot, EngineSynth, Place, Ramps, SynthConfig, Vantage};
+use crate::audio::dsp::{EngineSnapshot, EngineSynth, Place, SynthConfig};
 use crate::audio::gas_live::{self, GasFeed, GasStats, LiveOptions};
 use crate::physics::engine_block::EngineBlock;
 
@@ -275,28 +277,34 @@ impl AudioScope {
 pub(crate) fn place_queues(synth: &EngineSynth) -> (PlaceSender, PlaceReceiver) {
     let (outgoing, incoming) = RingBuffer::new(1);
     let (retired, returning) = RingBuffer::new(1);
+    let newest = Arc::new(AtomicU64::new(0));
     let sender = PlaceSender {
         outgoing,
         returning,
+        newest: newest.clone(),
         pending: None,
         source_count: synth.propagation().sources.len(),
-        sent: synth.vantage(),
         sample_rate: synth.config().sample_rate,
     };
-    (sender, PlaceReceiver { incoming, retired })
+    let receiver = PlaceReceiver {
+        incoming,
+        retired,
+        newest,
+    };
+    (sender, receiver)
 }
 
 /// The feeding thread's end: builds places, and frees those left.
 pub(crate) struct PlaceSender {
-    outgoing: Producer<(Box<Place>, Ramps)>,
+    outgoing: Producer<(u64, Box<Place>)>,
     returning: Consumer<Box<Place>>,
+    /// The number of the last place accepted by [`Self::send`]. Nothing else is
+    /// published through it, so relaxed ordering will do.
+    newest: Arc<AtomicU64>,
     /// The newest place, while the one before it is still on its way.
-    pending: Option<Box<Place>>,
+    pending: Option<(u64, Box<Place>)>,
     /// How many sources the playing synth has.
     source_count: usize,
-    /// Where the last place sent puts the ears, which is where the next move
-    /// starts from.
-    sent: Vantage,
     sample_rate: f32,
 }
 
@@ -318,7 +326,9 @@ impl PlaceSender {
                 self.source_count
             ));
         }
-        self.pending = Some(place);
+        // Only now: a place refused must not call back the one before it.
+        let number = self.newest.fetch_add(1, Ordering::Relaxed) + 1;
+        self.pending = Some((number, place));
         self.service();
         Ok(())
     }
@@ -330,25 +340,23 @@ impl PlaceSender {
             return;
         }
         if let Some(place) = self.pending.take() {
-            let to = place.vantage();
-            let ramps = Ramps::between(self.sent, to, self.sample_rate);
             // Cannot fail: there is room, and this is the only producer.
-            if self.outgoing.push((place, ramps)).is_ok() {
-                self.sent = to;
-            }
+            let _ = self.outgoing.push(place);
         }
     }
 }
 
 /// The callback's end. Neither allocates, frees nor waits.
 pub(crate) struct PlaceReceiver {
-    incoming: Consumer<(Box<Place>, Ramps)>,
+    incoming: Consumer<(u64, Box<Place>)>,
     retired: Producer<Box<Place>>,
+    newest: Arc<AtomicU64>,
 }
 
 impl PlaceReceiver {
     /// Hands back the place `synth` has left and starts its next move, if one
-    /// has come and the last is over. For every callback, before it renders.
+    /// has come and the last is over. A place that is no longer the newest goes
+    /// straight back. For every callback, before it renders.
     pub(crate) fn service(&mut self, synth: &mut EngineSynth) {
         // Without room to hand a place back, the synth keeps it until the next
         // callback and no other move starts.
@@ -362,10 +370,14 @@ impl PlaceReceiver {
         if synth.swapping() {
             return;
         }
-        if let Ok((place, ramps)) = self.incoming.pop() {
+        if let Ok((number, place)) = self.incoming.pop() {
+            if number != self.newest.load(Ordering::Relaxed) {
+                let _ = self.retired.push(place);
+                return;
+            }
             // Never refused after the checks above. Handed back if it were,
             // because dropping it here would free it.
-            if let Err(place) = synth.request_swap(place, ramps) {
+            if let Err(place) = synth.request_swap(place) {
                 let _ = self.retired.push(place);
             }
         }
