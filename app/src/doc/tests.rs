@@ -251,4 +251,49 @@ fn a_replaced_text_is_one_undo_step() {
     assert_eq!(doc.text(), "# copy\na = 1\n");
     assert!(doc.undo());
     assert!(!doc.undo(), "nothing was pushed by either");
+
+    // Replacing after an undo ends the redo.
+    assert_eq!(doc.replace("a = 2\n".to_string()), Ok(true));
+    assert!(!doc.redo());
+    assert_eq!(doc.text(), "a = 2\n");
+}
+
+#[test]
+#[ignore = "piece: document"]
+fn a_comment_of_another_shape_is_kept_whole_and_comes_back() {
+    for (text, marked) in [
+        ("a = 1 #X\n", "a = 2 # [user], was 1 #X\n"),
+        ("a = 1 #\n", "a = 2 # [user], was 1 #\n"),
+    ] {
+        let new = after(text, &[set("a", "2")]);
+        assert_eq!(new, marked);
+        assert_eq!(after(&new, &[set("a", "1")]), text);
+    }
+}
+
+#[test]
+#[ignore = "piece: document"]
+fn an_inner_array_on_the_brackets_line_takes_the_mark() {
+    let mut doc = open("tips = [[\n    0.35,\n    -2.2,\n]]\n");
+    doc.apply(&[set("tips[0][0]", "0.4")]).expect("applies");
+    assert_eq!(doc.text(), "tips = [[ # [user]\n    0.4,\n    -2.2,\n]]\n");
+    doc.apply(&[set("tips[0][1]", "-2.0")]).expect("applies");
+    assert_eq!(doc.text(), "tips = [[ # [user]\n    0.4,\n    -2.0,\n]]\n");
+}
+
+#[test]
+#[ignore = "piece: document"]
+fn a_file_with_crlf_line_ends_keeps_them() {
+    let text = "a = 1\r\nb = 2 # x\r\n";
+    let new = after(text, &[set("b", "3")]);
+    assert_eq!(new, "a = 1\r\nb = 3 # [user], was 2 x\r\n");
+    assert_eq!(after(&new, &[set("b", "2")]), text);
+}
+
+#[test]
+#[ignore = "piece: document"]
+fn a_byte_order_mark_is_dropped_on_open() {
+    let doc = open("\u{feff}a = 1\n");
+    assert_eq!(doc.text(), "a = 1\n");
+    assert!(!doc.is_dirty());
 }
