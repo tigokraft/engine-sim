@@ -388,3 +388,14 @@ fn opening_another_file_over_changes_asks_first() {
     assert_eq!(path, first);
     assert!(text.contains("redline = 5000.0"), "{text}");
 }
+
+/// Wrong version: the file loaded waits for the engine to say its name, so a
+/// tab first looked at before that opens the engine before it, for good.
+#[test]
+fn a_tab_first_opened_takes_the_file_last_loaded() {
+    let (folder, _, second) = two_files();
+    let mut list = folder.list();
+    list.load(&second).expect("a file");
+    let window = window(list, "Alpha");
+    assert_eq!(open_file(&window).0, second);
+}
