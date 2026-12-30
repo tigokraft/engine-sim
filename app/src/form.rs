@@ -208,8 +208,44 @@ fn row(value: &Value, at: &Place, field: Option<&Field>, report: &Report) -> Row
 /// the row is read-only, `input` is what is shown, or it is not a value of
 /// the row's kind. A float's literal has a point; an integer's has none.
 pub fn commit(row: &Row, input: &str) -> Option<Edit> {
-    let _ = (row, input);
-    todo!("piece: form")
+    if row.widget == Widget::ReadOnly || input == row.shown {
+        return None;
+    }
+    let value = match row.kind? {
+        Kind::Float => {
+            let typed = number(input)?;
+            if typed.parse::<f64>().ok() == row.shown.parse::<f64>().ok() {
+                return None;
+            }
+            let mut value = units::shift(&typed, -row.places)?;
+            if !value.contains('.') {
+                value.push_str(".0");
+            }
+            value
+        }
+        Kind::Integer => {
+            let typed = number(input)?.parse::<i64>().ok()?;
+            if row.shown.parse::<i64>() == Ok(typed) {
+                return None;
+            }
+            typed.to_string()
+        }
+        Kind::Bool => input.parse::<bool>().ok()?.to_string(),
+        Kind::Choice(choices) if choices.contains(&input) => Value::from(input).to_string(),
+        Kind::Text => Value::from(input).to_string(),
+        Kind::Choice(_) | Kind::List(_) | Kind::Table => return None,
+    };
+    Some(Edit::Set {
+        path: row.path.clone(),
+        value,
+    })
+}
+
+/// The typed number in its shortest form, spaces around it aside; `None`
+/// where it is not a plain decimal or is too large to hold.
+fn number(input: &str) -> Option<String> {
+    let typed = units::shift(input.trim(), 0)?;
+    typed.parse::<f64>().ok()?.is_finite().then_some(typed)
 }
 
 /// Draws `rows`, each widget labelled with its path written out, each error
