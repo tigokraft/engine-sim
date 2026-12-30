@@ -666,7 +666,7 @@ fn every_size_is_bounded() {
         if size && !place && field.kind == Kind::Float {
             assert_ne!(field.range, Range::Any, "{}", field.pattern);
         }
-        if field.pattern.ends_with("length") {
+        if field.pattern.ends_with("length") || field.pattern.ends_with("diameter") {
             assert!(
                 matches!(field.range, Range::UpTo(max) if max <= 100.0) || place,
                 "{} can allocate without end",
@@ -675,12 +675,13 @@ fn every_size_is_bounded() {
         }
     }
     // What else sets how much the solver allocates, by name. A cap of 100 is
-    // far above any of these: metres of radius or position, or a count.
+    // far above any of these: metres of radius or position, a count, or a
+    // volume or area that sets a pipe's length.
     let mut named = BTreeMap::new();
     for field in FIELDS {
         let key = last_key(field.pattern);
         let bounded = match key {
-            "radius" | "stages" | "outlets" => {
+            "radius" | "stages" | "outlets" | "chamber_volume" | "window_area" => {
                 matches!(field.range, Range::UpTo(max) if max <= 100.0)
             }
             // Nothing from the start of the pipe is a place too.
@@ -692,7 +693,14 @@ fn every_size_is_bounded() {
     }
     assert_eq!(
         named.keys().copied().collect::<Vec<_>>(),
-        ["outlets", "position", "radius", "stages"]
+        [
+            "chamber_volume",
+            "outlets",
+            "position",
+            "radius",
+            "stages",
+            "window_area"
+        ]
     );
 }
 
