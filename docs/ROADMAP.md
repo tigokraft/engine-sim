@@ -7,7 +7,7 @@ schedule.
 
 Planned, not started. The order here is not the build order.
 
-- Listener and rooms as boxes: move the listener and edit a room in 3D. Today you only pick an environment.
+- Rooms as boxes: edit a room in 3D. Today you can move the listener, in Top and Side views, and pick an environment.
 - Short preview after an edit: one speed, solved with the real physics.
 - 3D exhaust builder with a parts list: click a pipe end, add a part, type its sizes.
 - Free header layouts, with exhausts in their own files that fit any engine.
