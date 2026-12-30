@@ -1,7 +1,8 @@
 //! Where engine files are, and writing the user's own without losing one.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The system the user's folder is chosen for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,8 +191,84 @@ fn save_with(
     shipped: &Path,
     write: impl FnOnce(&mut std::fs::File, &str) -> std::io::Result<()>,
 ) -> Result<(), SaveError> {
-    let _ = (path, text, expected, shipped, write);
-    todo!("piece: files")
+    // Everything below uses the resolved folder, so that what is checked is
+    // what is written.
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| SaveError::Io(format!("{}: not a file name", path.display())))?;
+    let parent = path.parent().unwrap_or(Path::new(""));
+    let folder = resolve(&Path::new(".").join(parent)).map_err(io_error)?;
+    let target = folder.join(file_name);
+    if target.starts_with(resolve(shipped).map_err(io_error)?) {
+        return Err(SaveError::Shipped);
+    }
+    std::fs::create_dir_all(&folder).map_err(io_error)?;
+
+    let (temporary, mut file) = temporary_in(&folder).map_err(io_error)?;
+    let saved = write(&mut file, text)
+        .and_then(|()| file.sync_all())
+        .map_err(io_error)
+        .and_then(|()| put(&temporary, &target, expected));
+    // Gone already after a rename; otherwise it must not stay.
+    let _ = std::fs::remove_file(&temporary);
+    saved
+}
+
+fn io_error(why: std::io::Error) -> SaveError {
+    SaveError::Io(why.to_string())
+}
+
+/// `path` made absolute with every symlink and ".." resolved. What is not
+/// there yet is kept by name, and a ".." after it removes a name.
+fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == std::path::Component::ParentDir {
+            resolved.pop();
+            continue;
+        }
+        resolved.push(part);
+        match resolved.canonicalize() {
+            Ok(real) => resolved = real,
+            Err(why) if why.kind() == ErrorKind::NotFound => {}
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(resolved)
+}
+
+/// A new empty file in `folder` that no listing takes for an engine.
+fn temporary_in(folder: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".save-{}-{number}.tmp", std::process::id()));
+        match std::fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => {}
+            Err(why) => return Err(why),
+        }
+    }
+}
+
+/// Gives the written `temporary` the name `target`, if what is there is still
+/// what `expected` says.
+fn put(temporary: &Path, target: &Path, expected: Option<&str>) -> Result<(), SaveError> {
+    let Some(expected) = expected else {
+        // A link, unlike a rename, never replaces a file.
+        return std::fs::hard_link(temporary, target).map_err(|why| match why.kind() {
+            ErrorKind::AlreadyExists => SaveError::Exists,
+            _ => io_error(why),
+        });
+    };
+    match std::fs::read(target) {
+        Ok(found) if found == expected.as_bytes() => {
+            std::fs::rename(temporary, target).map_err(io_error)
+        }
+        Ok(_) => Err(SaveError::ChangedOutside),
+        Err(why) if why.kind() == ErrorKind::NotFound => Err(SaveError::ChangedOutside),
+        Err(why) => Err(io_error(why)),
+    }
 }
 
 #[cfg(test)]

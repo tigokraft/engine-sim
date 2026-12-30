@@ -75,7 +75,6 @@ fn a_name_taken_in_another_case_is_not_reused() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_shipped_file_is_never_written() {
     let shipped = scratch("shipped");
     let path = shipped.join("a.toml");
@@ -109,7 +108,6 @@ fn a_shipped_file_is_never_written() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_write_that_fails_part_way_leaves_the_old_file_and_nothing_else() {
     let dir = scratch("partial");
     let path = dir.join("a.toml");
@@ -130,7 +128,6 @@ fn a_write_that_fails_part_way_leaves_the_old_file_and_nothing_else() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_file_changed_outside_is_not_written_over() {
     let dir = scratch("outside");
     let path = dir.join("own/a.toml");
