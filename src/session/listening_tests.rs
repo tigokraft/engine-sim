@@ -224,8 +224,13 @@ fn a_place_that_cannot_be_had_is_refused_and_the_old_one_kept() {
     let there = wait_for(&session, |t| position(t) == ListeningPosition::Trackside).heard;
     forget_events(&session);
 
-    // Through the wall at 10 m, and 0.31 m behind a tailpipe.
-    for (point, mark) in [([20.0, 0.0, 1.2], 0.1), ([0.45, -2.6, 0.35], 0.2)] {
+    // Through the wall at 10 m, 0.31 m behind a tailpipe, and with an ear
+    // 0.46 m beside one though the head is 0.55 m from it.
+    for (point, mark) in [
+        ([20.0, 0.0, 1.2], 0.1),
+        ([0.45, -2.6, 0.35], 0.2),
+        ([1.0, -2.3, 0.35], 0.3),
+    ] {
         listen(&session, Some(ListeningPosition::Custom(point)));
         let why = refusal(&session);
         assert!(!why.is_empty());
