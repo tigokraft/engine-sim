@@ -1,9 +1,15 @@
+use std::time::{Duration, Instant};
+
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, vec2, Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
+use rust_engine_sim::session::Session;
+use rust_engine_sim::ui::telemetry::SimEvent;
 
 use super::*;
+use crate::bench::{Bench, Tab};
+use crate::Options;
 
 /// The tab in a window, the telemetry it is shown and what it has asked for.
 struct Window {
@@ -246,4 +252,58 @@ fn a_held_place_gives_way_to_automatic_and_to_a_new_room() {
     window.state_mut().telemetry.acoustic_environment = "garage".to_string();
     window.run();
     near(shown(&window), [1.9, -0.5, 1.2]);
+}
+
+/// Draws frames until `done`, for as long as a simulation may take to answer.
+fn wait(window: &mut Harness<'static, Bench>, done: impl Fn(&Bench) -> bool) {
+    let patience = Instant::now() + Duration::from_secs(60);
+    while !done(window.state()) {
+        assert!(Instant::now() < patience, "no answer");
+        std::thread::sleep(Duration::from_millis(20));
+        window.run_steps(1);
+    }
+}
+
+/// Wrong version: a refusal is shown only on the Room tab, though the room list
+/// is on every tab, or it is taken for a failure of the sound.
+#[test]
+fn a_refusal_shows_over_the_bench_tab_and_leaves_the_sound() {
+    let options = Options {
+        screenshot: None,
+        after: 4.0,
+        throttle: None,
+        tab: Tab::Bench,
+    };
+    let session = Session::start().expect("a session");
+    let mut window = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, bench: &mut Bench| {
+                let mut frame = eframe::Frame::_new_kittest();
+                eframe::App::ui(bench, ui, &mut frame);
+            },
+            Bench::new(session, options, Default::default()),
+        );
+    wait(&mut window, |bench| {
+        bench.telemetry().heard.is_some() && bench.audio_status() != "audio: starting"
+    });
+    let status = window.state().audio_status().to_string();
+    let why = "cannot listen there";
+    let refused = SimEvent::ListeningRefused(why.to_string());
+    window.state_mut().hear(refused);
+    window.run_steps(3);
+    window.get_by_label(why);
+    assert_eq!(window.state().audio_status(), status);
+
+    // Another room heard ends the matter.
+    let rooms = window.get_all_by_role(Role::ComboBox).nth(1);
+    rooms.expect("the room list").click();
+    window.run_steps(3);
+    window.get_by_label("garage").click();
+    window.run_steps(1);
+    wait(&mut window, |bench| {
+        bench.telemetry().acoustic_environment == "garage"
+    });
+    window.run_steps(3);
+    assert!(window.query_by_label(why).is_none());
 }

@@ -76,6 +76,11 @@ impl RoomTab {
         self.pending = None;
     }
 
+    /// Why the simulation refused the last place, while that still holds.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
     /// Drops what `telemetry` has overtaken: a place that is now heard, and
     /// anything chosen in surroundings or an engine that are gone.
     pub fn observe(&mut self, telemetry: &Telemetry) {

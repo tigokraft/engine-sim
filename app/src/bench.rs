@@ -116,43 +116,58 @@ impl Bench {
 
     fn drain_events(&mut self) {
         while let Ok(event) = self.session.events().try_recv() {
-            self.audio_status = match event {
-                SimEvent::AudioReady { scope, .. } => {
-                    self.analyzer.set_sample_rate(scope.sample_rate() as f32);
-                    self.analyzer.reset();
-                    self.scope = Some(*scope);
-                    "audio: on".to_string()
-                }
-                SimEvent::AudioFailed(reason) => {
-                    self.scope = None;
-                    self.analyzer.reset();
-                    format!("audio: off ({reason})")
-                }
-                SimEvent::EngineFailed(reason) => {
-                    self.engine_failed(&reason);
-                    continue;
-                }
-                SimEvent::SolverStopped(reason) => {
-                    self.engine_error = Some(reason);
-                    continue;
-                }
-                SimEvent::ListeningRefused(reason) => {
-                    self.room_tab.refused(reason);
-                    continue;
-                }
-                SimEvent::Stopped => {
-                    self.scope = None;
-                    self.analyzer.reset();
-                    "audio: stopped".to_string()
-                }
-            };
+            self.hear(event);
         }
+    }
+
+    /// Takes in one thing the simulation says has happened.
+    pub(crate) fn hear(&mut self, event: SimEvent) {
+        self.audio_status = match event {
+            SimEvent::AudioReady { scope, .. } => {
+                self.analyzer.set_sample_rate(scope.sample_rate() as f32);
+                self.analyzer.reset();
+                self.scope = Some(*scope);
+                "audio: on".to_string()
+            }
+            SimEvent::AudioFailed(reason) => {
+                self.scope = None;
+                self.analyzer.reset();
+                format!("audio: off ({reason})")
+            }
+            SimEvent::EngineFailed(reason) => {
+                self.engine_failed(&reason);
+                return;
+            }
+            SimEvent::SolverStopped(reason) => {
+                self.engine_error = Some(reason);
+                return;
+            }
+            SimEvent::ListeningRefused(reason) => {
+                self.room_tab.refused(reason);
+                return;
+            }
+            SimEvent::Stopped => {
+                self.scope = None;
+                self.analyzer.reset();
+                "audio: stopped".to_string()
+            }
+        };
     }
 
     fn engine_failed(&mut self, reason: &str) {
         self.engine_error = Some(format!("engine failed: {reason}"));
         self.engines.engine_failed();
         self.told.engine_changed();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn telemetry(&self) -> &Telemetry {
+        &self.telemetry
+    }
+
+    #[cfg(test)]
+    pub(crate) fn audio_status(&self) -> &str {
+        &self.audio_status
     }
 
     /// Asks for the picture once its delay has passed, and saves it when it arrives.
@@ -248,6 +263,7 @@ impl eframe::App for Bench {
         let environments = &self.environments;
         let audio_status = &self.audio_status;
         let engine_error = &self.engine_error;
+        let refusal = self.room_tab.refusal();
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut tab, Tab::Bench, "Bench");
@@ -289,7 +305,8 @@ impl eframe::App for Bench {
                 egui::Label::new(RichText::new(telemetry.preset_note.as_str()).small()).truncate(),
             )
             .on_hover_text(telemetry.preset_note.as_str());
-            if let Some(why) = engine_error {
+            // The room list is on every tab, so its refusals show on every tab.
+            for why in engine_error.as_deref().into_iter().chain(refusal) {
                 let red = ui.visuals().error_fg_color;
                 let line = RichText::new(why.replace('\n', " ")).color(red);
                 ui.add(egui::Label::new(line).truncate()).on_hover_text(why);
