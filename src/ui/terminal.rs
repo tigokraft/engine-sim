@@ -1768,7 +1768,7 @@ impl Dashboard {
                             t.curve.len(),
                             crate::ui::telemetry::CURVE_BUCKETS,
                         ),
-                        _ => "DYNO   rev or press [P] to sweep pull".to_string(),
+                        _ => "DYNO   hold full throttle or press [P] to sweep pull".to_string(),
                     }
                 }
             }
