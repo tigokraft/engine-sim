@@ -198,7 +198,6 @@ fn an_own_copy_says_once_where_it_came_from() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_link_into_shipped_is_refused() {
     let dir = scratch("link-in");
     let shipped = dir.join("shipped");
@@ -220,7 +219,6 @@ fn a_link_into_shipped_is_refused() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_linked_own_file_is_written_through_the_link() {
     let dir = scratch("link-own");
     let real = dir.join("real");
@@ -239,7 +237,6 @@ fn a_linked_own_file_is_written_through_the_link() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_missing_folder_cannot_hide_a_link_into_shipped() {
     let dir = scratch("link-behind");
     let shipped = dir.join("shipped");

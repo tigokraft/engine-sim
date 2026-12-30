@@ -191,20 +191,18 @@ fn save_with(
     shipped: &Path,
     write: impl FnOnce(&mut std::fs::File, &str) -> std::io::Result<()>,
 ) -> Result<(), SaveError> {
-    // Everything below uses the resolved folder, so that what is checked is
-    // what is written.
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| SaveError::Io(format!("{}: not a file name", path.display())))?;
-    let parent = path.parent().unwrap_or(Path::new(""));
-    let folder = resolve(&Path::new(".").join(parent)).map_err(io_error)?;
-    let target = folder.join(file_name);
+    // Everything below uses the resolved path, so that what is checked is
+    // what is written, and a link is written through, not replaced.
+    let not_a_file = || SaveError::Io(format!("{}: not a file name", path.display()));
+    path.file_name().ok_or_else(not_a_file)?;
+    let target = resolve(&Path::new(".").join(path)).map_err(io_error)?;
+    let folder = target.parent().ok_or_else(not_a_file)?;
     if target.starts_with(resolve(shipped).map_err(io_error)?) {
         return Err(SaveError::Shipped);
     }
-    std::fs::create_dir_all(&folder).map_err(io_error)?;
+    std::fs::create_dir_all(folder).map_err(io_error)?;
 
-    let (temporary, mut file) = temporary_in(&folder).map_err(io_error)?;
+    let (temporary, mut file) = temporary_in(folder).map_err(io_error)?;
     let saved = write(&mut file, text)
         .and_then(|()| file.sync_all())
         .map_err(io_error)
