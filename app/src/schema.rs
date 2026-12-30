@@ -1972,4 +1972,6 @@ pub fn field(path: &Path, sibling: impl Fn(&str) -> Option<String>) -> Option<&'
 }
 
 #[cfg(test)]
+mod key_table;
+#[cfg(test)]
 mod tests;
