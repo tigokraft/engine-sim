@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use eframe::egui::{self, CollapsingHeader, RichText, TextEdit};
+use eframe::egui::{self, CollapsingHeader, Label, RichText, TextEdit};
 use rust_engine_sim::bench::path::{Path, Seg};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -261,6 +261,26 @@ fn number(input: &str) -> Option<String> {
     typed.parse::<f64>().ok()?.is_finite().then_some(typed)
 }
 
+/// Room kept right of the fields for the units.
+const UNIT_WIDTH: f32 = 48.0;
+
+/// Where the form's columns end, the same however deep a row is folded.
+#[derive(Clone, Copy)]
+struct Columns {
+    label_end: f32,
+    field_end: f32,
+}
+
+impl Columns {
+    fn new(ui: &egui::Ui) -> Self {
+        let (left, width) = (ui.cursor().left(), ui.available_width());
+        Self {
+            label_end: left + 0.4 * width,
+            field_end: left + width - UNIT_WIDTH - ui.spacing().item_spacing.x,
+        }
+    }
+}
+
 /// Draws `rows`, grouped by top table and, in the pipework, by part; each
 /// widget labelled with its name, each error under its row. Returns the edits
 /// made this frame. A typed value is committed when its field loses focus
@@ -270,7 +290,9 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
     let sections: Vec<&[Row]> = rows
         .chunk_by(|a, b| a.path.segments().first() == b.path.segments().first())
         .collect();
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let area = egui::ScrollArea::vertical().auto_shrink(false);
+    area.show(ui, |ui| {
+        let columns = Columns::new(ui);
         for section in &sections {
             let Some(Seg::Key(top)) = section[0].path.segments().first() else {
                 continue;
@@ -283,11 +305,11 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
                         let part = &group[0].name.part;
                         // What belongs to no part of its own is not folded.
                         if part.segments().len() < 2 {
-                            fields(ui, group, drafts, &mut made);
+                            fields(ui, group, columns, drafts, &mut made);
                             continue;
                         }
                         header(ui, &group[0].name.title, &part.to_string(), group)
-                            .show(ui, |ui| fields(ui, group, drafts, &mut made));
+                            .show(ui, |ui| fields(ui, group, columns, drafts, &mut made));
                     }
                 });
         }
@@ -306,11 +328,17 @@ fn header(ui: &egui::Ui, title: &str, id: &str, rows: &[Row]) -> CollapsingHeade
     CollapsingHeader::new(text).id_salt(id)
 }
 
-fn fields(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts, made: &mut Vec<Edit>) {
+fn fields(
+    ui: &mut egui::Ui,
+    rows: &[Row],
+    columns: Columns,
+    drafts: &mut Drafts,
+    made: &mut Vec<Edit>,
+) {
     for row in rows {
         let key = row.path.to_string();
         ui.push_id(&key, |ui| {
-            ui.horizontal(|ui| made.extend(widget(ui, row, &key, drafts)));
+            ui.horizontal(|ui| made.extend(widget(ui, row, &key, columns, drafts)));
             if let Some(error) = &row.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -319,18 +347,20 @@ fn fields(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts, made: &mut Vec<E
 }
 
 /// Draws one row's name, widget and unit, and returns its edit.
-fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Option<Edit> {
-    // A tick box carries its name itself.
-    if row.widget == Widget::Checkbox {
-        let mut on = row.shown == "true";
-        let changed = ui.checkbox(&mut on, &row.name.label).changed();
-        return changed.then(|| commit(row, &on.to_string())).flatten();
-    }
-    let label = ui.label(&row.name.label).id;
+fn widget(
+    ui: &mut egui::Ui,
+    row: &Row,
+    name: &str,
+    columns: Columns,
+    drafts: &mut Drafts,
+) -> Option<Edit> {
+    let label = name_column(ui, row, columns);
+    let width = columns.field_end - ui.cursor().left();
     let edit = match row.widget {
         Widget::Number | Widget::Text => {
             let mut text = drafts.get(name).unwrap_or(&row.shown).clone();
-            let field = ui.add(TextEdit::singleline(&mut text)).labelled_by(label);
+            let line = TextEdit::singleline(&mut text).desired_width(width);
+            let field = ui.add(line).labelled_by(label);
             // The field's undo history outlives a visit, and holds values
             // that have been committed since.
             if field.gained_focus() {
@@ -352,6 +382,7 @@ fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Opti
         Widget::Choice(choices) => {
             let mut picked = row.shown.as_str();
             egui::ComboBox::from_id_salt(name)
+                .width(width)
                 .selected_text(picked)
                 .show_ui(ui, |ui| {
                     for &choice in choices {
@@ -362,8 +393,20 @@ fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Opti
                 .labelled_by(label);
             commit(row, picked)
         }
-        Widget::Checkbox | Widget::ReadOnly => {
-            ui.label(&row.shown).labelled_by(label);
+        Widget::Checkbox => {
+            let mut on = row.shown == "true";
+            let tick = ui.checkbox(&mut on, "");
+            // Its own empty text would hide the name from a screen reader.
+            ui.ctx()
+                .accesskit_node_builder(tick.id, |node| node.clear_label());
+            let changed = tick.labelled_by(label).changed();
+            changed.then(|| commit(row, &on.to_string())).flatten()
+        }
+        Widget::ReadOnly => {
+            // As wide as a field, so the unit stays in its column.
+            column(ui, width, |ui| {
+                ui.add(Label::new(&row.shown).truncate()).labelled_by(label)
+            });
             None
         }
     };
@@ -371,6 +414,28 @@ fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Opti
         ui.label(row.unit);
     }
     edit
+}
+
+/// Draws what `add` draws in a column `width` wide.
+fn column<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let size = egui::vec2(width.max(0.0), ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_width(size.x);
+        add(ui)
+    })
+    .inner
+}
+
+/// The row's name, cut short where the column is too narrow.
+fn name_column(ui: &mut egui::Ui, row: &Row, columns: Columns) -> egui::Id {
+    let width = columns.label_end - ui.cursor().left();
+    column(ui, width, |ui| {
+        let label = Label::new(&row.name.label)
+            .truncate()
+            .show_tooltip_when_elided(false);
+        ui.add(label).id
+    })
 }
 
 #[cfg(test)]

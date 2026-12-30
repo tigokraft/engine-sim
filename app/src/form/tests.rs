@@ -304,3 +304,52 @@ fn each_pipe_folds_by_itself_and_is_marked_when_wrong() {
     window.get_by_label("Header pipe 1 (problem)");
     assert_eq!(radii(&window), 1, "marking the header closed it");
 }
+
+/// Wrong version: only the text fields are widened, so labels and ticks move
+/// them about, or the form is as narrow as what is in it.
+#[test]
+fn fields_share_an_edge_and_the_form_fills_the_panel() {
+    let text = "[block]\nredline = 8000.0\nanti_lag = false\nlimiter_mode = \"HardCut\"\n\
+         [induction]\ntype = \"Turbocharged\"\n\
+         [induction.hardware.wastegate.boost_controller]\ntarget_pressure_ratio = 2.0\n\
+         [[exhaust.primaries]]\ntemperature = 900.0\n";
+    const LONG: &str = "Turbocharger, wastegate, boost controller, target pressure ratio";
+    for width in [960.0, 1600.0] {
+        let shown = rows(text, &check(text));
+        let mut drafts = Drafts::new();
+        let mut window = Harness::builder()
+            .with_size(egui::vec2(width, 640.0))
+            .build_ui_state(
+                move |ui, filled: &mut f32| {
+                    let available = ui.available_width();
+                    show(ui, &shown, &mut drafts);
+                    *filled = ui.min_rect().width() / available;
+                },
+                0.0,
+            );
+        // Folded, the headers alone are narrow.
+        assert!(*window.state() >= 0.9, "{}", window.state());
+        for header in ["block", "induction", "exhaust", "Header pipe 1"] {
+            window.get_by_label(header).click();
+            window.run();
+        }
+        let left = |role, label: &str| window.get_by_role_and_label(role, label).rect().left();
+        let edge = left(Role::TextInput, "Limiter speed");
+        for (role, label) in [
+            (Role::TextInput, LONG),
+            (Role::TextInput, "Wall temperature"),
+            (Role::ComboBox, "How the limiter cuts"),
+            (Role::CheckBox, "Anti-lag fitted"),
+        ] {
+            let at = left(role, label);
+            assert!((at - edge).abs() <= 0.5, "{label}: {at}, not {edge}");
+        }
+        // The units' column and the scroll bar are all that is right of them.
+        for label in ["Limiter speed", LONG, "Wall temperature"] {
+            let field = window.get_by_role_and_label(Role::TextInput, label);
+            let right = field.rect().right();
+            assert!(right >= 0.9 * width - 40.0, "{label}: {right} of {width}");
+            assert!(right <= width - UNIT_WIDTH, "{label}: no room for the unit");
+        }
+    }
+}

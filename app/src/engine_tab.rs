@@ -331,8 +331,6 @@ impl EngineTab {
         };
         problems(ui, &editor.report.problems, &editor.report.warnings);
         ui.separator();
-        // Leaves room for the longest names and the units beside the fields.
-        ui.spacing_mut().text_edit_width = ui.available_width() * 0.3;
         // A bar of its own width, as a floating one covers the units.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         // Each on its own, so that each is its own undo step.
@@ -520,6 +518,7 @@ fn problems(ui: &mut Ui, problems: &[Problem], warnings: &[Problem]) {
     ScrollArea::vertical()
         .id_salt("problems")
         .max_height(110.0)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             for (list, colour) in [(problems, red), (warnings, amber)] {
                 for problem in list {
