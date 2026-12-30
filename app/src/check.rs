@@ -135,11 +135,23 @@ impl Found {
                 _ => None,
             })
         };
+        let pattern = path.pattern();
+        let chosen = sibling("type");
+        let type_key = format!("{pattern}.type");
+        let variant_known = FIELDS.iter().any(|f| {
+            f.pattern == type_key
+                && matches!((f.kind, &chosen), (Kind::Choice(words), Some(word)) if words.contains(&word.as_str()))
+        });
         for (key, node) in keys {
             let path = path.key(key);
-            self.value(&path, node, field(&path, sibling));
+            let entry = field(&path, sibling);
+            // Until the `type` says which variant this is, a key of any of
+            // them may be one the simulator reads.
+            if entry.is_none() && !variant_known && of_a_variant(&path.pattern()) {
+                continue;
+            }
+            self.value(&path, node, entry);
         }
-        let pattern = path.pattern();
         for entry in FIELDS.iter().filter(|entry| entry.required) {
             let name = if pattern.is_empty() {
                 Some(entry.pattern)
@@ -216,6 +228,13 @@ impl Found {
             self.problem(path, format!("must be {bounds} (as written in the file)"));
         }
     }
+}
+
+/// Whether some `type` of its table, but not every one, has this key.
+fn of_a_variant(pattern: &str) -> bool {
+    FIELDS
+        .iter()
+        .any(|f| f.pattern == pattern && f.when.is_some())
 }
 
 fn excepted(pattern: &str) -> bool {
