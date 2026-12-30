@@ -10,6 +10,8 @@
 //! whatever steps the gas needed.
 
 use std::collections::VecDeque;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use crate::audio::filters::Noise;
 use crate::physics::cylinder::{wrap_cycle, CylinderGeometry, CYCLE_ANGLE};
@@ -336,6 +338,10 @@ impl GasExhaust {
         self.jet_noise = on;
         self.ducts.network.set_flow_noise(on);
     }
+
+    /// Lets another thread end a sample that is being solved: once `stop` is
+    /// raised, [`Self::next_sample`] returns an error.
+    pub fn set_stop(&mut self, _stop: Arc<AtomicBool>) {}
 
     /// Solves on `threads` threads; see
     /// [`GasNetwork::set_threads`](super::gas_junction::GasNetwork::set_threads).

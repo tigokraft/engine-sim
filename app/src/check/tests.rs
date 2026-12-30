@@ -305,3 +305,23 @@ fn valves_that_do_not_fit_in_the_bore_are_refused_at_their_diameter() {
     let message = &tight.problems[0].message;
     assert!(message.contains("0.03493 "), "{message}");
 }
+
+/// Two valves in a bore of 92 mm: 65.05 mm fits. Checking the intake alone, or
+/// the exhaust by the intake's key or its count, here three, fails this.
+#[test]
+#[ignore = "piece: limits"]
+fn exhaust_valves_that_do_not_fit_are_refused_at_their_own_diameter() {
+    let wide = |d| {
+        let exhaust = format!("exhaust_diameter = {d}");
+        let pairs = [
+            ("intake_valves = 2", "intake_valves = 3"),
+            ("exhaust_diameter = 0.030", &exhaust),
+        ];
+        check(&changed(S65, &pairs))
+    };
+    assert_eq!(wide("0.0650").problems, []);
+    let tight = wide("0.0651");
+    assert_eq!(paths(&tight.problems), ["cylinder.exhaust_diameter"]);
+    let message = &tight.problems[0].message;
+    assert!(message.contains("0.06505 "), "{message}");
+}

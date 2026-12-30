@@ -298,6 +298,24 @@ mod engine {
         assert_eq!(error, Some(DuctError::TooManySubsteps));
     }
 
+    /// Whoever lets go of the solver does not wait for a sample. A flag that is
+    /// stored and never read fails here. Each run starts at rest, as a sample
+    /// already waiting in the queue takes no substep.
+    #[test]
+    #[ignore = "piece: limits"]
+    fn a_raised_stop_flag_ends_the_sample() {
+        let mut block = EnginePreset::inline_four().block(Environment::default());
+        block.prime_ring(3_000.0);
+        let first = |stop| {
+            let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+            exhaust.set_cycle_hz(3_000.0 / 120.0);
+            exhaust.set_stop(Arc::new(AtomicBool::new(stop)));
+            exhaust.next_sample(&mut vec![0.0; exhaust.mouths()])
+        };
+        assert_eq!(first(false), Ok(()));
+        assert!(first(true).is_err());
+    }
+
     #[test]
     fn output_does_not_depend_on_the_thread_count() {
         let block = warmed(3_000.0);
