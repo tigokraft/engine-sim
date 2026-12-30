@@ -534,6 +534,12 @@ impl GasNetwork {
         self.team.stale = true;
     }
 
+    /// Exchanges helpers with `other`, which is to have been asked for as many
+    /// threads: networks stepped in turn can then share one crew.
+    pub(super) fn swap_crew(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.team.crew, &mut other.team.crew);
+    }
+
     /// The threads that step the network: what was asked for until the first
     /// substep starts the helpers, and then as many as the system gave.
     pub fn threads(&self) -> usize {
