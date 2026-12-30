@@ -124,7 +124,7 @@ fn window(paths: &[&str]) -> Harness<'static, Vec<Edit>> {
 fn a_tick_box_makes_one_edit() {
     let mut window = window(&["block.anti_lag"]);
     window
-        .get_by_role_and_label(Role::CheckBox, "block.anti_lag")
+        .get_by_role_and_label(Role::CheckBox, "Anti-lag fitted")
         .click();
     window.run();
     assert_eq!(
@@ -137,13 +137,13 @@ fn a_tick_box_makes_one_edit() {
 fn a_typed_number_is_one_edit_when_the_field_is_left() {
     let mut window = window(&["block.redline"]);
     window
-        .get_by_role_and_label(Role::TextInput, "block.redline")
+        .get_by_role_and_label(Role::TextInput, "Limiter speed")
         .focus();
     window.run();
     window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     window.run();
     window
-        .get_by_role_and_label(Role::TextInput, "block.redline")
+        .get_by_role_and_label(Role::TextInput, "Limiter speed")
         .type_text("7500");
     window.run();
     assert!(window.state().is_empty(), "committed while typing");
@@ -159,7 +159,7 @@ fn a_typed_number_is_one_edit_when_the_field_is_left() {
 fn a_choice_is_one_edit() {
     let mut window = window(&["block.limiter_mode"]);
     window
-        .get_by_role_and_label(Role::ComboBox, "block.limiter_mode")
+        .get_by_role_and_label(Role::ComboBox, "How the limiter cuts")
         .click();
     window.run();
     window.get_by_label("SoftCut").click();
@@ -238,7 +238,7 @@ fn ctrl_z_on_coming_back_does_not_restore_a_committed_value() {
     );
     let field = |window: &Harness<'static, Vec<Edit>>| {
         window
-            .get_by_role_and_label(Role::TextInput, "block.redline")
+            .get_by_role_and_label(Role::TextInput, "Limiter speed")
             .focus();
     };
     let wait = |window: &mut Harness<'static, Vec<Edit>>| {
@@ -251,7 +251,7 @@ fn ctrl_z_on_coming_back_does_not_restore_a_committed_value() {
     window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     window.step();
     window
-        .get_by_role_and_label(Role::TextInput, "block.redline")
+        .get_by_role_and_label(Role::TextInput, "Limiter speed")
         .type_text("7500");
     wait(&mut window);
     window.key_press(egui::Key::Enter);
@@ -267,4 +267,40 @@ fn ctrl_z_on_coming_back_does_not_restore_a_committed_value() {
         Some(window.state().clone()),
         set("block.redline", "7500.0").map(|e| vec![e])
     );
+}
+
+/// Wrong version: a header's id comes from its text, which changes when a
+/// problem marks it, or a closed group shows nothing of the problem in it.
+#[test]
+fn each_pipe_folds_by_itself_and_is_marked_when_wrong() {
+    let all = s65_rows();
+    let mut shown = vec![
+        row(&all, "exhaust.primaries[0].sections[1].radius"),
+        row(&all, "exhaust.primaries[1].sections[1].radius"),
+    ];
+    shown[1].error = Some("too tight".to_string());
+    let mut drafts = Drafts::new();
+    let mut window = Harness::new_ui_state(
+        move |ui, wrong: &mut bool| {
+            shown[0].error = wrong.then(|| "too wide".to_string());
+            show(ui, &shown, &mut drafts);
+        },
+        false,
+    );
+    let radii = |window: &Harness<'static, bool>| {
+        window
+            .query_all_by_role_and_label(Role::TextInput, "bend 2, centreline radius")
+            .count()
+    };
+    assert_eq!(radii(&window), 0, "groups start closed");
+    window.get_by_label("Header pipe 2 (problem)");
+    window.get_by_label("exhaust (problem)");
+    window.get_by_label("Header pipe 1").click();
+    window.run();
+    assert_eq!(radii(&window), 1);
+    assert!(window.query_by_label("too tight").is_none());
+    *window.state_mut() = true;
+    window.run();
+    window.get_by_label("Header pipe 1 (problem)");
+    assert_eq!(radii(&window), 1, "marking the header closed it");
 }

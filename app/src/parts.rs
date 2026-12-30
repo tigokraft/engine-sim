@@ -26,7 +26,7 @@ const PARTS: [(&str, &str); 13] = [
 ];
 
 /// The names of one path of a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Name {
     /// The part holding the path: what tells it from every other part.
     pub part: Path,

@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use eframe::egui::{self, TextEdit};
+use eframe::egui::{self, CollapsingHeader, RichText, TextEdit};
 use rust_engine_sim::bench::path::{Path, Seg};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use crate::check::Report;
 use crate::doc::Edit;
+use crate::parts::{self, Name};
 use crate::schema::{self, Field, Kind, EXCEPTIONS, FIELDS};
 use crate::units;
 
@@ -25,6 +26,8 @@ pub enum Widget {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub path: Path,
+    /// What the value and its part are called.
+    pub name: Name,
     pub widget: Widget,
     /// The entry's kind; `None` for a key the table does not have.
     pub kind: Option<Kind>,
@@ -61,7 +64,11 @@ pub fn rows(text: &str, report: &Report) -> Vec<Row> {
     };
     walk_table(file.as_table(), &top, report, &mut found);
     found.sort_by(|(a, _), (b, _)| a.cmp(b));
-    found.into_iter().map(|(_, row)| row).collect()
+    let named = |(_, mut row): (_, Row)| {
+        row.name = parts::name(&row.path, &file);
+        row
+    };
+    found.into_iter().map(named).collect()
 }
 
 /// Where the walk through a file has come to.
@@ -200,6 +207,7 @@ fn row(value: &Value, at: &Place, field: Option<&Field>, report: &Report) -> Row
 
     Row {
         path: at.path.clone(),
+        name: Name::default(),
         widget,
         kind,
         unit,
@@ -253,9 +261,10 @@ fn number(input: &str) -> Option<String> {
     typed.parse::<f64>().ok()?.is_finite().then_some(typed)
 }
 
-/// Draws `rows`, each widget labelled with its path written out, each error
-/// under its row, and returns the edits made this frame. A typed value is
-/// committed when its field loses focus (Enter does that), not while typing.
+/// Draws `rows`, grouped by top table and, in the pipework, by part; each
+/// widget labelled with its name, each error under its row. Returns the edits
+/// made this frame. A typed value is committed when its field loses focus
+/// (Enter does that), not while typing.
 pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
     let mut made = Vec::new();
     let sections: Vec<&[Row]> = rows
@@ -267,17 +276,18 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
                 continue;
             };
             // A lone section has nothing to be folded away from.
-            egui::CollapsingHeader::new(top)
+            header(ui, top, top, section)
                 .default_open(sections.len() == 1)
                 .show(ui, |ui| {
-                    for row in *section {
-                        let name = row.path.to_string();
-                        ui.push_id(&name, |ui| {
-                            ui.horizontal(|ui| made.extend(widget(ui, row, &name, drafts)));
-                            if let Some(error) = &row.error {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                        });
+                    for group in section.chunk_by(|a, b| a.name.part == b.name.part) {
+                        let part = &group[0].name.part;
+                        // What belongs to no part of its own is not folded.
+                        if part.segments().len() < 2 {
+                            fields(ui, group, drafts, &mut made);
+                            continue;
+                        }
+                        header(ui, &group[0].name.title, &part.to_string(), group)
+                            .show(ui, |ui| fields(ui, group, drafts, &mut made));
                     }
                 });
         }
@@ -285,15 +295,38 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
     made
 }
 
+/// A folding header, marked where one of its rows has something wrong. `id`
+/// keeps it open or closed whatever its text.
+fn header(ui: &egui::Ui, title: &str, id: &str, rows: &[Row]) -> CollapsingHeader {
+    let text = if rows.iter().any(|row| row.error.is_some()) {
+        RichText::new(format!("{title} (problem)")).color(ui.visuals().error_fg_color)
+    } else {
+        RichText::new(title)
+    };
+    CollapsingHeader::new(text).id_salt(id)
+}
+
+fn fields(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts, made: &mut Vec<Edit>) {
+    for row in rows {
+        let key = row.path.to_string();
+        ui.push_id(&key, |ui| {
+            ui.horizontal(|ui| made.extend(widget(ui, row, &key, drafts)));
+            if let Some(error) = &row.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+        });
+    }
+}
+
 /// Draws one row's name, widget and unit, and returns its edit.
 fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Option<Edit> {
     // A tick box carries its name itself.
     if row.widget == Widget::Checkbox {
         let mut on = row.shown == "true";
-        let changed = ui.checkbox(&mut on, name).changed();
+        let changed = ui.checkbox(&mut on, &row.name.label).changed();
         return changed.then(|| commit(row, &on.to_string())).flatten();
     }
-    let label = ui.label(name).id;
+    let label = ui.label(&row.name.label).id;
     let edit = match row.widget {
         Widget::Number | Widget::Text => {
             let mut text = drafts.get(name).unwrap_or(&row.shown).clone();
