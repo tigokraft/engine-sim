@@ -278,7 +278,7 @@ struct Keys {
 /// Reads the bench's keys. All of them, the pedal's too, stand down while the
 /// engine list is open or text is being typed.
 #[cfg_attr(not(test), expect(dead_code))]
-fn keys(_input: &egui::InputState, _picker_open: bool, _typing: bool) -> Keys {
+fn keys(_ctx: &egui::Context, _picker_open: bool) -> Keys {
     todo!()
 }
 

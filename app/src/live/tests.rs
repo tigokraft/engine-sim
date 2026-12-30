@@ -25,3 +25,14 @@ fn only_unsaved_changes_in_a_real_window_ask() {
     assert!(!must_ask(false, false));
     assert!(!must_ask(true, true));
 }
+
+#[test]
+#[ignore = "piece: window"]
+fn a_released_pedal_is_told_to_an_engine_that_may_have_kept_its_own() {
+    let mut pedal = Pedal::default();
+    assert_eq!(pedal.next(0.7), Some(Command::SetThrottle(0.7)));
+    // A load that failed leaves the old engine running, still at 0.7.
+    pedal.engine_changed();
+    assert_eq!(pedal.next(0.0), Some(Command::SetThrottle(0.0)));
+    assert_eq!(pedal.next(0.0), None);
+}

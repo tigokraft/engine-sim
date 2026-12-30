@@ -12,12 +12,11 @@ struct Window {
 }
 
 /// A window that reads the bench's keys and then draws the field, which has
-/// the focus or not.
-fn window(focused: bool) -> Harness<'static, Window> {
+/// the focus or not. An engine list is open or not.
+fn window(focused: bool, picker_open: bool) -> Harness<'static, Window> {
     let mut window = Harness::new_ui_state(
-        |ui, window: &mut Window| {
-            let typing = ui.ctx().egui_wants_keyboard_input();
-            let frame = ui.input(|input| keys(input, false, typing));
+        move |ui, window: &mut Window| {
+            let frame = keys(ui.ctx(), picker_open);
             window.given.pedal |= frame.pedal;
             window.given.commands.extend(frame.commands);
             window.given.step += frame.step;
@@ -58,8 +57,8 @@ fn typing_w_and_m_in_a_field_gives_no_pedal_and_no_command() {
         step: 1,
         ..Keys::default()
     };
-    let mut field = window(true);
-    let mut bench = window(false);
+    let mut field = window(true, false);
+    let mut bench = window(false, false);
     for (key, text, driven) in [
         (Key::W, "w", pedal()),
         (Key::M, "m", mute),
@@ -74,4 +73,18 @@ fn typing_w_and_m_in_a_field_gives_no_pedal_and_no_command() {
     // The keys did reach the one field, and only that.
     assert_eq!(field.state().text, "wm]");
     assert_eq!(bench.state().text, "");
+}
+
+#[test]
+#[ignore = "piece: window"]
+fn a_list_that_is_open_takes_the_keys() {
+    let mut bench = window(false, true);
+    for (key, text) in [
+        (Key::W, "w"),
+        (Key::ArrowUp, ""),
+        (Key::M, "m"),
+        (Key::CloseBracket, "]"),
+    ] {
+        assert_eq!(press(&mut bench, key, text), Keys::default(), "{key:?}");
+    }
 }
