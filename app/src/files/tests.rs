@@ -154,7 +154,6 @@ fn a_file_changed_outside_is_not_written_over() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn the_list_holds_every_shipped_file_the_s65_among_them() {
     let own = scratch("list-own");
     let listed = list(&shipped_engines(), &own);
@@ -169,7 +168,6 @@ fn the_list_holds_every_shipped_file_the_s65_among_them() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_broken_file_is_listed_with_its_error() {
     let own = scratch("broken");
     fs::write(own.join("bad.toml"), "[identity\n").expect("a file");
@@ -181,7 +179,6 @@ fn a_broken_file_is_listed_with_its_error() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_missing_engine_folder_says_where_it_looked() {
     let dir = scratch("missing");
     let (local, source) = (dir.join("here"), dir.join("there"));

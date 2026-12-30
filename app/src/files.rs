@@ -69,8 +69,51 @@ pub fn shipped_dir(local: &Path, source: &Path) -> Result<PathBuf, Vec<PathBuf>>
 /// Every `.toml` of the two folders, shipped first, each by file name. A
 /// folder that is not there holds nothing.
 pub fn list(shipped: &Path, own: &Path) -> Vec<Listed> {
-    let _ = (shipped, own);
-    todo!("piece: files")
+    let mut listed = list_folder(shipped, true);
+    listed.extend(list_folder(own, false));
+    listed
+}
+
+fn list_folder(dir: &Path, shipped: bool) -> Vec<Listed> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|end| end == "toml"))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let read = std::fs::read_to_string(&path)
+                .map_err(|why| why.to_string())
+                .and_then(|text| {
+                    text.parse::<toml_edit::DocumentMut>()
+                        .map_err(|why| why.to_string())
+                });
+            let (name, error) = match read {
+                Ok(file) => (
+                    file.get("identity")
+                        .and_then(|identity| identity.get("name"))
+                        .and_then(|name| name.as_str())
+                        .map(str::to_string),
+                    None,
+                ),
+                Err(why) => (None, Some(why)),
+            };
+            let name = name.unwrap_or_else(|| {
+                let stem = path.file_stem().unwrap_or_default();
+                stem.to_string_lossy().into_owned()
+            });
+            Listed {
+                path,
+                name,
+                error,
+                shipped,
+            }
+        })
+        .collect()
 }
 
 /// A file name, without `.toml`, for an engine called `name`: letters and
