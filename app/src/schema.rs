@@ -1121,7 +1121,13 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
         BANK,
         "Bank of each entry of the firing order",
     ),
-    req("firing.banks[]", Integer, NONE, BANK, "Bank, from 0"),
+    req(
+        "firing.banks[]",
+        Integer,
+        NONE,
+        BANK,
+        "Bank of firing position: banks count from 0",
+    ),
     table("exhaust", "Exhaust system"),
     req("exhaust.primaries", List(None), NONE, Any, "Primary pipes"),
 ];

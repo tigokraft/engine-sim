@@ -88,3 +88,13 @@ fn an_entry_of_the_firing_order_is_named_by_its_position() {
         pair("Firing", "Firing position 2")
     );
 }
+
+/// Wrong version: a bank's entry is called a bank of its own, so `Bank 1`
+/// reads as the first bank beside the value 0.
+#[test]
+fn a_bank_entry_is_named_by_the_firing_position_it_belongs_to() {
+    let engine = file("[firing]\nbanks = [0, 1, 0]\n");
+    let name = name(&Path::parse("firing.banks[2]").expect("a path"), &engine);
+    assert_eq!(name.label, "Bank of firing position 3");
+    assert!(name.help.contains("from 0"), "{}", name.help);
+}
