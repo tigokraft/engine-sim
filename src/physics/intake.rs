@@ -736,7 +736,7 @@ impl Intercooler {
 
 /// Where a blow-off valve's vented flow goes.
 ///
-/// See `docs/TURBO_PLAN.md`'s TB4: in this lumped model both fitments relieve
+/// In this lumped model both fitments relieve
 /// the charge pipe identically — the distinction here is what a listener
 /// hears, atmospheric being a second radiating aperture and recirculating
 /// venting almost silently back ahead of the compressor.
@@ -799,10 +799,8 @@ impl BlowOffValve {
 /// they share, plus the charge pipe capacitance between the compressor and
 /// the throttle.
 ///
-/// This is what closes the loop TB1 and TB2 leave open — see
-/// `docs/TURBO_PLAN.md`'s TB3. Before this, [`crate::physics::compressor`] and
-/// [`crate::physics::turbine`] describe a compressor and a turbine that
-/// nothing in the running engine ever calls.
+/// This is what puts the maps of [`crate::physics::compressor`] and
+/// [`crate::physics::turbine`] into the running engine.
 #[derive(Debug, Clone)]
 pub struct ForcedInduction {
     pub compressor_map: CompressorMap,
@@ -930,7 +928,7 @@ impl ForcedInduction {
     /// Shaft power the compressor drew on the most recent
     /// [`Self::advance_intake`] [W] — the real quantity a whistle should be
     /// loud with: a wheel moving no air draws none of it, however fast it is
-    /// turning. See `docs/TURBO_PLAN.md`'s TB6.
+    /// turning.
     pub fn compressor_power(&self) -> f64 {
         self.compressor_power
     }
@@ -945,7 +943,7 @@ impl ForcedInduction {
     /// was asked to go, `0.0` off the line entirely and rising with how much
     /// pressure ratio the map could not make good on — the real quantity a
     /// surge flutter's own rate and depth should come from, in place of a
-    /// speed-and-throttle heuristic. See `docs/TURBO_PLAN.md`'s TB6.
+    /// speed-and-throttle heuristic.
     pub fn surge_severity(&self) -> f64 {
         self.last_surge_severity
     }
@@ -959,7 +957,7 @@ impl ForcedInduction {
     /// Fraction open, `0..=1`, the most recent exhaust advance found a
     /// fitted [`Wastegate`] holding, zero with none fitted. A real gate
     /// hunting shows up here as this value moving frame to frame, not as a
-    /// level — see `docs/TURBO_PLAN.md`'s TB6.
+    /// level.
     pub fn wastegate_open_fraction(&self) -> f64 {
         self.last_wastegate_open_fraction
     }
@@ -1288,8 +1286,7 @@ pub struct BlowOffSpec {
 /// A preset carries this rather than a built [`ForcedInduction`] because it is
 /// defined before either is available; [`crate::bench::EnginePreset::block`]
 /// is what supplies them. The compressor and turbine maps are the stock ones
-/// for the named frame — see `docs/TURBO_PLAN.md`'s TB7 for giving each
-/// preset its own measured map instead.
+/// for the named frame; no preset has a measured map of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ForcedInductionSpec {
     pub frame: compressor::FrameSize,
@@ -1350,16 +1347,16 @@ impl ForcedInductionSpec {
 ///
 /// A naturally aspirated engine has nothing here; a forced-induction one now
 /// carries real physics — see [`ForcedInduction`] — as well as the voicing
-/// that says what the hardware sounds like. Moved here from `crate::audio`
-/// by `docs/TURBO_PLAN.md`'s TB3, once boost stopped being purely a sound.
+/// that says what the hardware sounds like. It lives here, not in
+/// `crate::audio`, because boost is not purely a sound.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Induction {
     /// No compressor: no whistle, no surge, nothing between the firings.
     NaturallyAspirated,
     /// A turbocharger. The shaft, blade count, compressor work, surge state,
     /// blow-off flow and wastegate movement that drive the sound all come
-    /// from the block's own [`ForcedInduction`] each frame — see
-    /// `docs/TURBO_PLAN.md`'s TB6 — so this only carries what is heard.
+    /// from the block's own [`ForcedInduction`] each frame, so this
+    /// only carries what is heard.
     Turbocharged {
         /// What the shaft is heard as.
         voice: TurboVoicing,

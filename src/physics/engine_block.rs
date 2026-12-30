@@ -651,7 +651,7 @@ impl FiringOrder {
     /// rob the other's scavenging window. Walking the bank's own firing
     /// order and dealing cylinders alternately into the two groups puts
     /// every adjacent pair on opposite scrolls, whatever the physical
-    /// cylinder numbering happens to be. See `docs/TURBO_PLAN.md`'s TB5.
+    /// cylinder numbering happens to be.
     pub fn twin_scroll_groups(&self, bank: u8) -> [Vec<usize>; 2] {
         let mut on_bank: Vec<usize> = self
             .cylinders
@@ -1373,10 +1373,9 @@ impl ExhaustManifold {
 /// One turbocharger and the exhaust banks whose flux drives it.
 ///
 /// Most boosted engines carry exactly one of these, its `banks` covering
-/// every bank in the block — the single shared shaft TB3 and TB4 built and
-/// tested against. Giving a V-engine one turbo per bank
-/// (`docs/TURBO_PLAN.md`'s TB5) is a second, independent unit with its own
-/// single-bank `banks` instead of a change to this one's shape.
+/// every bank in the block: a single shared shaft. Giving a V-engine one
+/// turbo per bank is a second, independent unit with its own single-bank
+/// `banks` instead of a change to this one's shape.
 #[derive(Debug, Clone)]
 pub struct ForcedInductionUnit {
     /// The compressor, turbine, shaft and any wastegate/BOV/boost control.
@@ -1396,8 +1395,8 @@ pub struct ForcedInductionUnit {
     ///
     /// A sequential or small-feeds-a-large-one layout is two units on the
     /// same `banks`: a primary with `activation: None` and a secondary whose
-    /// valve brings it online past a threshold — see `docs/TURBO_PLAN.md`'s
-    /// TB5. [`EngineBlock::update_manifolds`] feeds the valve's own open
+    /// valve brings it online past a threshold.
+    /// [`EngineBlock::update_manifolds`] feeds the valve's own open
     /// fraction to [`crate::physics::intake::ForcedInduction::advance_exhaust`]
     /// as its turbine's effective nozzle area fraction, so a shut valve
     /// really is a zero-area nozzle — no flow, no power — rather than one
@@ -1647,10 +1646,9 @@ pub struct EngineBlock {
     overrun_air: f64,
     /// Engine control unit: fuelling, timing, knock retard, limiters, and cylinder health.
     pub ecu: EngineControlUnit,
-    /// Real turbocharger hardware, if this engine is boosted — see
-    /// `docs/TURBO_PLAN.md`'s TB3. Empty leaves the intake and exhaust paths
-    /// exactly as an atmospheric engine's. More than one unit is a per-bank
-    /// turbo layout — see [`ForcedInductionUnit`] and TB5.
+    /// Real turbocharger hardware, if this engine is boosted. Empty leaves the
+    /// intake and exhaust paths exactly as an atmospheric engine's. More than
+    /// one unit is a per-bank turbo layout — see [`ForcedInductionUnit`].
     pub forced_induction: Vec<ForcedInductionUnit>,
     /// Net gas the cylinders have handed to the exhaust manifolds [kg].
     ///
@@ -1796,7 +1794,7 @@ impl EngineBlock {
     /// cylinders. A twin-scroll manifold is physically two smaller
     /// collectors merging at the wheel, not one bank's full collector
     /// wearing a different label, and a smaller lumped volume genuinely
-    /// resonates differently — see `docs/TURBO_PLAN.md`'s TB5. With two
+    /// resonates differently. With two
     /// banks each bank's collector already is that divided size, so
     /// nothing is rebuilt; the flag only changes how
     /// [`EngineBlock::update_manifolds`] feeds the turbine.
@@ -3321,7 +3319,7 @@ impl EngineBlock {
     /// naturally aspirated engine — both ask "how much of a full atmospheric
     /// charge did the cylinder trap" — and the two will diverge once a
     /// compressor can push this past 1 while a restrictive port still caps
-    /// volumetric efficiency; see `TURBO_PLAN.md`.
+    /// volumetric efficiency.
     pub fn load_fraction(&self) -> f64 {
         self.trapped_mass_ratio().clamp(0.0, 1.5)
     }

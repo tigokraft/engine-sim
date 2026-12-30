@@ -7,8 +7,6 @@
 //! than fitted, because the interesting behaviour is at the edges. Turbine
 //! maps are far flatter than compressor maps — flow saturates as it
 //! chokes — so fewer points suffice, but the representation is the same.
-//!
-//! See `docs/TURBO_PLAN.md`'s TB2.
 
 use std::f64::consts::PI;
 
@@ -440,7 +438,7 @@ impl TurboShaft {
     /// lookup, without needing a second map evaluation. This is the one
     /// mechanism [`ForcedInductionUnit::activation`](crate::physics::engine_block::ForcedInductionUnit::activation)'s
     /// sequential changeover and a variable-geometry turbine's vanes both
-    /// drive — see `docs/TURBO_PLAN.md`'s TB5.
+    /// drive.
     pub fn advance(
         &mut self,
         dt: f64,
@@ -488,8 +486,7 @@ impl TurboShaft {
     /// throws away; the same reasoning applies across two inlets held
     /// simultaneously apart in separate scrolls as it does across one
     /// inlet's own time history, and is the entire acoustic point of
-    /// dividing the manifold in the first place — see
-    /// `docs/TURBO_PLAN.md`'s TB5.
+    /// dividing the manifold in the first place.
     pub fn advance_scrolls(
         &mut self,
         dt: f64,
@@ -541,7 +538,7 @@ impl TurboShaft {
 
 /// Where a wastegate's bypassed flow ends up.
 ///
-/// See `docs/TURBO_PLAN.md`'s TB4: the two fitments sound entirely
+/// The two fitments sound entirely
 /// different, because they are entirely different acoustic paths, not a
 /// voicing choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,7 +653,7 @@ impl BoostController {
 /// Variable turbine geometry: moving nozzle vanes, so the effective throat
 /// area [`TurboShaft::advance`] and [`TurboShaft::advance_scrolls`] take as
 /// `area_fraction` becomes a controlled variable instead of a fixed
-/// fitment's constant `1.0` — see `docs/TURBO_PLAN.md`'s TB5.
+/// fitment's constant `1.0`.
 ///
 /// Closing the vanes at a given exhaust manifold pressure passes strictly
 /// less flow and less power than fully open, the same as any nozzle

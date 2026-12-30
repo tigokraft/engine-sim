@@ -168,8 +168,7 @@ impl CompressorMap {
     ///
     /// Blade count is a property of the physical wheel the map was measured
     /// on, not a voicing choice — it is what turns a solved shaft speed into
-    /// the compressor's true blade-pass frequency. See `docs/TURBO_PLAN.md`'s
-    /// TB6.
+    /// the compressor's true blade-pass frequency.
     ///
     /// Panics if fewer than two lines are given — a single speed line cannot
     /// be interpolated in the speed direction at all.

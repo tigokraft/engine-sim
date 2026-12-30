@@ -1312,8 +1312,7 @@ impl EngineControlUnit {
 }
 
 /// A discrete two-state exhaust valve that brings a second turbocharger
-/// online, for a sequential or small-feeds-a-large-one layout — see
-/// `docs/TURBO_PLAN.md`'s TB5.
+/// online, for a sequential or small-feeds-a-large-one layout.
 ///
 /// Hysteresis between `open_above` and `close_below` keeps it from chattering
 /// right at the threshold, and the first-order actuator lag (the same shape
