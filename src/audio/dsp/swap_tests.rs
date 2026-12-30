@@ -389,7 +389,8 @@ fn a_place_sent_during_a_move_waits_for_it() {
 }
 
 /// Three places sent on while one is on its way or being moved to: whichever
-/// had to wait, the newest is the one that counts.
+/// had to wait, the newest is the one that counts. One picked while muted and
+/// thought better of is never heard.
 #[test]
 fn the_last_of_the_places_sent_is_the_one_in_force() {
     let held = Held::idling();
@@ -431,10 +432,15 @@ fn the_last_of_the_places_sent_is_the_one_in_force() {
             sender.send(config).unwrap();
             sender.service();
         }
-        // Three moves of up to 55 buffers.
+        // Room for three moves of up to 55 buffers.
         for _ in 0..200 {
             callback(&mut synth);
             sender.service();
+            let now = &synth.config().listening;
+            assert!(
+                !muted || *now == held.config.listening || *now == garage.listening,
+                "heard from {now:?}"
+            );
         }
         assert!(!synth.swapping());
         assert_eq!(synth.config().listening, garage.listening, "muted {muted}");
