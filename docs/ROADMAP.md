@@ -13,6 +13,7 @@ Planned, not started. The order here is not the build order.
 - Free header layouts, with exhausts in their own files that fit any engine.
 - Compiling a whole engine in the app, over speed and throttle, with progress and a time estimate. The command line compiles one point at a time.
 - Quick preview for rear exhaust changes: solve again only what is behind the catalysts. It comes after whole-engine compile and needs room for it in the compiled file.
+- Reopen the sound device after it is lost. Today only loading another engine tries again.
 
 ## Engines
 
