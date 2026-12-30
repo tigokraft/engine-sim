@@ -1,4 +1,5 @@
-//! The test bench window: engine picker and buttons, rev counter, pedal and readouts.
+//! The test bench window: engine picker and buttons, rev counter, pedal and
+//! readouts, with the Engine tab in place of the graphs when it is chosen.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,12 +10,12 @@ use eframe::egui::{self, Align, ColorImage, Key, Layout, Pos2, Rect, RichText, U
 use engine_bench::live;
 use rust_engine_sim::audio::listening::AcousticEnvironment;
 use rust_engine_sim::audio::AudioScope;
-use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::physics::vehicle::Gear;
 use rust_engine_sim::session::Session;
 use rust_engine_sim::ui::spectrum::SpectrumAnalyzer;
 use rust_engine_sim::ui::telemetry::{AudioHealth, Command, SimEvent, Telemetry};
 
+use crate::engine_tab::{EngineList, EngineTab};
 use crate::{controls, graphs, tach, throttle, Options};
 
 /// Redraw interval, so the engine is read about 30 times a second.
@@ -28,38 +29,45 @@ struct Shot {
     requested: bool,
 }
 
+/// What the middle of the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Bench,
+    Engine,
+}
+
 /// The window. Owns the running session; closing the window stops it.
 pub struct Bench {
     session: Session,
-    presets: Vec<&'static str>,
+    engines: EngineList,
+    tab: Tab,
+    engine_tab: EngineTab,
     environments: Vec<String>,
     telemetry: Telemetry,
     audio_status: String,
+    /// Why the last engine asked for does not run, until another is asked for.
+    engine_error: Option<String>,
     /// The tap on the rendered sound, once a stream has opened.
     scope: Option<AudioScope>,
     /// Spectrum of the tapped sound.
     analyzer: SpectrumAnalyzer,
     /// Pedal position this window is driving, 0..=1.
     pedal: f64,
-    /// Last pedal position sent to the engine.
-    sent: f64,
+    /// What the engine knows of it.
+    told: live::Pedal,
     hold: bool,
-    /// Whether the engine list was open at the end of the last frame. The keys
-    /// stand down while it is, because the list owns the keyboard then.
-    picker_open: bool,
     shot: Option<Shot>,
+    /// Whether this run is for a picture: it closes by itself and never asks.
+    screenshot: bool,
     /// Set when the picture could not be saved; read after the window closes.
     failure: Arc<Mutex<Option<String>>>,
 }
 
 impl Bench {
     pub fn new(session: Session, options: Options, failure: Arc<Mutex<Option<String>>>) -> Self {
-        let presets = EnginePreset::catalogue()
-            .iter()
-            .map(|preset| preset.name)
-            .collect();
         let environments = AcousticEnvironment::available();
         let after = Duration::from_secs_f64(options.after);
+        let screenshot = options.screenshot.is_some();
         let shot = options.screenshot.map(|path| Shot {
             path,
             after,
@@ -70,22 +78,34 @@ impl Bench {
         let pinned = options.throttle;
         Self {
             session,
-            presets,
+            engines: EngineList::new(),
+            tab: options.tab,
+            engine_tab: EngineTab::default(),
             environments,
             telemetry: Telemetry::default(),
             audio_status: "audio: starting".to_string(),
+            engine_error: None,
             scope: None,
             analyzer: SpectrumAnalyzer::default(),
             pedal: pinned.unwrap_or(0.0),
-            sent: 0.0,
+            told: live::Pedal::default(),
             hold: pinned.is_some(),
-            picker_open: false,
             shot,
+            screenshot,
             failure,
         }
     }
 
-    fn send(&self, command: Command) {
+    fn send(&mut self, command: Command) {
+        if matches!(
+            command,
+            Command::LoadEngine(_)
+                | Command::SelectPreset(_)
+                | Command::SelectAcousticEnvironment(_)
+        ) {
+            self.told.engine_changed();
+            self.engine_error = None;
+        }
         // Fails only once the simulation thread has gone, which is at shutdown.
         let _ = self.session.commands().send(command);
     }
@@ -104,7 +124,11 @@ impl Bench {
                     self.analyzer.reset();
                     format!("audio: off ({reason})")
                 }
-                SimEvent::EngineFailed(reason) => format!("engine failed: {reason}"),
+                SimEvent::EngineFailed(reason) => {
+                    self.engine_error = Some(format!("engine failed: {reason}"));
+                    self.told.engine_changed();
+                    continue;
+                }
                 SimEvent::Stopped => {
                     self.scope = None;
                     self.analyzer.reset();
@@ -143,59 +167,74 @@ impl Bench {
         }
     }
 
-    fn send_pedal(&mut self) {
-        if self.pedal != self.sent {
-            self.send(Command::SetThrottle(self.pedal));
-            self.sent = self.pedal;
+    /// The command that runs the file at `path`; why it cannot run is shown.
+    fn load(&mut self, path: &Path) -> Option<Command> {
+        match self.engines.load(path) {
+            Ok(command) => Some(command),
+            Err(why) => {
+                self.engine_error = Some(why);
+                None
+            }
+        }
+    }
+
+    /// Keeps the window open to ask, if it is closing on unsaved changes.
+    fn ask_before_closing(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.engine_tab.holds_close(self.screenshot)
+        {
+            // The file asked about is behind the question.
+            self.tab = Tab::Engine;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Closed from the task bar, it may be out of sight.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 }
 
 impl eframe::App for Bench {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Here because `ui` is not called for a window out of sight.
+        self.ask_before_closing(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.session.read_telemetry(&mut self.telemetry);
         self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
         self.analyzer.update(self.scope.as_mut(), dt as f32);
+        let list_open = egui::Popup::is_any_open(ui.ctx()) || self.engine_tab.asking();
         let Keys {
             pedal: pedal_key,
             mut commands,
             step,
-        } = keys(ui.ctx(), self.picker_open);
+        } = keys(ui.ctx(), list_open);
         if pedal_key || !self.hold {
             self.pedal = throttle::ramp(self.pedal, dt, pedal_key);
         }
+        let mut wanted = None;
         if step != 0 {
-            if let Some(index) =
-                controls::step_index(self.telemetry.preset, step, self.presets.len())
-            {
-                commands.push(Command::SelectPreset(index));
-            }
+            wanted = self.engines.step(step, &self.telemetry.preset_name);
         }
-        let mut picker_now = false;
 
         let telemetry = &self.telemetry;
-        let presets = &self.presets;
+        let engines = &mut self.engines;
+        let mut tab = self.tab;
         let environments = &self.environments;
         let audio_status = &self.audio_status;
+        let engine_error = &self.engine_error;
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
-                let mut chosen = telemetry.preset;
-                let picker = egui::ComboBox::from_id_salt("engine")
-                    .width(200.0)
-                    .selected_text(telemetry.preset_name.as_str())
-                    .show_ui(ui, |ui| {
-                        for (index, name) in presets.iter().enumerate() {
-                            ui.selectable_value(&mut chosen, index, *name);
-                        }
-                    });
-                picker_now = egui::ComboBox::is_open(ui.ctx(), picker.response.id);
-                if chosen != telemetry.preset {
-                    commands.push(Command::SelectPreset(chosen));
+                ui.selectable_value(&mut tab, Tab::Bench, "Bench");
+                ui.selectable_value(&mut tab, Tab::Engine, "Engine");
+                ui.separator();
+                if let Some(path) = engines.bench_picker(ui, &telemetry.preset_name) {
+                    wanted = Some(path);
                 }
                 let mut chosen_env = telemetry.acoustic_environment.clone();
-                let env_picker = egui::ComboBox::from_id_salt("environment")
+                egui::ComboBox::from_id_salt("environment")
                     .width(110.0)
                     .selected_text(telemetry.acoustic_environment.as_str())
                     .show_ui(ui, |ui| {
@@ -203,7 +242,6 @@ impl eframe::App for Bench {
                             ui.selectable_value(&mut chosen_env, name.clone(), name.as_str());
                         }
                     });
-                picker_now |= egui::ComboBox::is_open(ui.ctx(), env_picker.response.id);
                 if chosen_env != telemetry.acoustic_environment {
                     commands.push(Command::SelectAcousticEnvironment(chosen_env));
                 }
@@ -227,7 +265,16 @@ impl eframe::App for Bench {
                 egui::Label::new(RichText::new(telemetry.preset_note.as_str()).small()).truncate(),
             )
             .on_hover_text(telemetry.preset_note.as_str());
+            if let Some(why) = engine_error {
+                let red = ui.visuals().error_fg_color;
+                let line = RichText::new(why.replace('\n', " ")).color(red);
+                ui.add(egui::Label::new(line).truncate()).on_hover_text(why);
+            }
         });
+        if tab != self.tab {
+            self.engine_tab.commit();
+            self.tab = tab;
+        }
 
         let mut set = None;
         let pedal = self.pedal;
@@ -241,15 +288,34 @@ impl eframe::App for Bench {
             .exact_size(280.0)
             .show(ui, |ui| readouts(ui, telemetry, &mut commands));
         let analyzer = &self.analyzer;
-        egui::CentralPanel::default().show(ui, |ui| centre(ui, telemetry, analyzer));
+        let engine_tab = &mut self.engine_tab;
+        let screenshot = self.screenshot;
+        egui::CentralPanel::default().show(ui, |ui| match tab {
+            Tab::Bench => centre(ui, telemetry, analyzer),
+            Tab::Engine => {
+                let running = &telemetry.preset_name;
+                engine_tab.show(ui, engines, running, screenshot, &mut commands);
+            }
+        });
+        let close = engine_tab.question(ui.ctx(), engines);
 
         if let Some(position) = set {
             self.pedal = position;
         }
-        self.picker_open = picker_now;
-        self.send_pedal();
+        if let Some(path) = wanted {
+            commands.extend(self.load(&path));
+        }
         for command in commands {
             self.send(command);
+        }
+        // After the commands, so that an engine asked for now is told too.
+        if let Some(command) = self.told.next(self.pedal) {
+            self.send(command);
+        }
+        // Again, for what was typed in the very frame the window is closed.
+        self.ask_before_closing(ui.ctx());
+        if close {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ui.ctx().request_repaint_after(FRAME);
     }

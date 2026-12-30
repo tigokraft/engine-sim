@@ -2,6 +2,7 @@
 
 mod bench;
 mod controls;
+mod engine_tab;
 mod graphs;
 mod tach;
 mod throttle;
@@ -21,6 +22,8 @@ pub struct Options {
     pub after: f64,
     /// Pedal position held while the picture is taken.
     pub throttle: Option<f64>,
+    /// The tab the window opens on.
+    pub tab: bench::Tab,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Options> {
@@ -28,6 +31,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Options>
         screenshot: None,
         after: 4.0,
         throttle: None,
+        tab: bench::Tab::Bench,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -46,6 +50,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Options>
                     .context("--throttle takes a position from 0 to 1")?;
                 ensure!((0.0..=1.0).contains(&position), "--throttle takes 0 to 1");
                 options.throttle = Some(position);
+            }
+            "--tab" => {
+                options.tab = match next_value(&mut args, &flag)?.as_str() {
+                    "bench" => bench::Tab::Bench,
+                    "engine" => bench::Tab::Engine,
+                    other => bail!("--tab takes bench or engine, not {other}"),
+                };
             }
             other => bail!("unknown argument {other}"),
         }
