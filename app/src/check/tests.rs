@@ -99,8 +99,9 @@ fn a_key_the_simulator_never_reads_warns_and_still_runs() {
 
 #[test]
 fn a_refusal_between_parts_keeps_the_simulators_path() {
-    let closed = edited("outlet_diameter = 0.063", "outlet_diameter = 1e-9");
-    assert_eq!(wrong_at(&closed), ["exhaust.collector.outlet_diameter"]);
+    // Only the simulator counts the silencers the link is to come after.
+    let behind = edited("after_silencers = 2", "after_silencers = 99");
+    assert_eq!(wrong_at(&behind), ["exhaust.crossover.after_silencers"]);
 }
 
 /// The S65 with `to` for its combustion type: its report.
