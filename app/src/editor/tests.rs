@@ -26,7 +26,6 @@ fn redline(editor: &Editor) -> f64 {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn open_change_undo_redo_save_as_and_drive() {
     let (shipped, own) = folders("thin");
     let file = shipped.join("bmw_s65.toml");
@@ -73,7 +72,6 @@ fn open_change_undo_redo_save_as_and_drive() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_draft_with_a_problem_is_kept_and_does_not_drive() {
     let (shipped, own) = folders("draft");
     let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
@@ -96,7 +94,6 @@ fn a_draft_with_a_problem_is_kept_and_does_not_drive() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn undo_goes_back_past_a_save_as_and_shows_as_unsaved() {
     let (shipped, own) = folders("undo");
     let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
@@ -122,7 +119,6 @@ fn undo_goes_back_past_a_save_as_and_shows_as_unsaved() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_failed_save_as_changes_nothing() {
     let (shipped, _) = folders("failed");
     let file = shipped.join("bmw_s65.toml");
@@ -147,7 +143,6 @@ fn a_failed_save_as_changes_nothing() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_name_with_a_quote_and_a_backslash_is_saved_as_it_is() {
     let (shipped, own) = folders("quoted");
     let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
@@ -172,7 +167,6 @@ fn draft(editor: &mut Editor, value: &str) {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_save_takes_what_was_just_typed() {
     let (mut editor, shipped, own) = opened("typed-save");
     draft(&mut editor, "7500");
@@ -190,7 +184,6 @@ fn a_save_takes_what_was_just_typed() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn undo_takes_back_what_was_just_typed() {
     let (mut editor, _, _) = opened("typed-undo");
     editor
@@ -208,7 +201,6 @@ fn undo_takes_back_what_was_just_typed() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn what_was_just_typed_ends_the_redo() {
     let (mut editor, _, _) = opened("typed-redo");
     editor
@@ -222,7 +214,6 @@ fn what_was_just_typed_ends_the_redo() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn an_edit_leaves_what_is_being_typed_alone() {
     let (mut editor, _, _) = opened("typed-edit");
     draft(&mut editor, "7500");
@@ -235,7 +226,6 @@ fn an_edit_leaves_what_is_being_typed_alone() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_failed_save_as_keeps_what_was_just_typed() {
     let (mut editor, shipped, _) = opened("typed-failed");
     let file = editor.path.clone();
@@ -253,7 +243,6 @@ fn a_failed_save_as_keeps_what_was_just_typed() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_draft_that_is_no_value_is_dropped_on_save() {
     let (mut editor, shipped, own) = opened("typed-junk");
     draft(&mut editor, "abc");
