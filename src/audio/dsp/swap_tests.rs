@@ -448,6 +448,45 @@ fn the_last_of_the_places_sent_is_the_one_in_force() {
     }
 }
 
+/// With the feeding thread held up, nobody takes the place left. A second move
+/// would leave another with no room to go back, to be freed in the callback.
+#[test]
+fn a_move_waits_until_the_place_left_is_taken_back() {
+    let held = Held::idling();
+    let mut trackside = held.config.clone();
+    trackside.listening.position = ListeningPosition::Trackside;
+    let mut garage = held.config.clone();
+    garage.listening.environment = "garage".parse().unwrap();
+
+    let mut synth = held.synth("asphalt", ListeningPosition::Beside);
+    let (mut sender, mut receiver) = place_queues(&synth);
+    let mut out = vec![0.0; FRAMES * 2];
+    synth.set_snapshot(&held.snapshot);
+    synth.render(&mut out, 2);
+    let mut callback = |synth: &mut EngineSynth| {
+        allocator_calls(|| {
+            receiver.service(synth);
+            synth.render(&mut out, 2);
+        })
+    };
+
+    sender.send(&trackside).unwrap();
+    let mut calls = callback(&mut synth);
+    sender.send(&garage).unwrap();
+    // Room for two moves of up to 55 buffers.
+    for _ in 0..150 {
+        calls += callback(&mut synth);
+    }
+    assert_eq!(calls, 0, "the callback used the allocator");
+    for _ in 0..150 {
+        sender.service();
+        calls += callback(&mut synth);
+    }
+    assert_eq!(calls, 0, "the callback used the allocator");
+    assert_eq!(synth.config().listening, garage.listening);
+    assert!(!synth.swapping());
+}
+
 /// The session's configuration says 48 kHz whatever the device runs at: a
 /// place built for that would put every delay and filter out.
 #[test]
