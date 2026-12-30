@@ -1005,7 +1005,7 @@ More threads can be slower than 1.
 
 More threads help with one point. For many points, run several compiles with one
 thread each, side by side. On a Ryzen 3600, 5 at once took almost the same time
-each as one alone.
+each as one alone, measured with the S65 draft at 4100 rpm.
 
 Hear it beside the same point solved, through the same sound chain at one gain:
 
