@@ -493,13 +493,10 @@ impl GasEngine {
         self.exhaust.network.set_threads(threads);
     }
 
-    /// The threads the networks are solved on, the fewer if they differ; see
-    /// [`GasNetwork::threads`].
+    /// The threads the engine is solved on, the calling one and every helper
+    /// running: 1 before the first substep. See [`GasNetwork::helpers`].
     pub fn threads(&self) -> usize {
-        self.intake
-            .network
-            .threads()
-            .min(self.exhaust.network.threads())
+        1 + self.intake.network.helpers() + self.exhaust.network.helpers()
     }
 
     /// Intake mouth `mouth` as of the last sample.

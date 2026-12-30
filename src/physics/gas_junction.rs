@@ -540,13 +540,10 @@ impl GasNetwork {
         std::mem::swap(&mut self.team.crew, &mut other.team.crew);
     }
 
-    /// The threads that step the network: what was asked for until the first
-    /// substep starts the helpers, and then as many as the system gave.
-    pub fn threads(&self) -> usize {
-        self.team
-            .crew
-            .as_ref()
-            .map_or(self.team.threads, Crew::threads)
+    /// The helpers running for this network: none until its first substep
+    /// starts them, and then as many as the system gave.
+    pub fn helpers(&self) -> usize {
+        self.team.crew.as_ref().map_or(0, |crew| crew.threads() - 1)
     }
 
     /// Shares the network out among the threads.
