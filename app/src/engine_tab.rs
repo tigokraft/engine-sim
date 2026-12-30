@@ -334,7 +334,7 @@ impl EngineTab {
         // A bar of its own width, as a floating one covers the units.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         // Each on its own, so that each is its own undo step.
-        for edit in form::show(ui, &self.rows, &mut editor.drafts) {
+        for edit in form::show(ui, &self.rows, &report.problems, &mut editor.drafts) {
             self.message = editor.edit(&[edit]).err();
         }
     }

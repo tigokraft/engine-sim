@@ -115,7 +115,7 @@ fn window(paths: &[&str]) -> Harness<'static, Vec<Edit>> {
     let shown: Vec<Row> = paths.iter().map(|path| row(&all, path)).collect();
     let mut drafts = Drafts::new();
     Harness::new_ui_state(
-        move |ui, made: &mut Vec<Edit>| made.extend(show(ui, &shown, &mut drafts)),
+        move |ui, made: &mut Vec<Edit>| made.extend(show(ui, &shown, &[], &mut drafts)),
         Vec::new(),
     )
 }
@@ -229,7 +229,7 @@ fn ctrl_z_on_coming_back_does_not_restore_a_committed_value() {
     let mut drafts = Drafts::new();
     let mut window = Harness::new_ui_state(
         move |ui, made: &mut Vec<Edit>| {
-            for edit in show(ui, &shown, &mut drafts) {
+            for edit in show(ui, &shown, &[], &mut drafts) {
                 shown[0].shown = "7500".to_string();
                 made.push(edit);
             }
@@ -283,7 +283,7 @@ fn each_pipe_folds_by_itself_and_is_marked_when_wrong() {
     let mut window = Harness::new_ui_state(
         move |ui, wrong: &mut bool| {
             shown[0].error = wrong.then(|| "too wide".to_string());
-            show(ui, &shown, &mut drafts);
+            show(ui, &shown, &[], &mut drafts);
         },
         false,
     );
@@ -322,7 +322,7 @@ fn fields_share_an_edge_and_the_form_fills_the_panel() {
             .build_ui_state(
                 move |ui, filled: &mut f32| {
                     let available = ui.available_width();
-                    show(ui, &shown, &mut drafts);
+                    show(ui, &shown, &[], &mut drafts);
                     *filled = ui.min_rect().width() / available;
                 },
                 0.0,
@@ -400,4 +400,31 @@ fn a_long_name_is_shortened_from_its_start() {
         shortened("Turbocharger, gain per unit of ratio error", fits),
         "\u{2026}gain per unit of ratio error"
     );
+}
+
+/// Wrong version: only the rows mark the headers, so a key that is missing,
+/// which has no row, leaves every header looking right.
+#[test]
+fn a_missing_key_marks_the_part_and_the_section_it_is_in() {
+    let mut file: toml_edit::DocumentMut = S65.parse().expect("toml");
+    let pipe = file["exhaust"]["primaries"]
+        .as_array_of_tables_mut()
+        .and_then(|list| list.get_mut(1))
+        .expect("a second pipe");
+    pipe.remove("temperature").expect("a temperature");
+    let text = file.to_string();
+    let report = check(&text);
+    let missing = "exhaust.primaries[1].temperature";
+    let shown = rows(&text, &report);
+    assert!(shown.iter().all(|r| r.path.to_string() != missing));
+    assert!(shown.iter().all(|r| r.error.is_none()), "no row says it");
+    let mut drafts = Drafts::new();
+    let mut window = Harness::new_ui(move |ui| {
+        show(ui, &shown, &report.problems, &mut drafts);
+    });
+    window.get_by_label("block");
+    window.get_by_label("exhaust (problem)").click();
+    window.run();
+    window.get_by_label("Header pipe 1");
+    window.get_by_label("Header pipe 2 (problem)");
 }

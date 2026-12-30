@@ -284,8 +284,14 @@ impl Columns {
 /// Draws `rows`, grouped by top table and, in the pipework, by part; each
 /// widget labelled with its name, each error under its row. Returns the edits
 /// made this frame. A typed value is committed when its field loses focus
-/// (Enter does that), not while typing.
-pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
+/// (Enter does that), not while typing. `problems` marks the headers too, as
+/// some, a missing key among them, have no row to say them.
+pub fn show(
+    ui: &mut egui::Ui,
+    rows: &[Row],
+    problems: &[Problem],
+    drafts: &mut Drafts,
+) -> Vec<Edit> {
     let mut made = Vec::new();
     let sections: Vec<&[Row]> = rows
         .chunk_by(|a, b| a.path.segments().first() == b.path.segments().first())
@@ -298,7 +304,8 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
                 continue;
             };
             // A lone section has nothing to be folded away from.
-            header(ui, top, top, section)
+            let under = &section[0].path.segments()[..1];
+            header(ui, top, top, wrong(section, under, problems))
                 .default_open(sections.len() == 1)
                 .show(ui, |ui| {
                     for group in section.chunk_by(|a, b| a.name.part == b.name.part) {
@@ -308,7 +315,8 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
                             fields(ui, group, columns, drafts, &mut made);
                             continue;
                         }
-                        header(ui, &group[0].name.title, &part.to_string(), group)
+                        let marked = wrong(group, part.segments(), problems);
+                        header(ui, &group[0].name.title, &part.to_string(), marked)
                             .show(ui, |ui| fields(ui, group, columns, drafts, &mut made));
                     }
                 });
@@ -317,10 +325,20 @@ pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
     made
 }
 
-/// A folding header, marked where one of its rows has something wrong. `id`
-/// keeps it open or closed whatever its text.
-fn header(ui: &egui::Ui, title: &str, id: &str, rows: &[Row]) -> CollapsingHeader {
-    let text = if rows.iter().any(|row| row.error.is_some()) {
+/// Whether one of `rows` has something wrong, or a problem lies `under` the
+/// header they are folded into.
+fn wrong(rows: &[Row], under: &[Seg], problems: &[Problem]) -> bool {
+    let under = |problem: &Problem| {
+        let path = problem.path.as_ref();
+        path.is_some_and(|path| path.segments().starts_with(under))
+    };
+    rows.iter().any(|row| row.error.is_some()) || problems.iter().any(under)
+}
+
+/// A folding header, marked where `wrong`. `id` keeps it open or closed
+/// whatever its text.
+fn header(ui: &egui::Ui, title: &str, id: &str, wrong: bool) -> CollapsingHeader {
+    let text = if wrong {
         RichText::new(format!("{title} (problem)")).color(ui.visuals().error_fg_color)
     } else {
         RichText::new(title)
