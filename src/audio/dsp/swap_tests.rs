@@ -269,8 +269,9 @@ fn a_move_to_a_louder_place_fades_out_and_slowly_in() {
     }
 }
 
-/// Sound from 7.5 m takes 22 ms to arrive. Faded in before it has, it comes as
-/// a step: nine times the steady ones when measured without the silence.
+/// Without any fade the exchange makes a step nine times the steady ones. The
+/// silence itself is checked by
+/// [`a_move_to_a_louder_place_fades_out_and_slowly_in`].
 #[test]
 fn a_move_away_makes_no_step_the_places_do_not() {
     let held = Held::at(8000.0, 1.0);
