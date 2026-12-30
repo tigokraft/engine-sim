@@ -50,8 +50,12 @@ pub struct Document {
 }
 
 impl Document {
-    /// Takes `text` as saved. Refuses what is not TOML.
-    pub fn open(text: String) -> Result<Self, String> {
+    /// Takes `text`, without its byte order mark, as saved. Refuses what is
+    /// not TOML.
+    pub fn open(mut text: String) -> Result<Self, String> {
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
         text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
         Ok(Self {
             saved: text.clone(),

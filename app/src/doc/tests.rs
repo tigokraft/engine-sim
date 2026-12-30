@@ -288,7 +288,6 @@ fn a_file_with_crlf_line_ends_keeps_them() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_byte_order_mark_is_dropped_on_open() {
     let doc = open("\u{feff}a = 1\n");
     assert_eq!(doc.text(), "a = 1\n");
