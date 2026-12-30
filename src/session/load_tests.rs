@@ -223,7 +223,6 @@ fn a_dead_solver_is_reported_once_and_the_engine_kept() {
 /// The speed a bore of a kilometre gives is caught before the block is asked
 /// to turn through it, which would take for ever.
 #[test]
-#[ignore = "piece: limits"]
 fn an_engine_that_runs_away_is_dropped_for_the_one_before() {
     // Not dropped if this fails: that would wait for the thread that hangs.
     let session = ManuallyDrop::new(Session::start().expect("the thread starts"));
@@ -241,7 +240,6 @@ fn an_engine_that_runs_away_is_dropped_for_the_one_before() {
 
 /// Not 1e9 rpm: the drag at that speed brings it to a stop in one frame.
 #[test]
-#[ignore = "piece: limits"]
 fn a_frame_that_starts_too_fast_is_an_error() {
     let choice = Choice {
         preset: s65(),
@@ -258,7 +256,6 @@ fn a_frame_that_starts_too_fast_is_an_error() {
 }
 
 #[test]
-#[ignore = "piece: limits"]
 fn a_speed_or_torque_that_is_no_number_is_a_failure() {
     assert!(healthy(3000.0, 200.0));
     // Standing still, and braking.
