@@ -1,4 +1,6 @@
+use eframe::egui::accesskit::Role;
 use eframe::egui::{self, vec2, Event, Modifiers, PointerButton, Pos2};
+use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
 use super::*;
@@ -39,7 +41,13 @@ fn window() -> Shown {
     let mut window = Harness::builder()
         .with_size(egui::vec2(960.0, 640.0))
         .build_ui_state(
-            |ui, w: &mut Window| w.tab.show(ui, &w.telemetry, &mut w.commands),
+            |ui, w: &mut Window| {
+                egui::Panel::right("readouts")
+                    .exact_size(280.0)
+                    .show(ui, |ui| w.tab.panel(ui, &w.telemetry, &mut w.commands));
+                egui::CentralPanel::default()
+                    .show(ui, |ui| w.tab.show(ui, &w.telemetry, &mut w.commands));
+            },
             state,
         );
     window.run();
@@ -117,4 +125,125 @@ fn a_drag_sends_one_command_and_the_marker_stays() {
     // The telemetry is still the old one.
     window.run_steps(3);
     near(shown(&window), [2.9, 1.5, 1.2]);
+}
+
+/// Takes the listener as heard from `point` under the name `position`.
+fn hear(window: &mut Shown, position: ListeningPosition, point: [f32; 3]) {
+    let heard = window.state_mut().telemetry.heard.as_mut().expect("heard");
+    (heard.position, heard.point) = (position, point);
+    window.run();
+}
+
+/// Wrong version: a refused place stays on the screen as if it were heard,
+/// with nothing said.
+#[test]
+fn a_refused_place_is_given_up_with_the_reason_shown() {
+    let mut window = window();
+    drag(&mut window, [1.9, -0.5, 1.2], [1.0, 2.0]);
+    let why = "cannot listen there";
+    window.state_mut().tab.refused(why.to_string());
+    window.run();
+    window.get_by_label(why);
+    near(shown(&window), [1.9, -0.5, 1.2]);
+    // A new place heard ends the matter.
+    hear(&mut window, ListeningPosition::Trackside, [7.5, 0.0, 1.2]);
+    assert!(window.query_by_label(why).is_none());
+}
+
+/// Wrong version: the driver is offered in the open, or the places outside are
+/// offered in a car, or nothing warns of a place inside the bodywork.
+#[test]
+fn the_places_offered_and_the_warning_follow_the_car() {
+    let inside = "The car is not modelled from inside.";
+    let mut window = window();
+    assert!(window.query_by_label("Driver").is_none());
+    assert!(window.query_by_label(inside).is_none());
+    window.get_by_label("Beside");
+    hear(
+        &mut window,
+        ListeningPosition::Custom([0.0, 0.0, 0.6]),
+        [0.0, 0.0, 0.6],
+    );
+    window.get_by_label(inside);
+    window
+        .state_mut()
+        .telemetry
+        .heard
+        .as_mut()
+        .expect("heard")
+        .cabin = true;
+    window.run();
+    assert!(window.query_by_label(inside).is_none());
+    assert!(window.query_by_label("Beside").is_none());
+    window.get_by_label("Automatic");
+    window.get_by_label("Driver").click();
+    window.run();
+    let driver = Command::SetListeningPosition(Some(ListeningPosition::Driver));
+    assert_eq!(window.state().commands, [driver]);
+}
+
+/// Wrong version: the 0.5 m rule is left to the simulation, or is measured
+/// from the middle of the head and not from the nearer ear.
+#[test]
+fn a_place_too_near_a_mouth_is_not_asked_for() {
+    let why = "Too close to a tailpipe or the intake. Stay 0.5 m away.";
+    let start = [1.9, -2.0, 0.5];
+    let mut window = window();
+    hear(&mut window, ListeningPosition::Beside, start);
+    // The mouth is at x = 0. The nearer ear ends 0.31 m from it, then 0.46 m
+    // with the head 0.55 m from it.
+    for x in [0.4, 0.55] {
+        drag(&mut window, start, [x - start[0], 0.0]);
+        assert_eq!(window.state().commands, [], "at x = {x}");
+        window.get_by_label(why);
+        near(shown(&window), start);
+    }
+    drag(&mut window, start, [0.7 - start[0], 0.0]);
+    let commands = &window.state().commands;
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    near(moved_to(&commands[0]), [0.7, -2.0, 0.5]);
+    assert!(window.query_by_label(why).is_none());
+}
+
+/// Wrong version: a typed value is put on a step or kept inside the walls as a
+/// dragged one is, or is sent at every letter.
+#[test]
+fn a_typed_value_is_sent_as_typed_once_the_field_is_left() {
+    let mut window = window();
+    window
+        .get_by_role_and_label(Role::TextInput, "X, right")
+        .focus();
+    window.run();
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(Event::Text("2.337".to_string()));
+    window.run();
+    assert_eq!(window.state().commands, []);
+    window.key_press(egui::Key::Enter);
+    window.run();
+    let commands = &window.state().commands;
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(moved_to(&commands[0]), [2.337, -0.5, 1.2]);
+}
+
+/// Wrong version: Automatic waits for a place the telemetry never names, or a
+/// place asked for in one room is still held in the next.
+#[test]
+fn a_held_place_gives_way_to_automatic_and_to_a_new_room() {
+    let mut window = window();
+    hear(&mut window, ListeningPosition::Trackside, [7.5, 0.0, 1.2]);
+    window.get_by_label("Automatic").click();
+    window.run();
+    assert_eq!(
+        window.state().commands,
+        [Command::SetListeningPosition(None)]
+    );
+    hear(&mut window, ListeningPosition::Beside, [1.9, -0.5, 1.2]);
+    near(shown(&window), [1.9, -0.5, 1.2]);
+
+    window.state_mut().commands.clear();
+    drag(&mut window, [1.9, -0.5, 1.2], [1.0, 2.0]);
+    near(shown(&window), [2.9, 1.5, 1.2]);
+    window.state_mut().telemetry.acoustic_environment = "garage".to_string();
+    window.run();
+    near(shown(&window), [1.9, -0.5, 1.2]);
 }

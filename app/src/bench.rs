@@ -308,12 +308,15 @@ impl eframe::App for Bench {
             .show(ui, |ui| {
                 set = throttle::show(ui, pedal, telemetry.throttle, hold);
             });
+        let room_tab = &mut self.room_tab;
         egui::Panel::right("readouts")
             .exact_size(280.0)
-            .show(ui, |ui| readouts(ui, telemetry, &mut commands));
+            .show(ui, |ui| match tab {
+                Tab::Room => room_tab.panel(ui, telemetry, &mut commands),
+                Tab::Bench | Tab::Engine => readouts(ui, telemetry, &mut commands),
+            });
         let analyzer = &self.analyzer;
         let engine_tab = &mut self.engine_tab;
-        let room_tab = &mut self.room_tab;
         let screenshot = self.screenshot;
         egui::CentralPanel::default().show(ui, |ui| match tab {
             Tab::Bench => centre(ui, telemetry, analyzer),
