@@ -1,7 +1,7 @@
 # Gemini
 
 Canonical working agreement: [AGENTS.md](AGENTS.md).
-Implementation roadmap: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+Roadmap: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 The rule below is repeated here in full because it is not optional.
 

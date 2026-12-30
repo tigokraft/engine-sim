@@ -4,20 +4,7 @@ Rust real-time engine simulator: a 0D thermodynamic solver whose output is
 synthesised into audio. `src/physics` solves the cycle, `src/audio` turns it into
 sound, `src/ui` draws it, `src/bench` holds the engine catalogue.
 
-The current plan is [docs/PHYSICS_PLAN.md](docs/PHYSICS_PLAN.md); it comes first where an older plan
-disagrees.
-
-The implementation roadmap lives in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
-Read the stage you are working on before touching code; each stage carries its own
-prompt, file list, formulas and required tests.
-
-How the engine *sounds* is a second, narrower plan:
-[docs/TIMBRE_PLAN.md](docs/TIMBRE_PLAN.md), and what it cannot yet *say* is a
-third: [docs/MECHANISM_PLAN.md](docs/MECHANISM_PLAN.md). Forced induction has
-its own: [docs/TURBO_PLAN.md](docs/TURBO_PLAN.md). Read its **Working method** section
-before any session that touches `src/audio` — it records what is already
-implemented, so it is not rediscovered, and how to diagnose a tonal problem by
-rendering rather than by reading code.
+What is still wanted and what is known to be missing is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Aim and rules
 
