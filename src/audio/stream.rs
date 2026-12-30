@@ -71,7 +71,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::audio::dsp::{EngineSnapshot, EngineSynth, Place, Ramps, SynthConfig, Vantage};
+use crate::audio::dsp::{EngineSnapshot, EngineSynth, Place, SynthConfig};
 use crate::audio::gas_live::{self, GasFeed, GasStats, LiveOptions};
 use crate::physics::engine_block::EngineBlock;
 
@@ -280,7 +280,6 @@ pub(crate) fn place_queues(synth: &EngineSynth) -> (PlaceSender, PlaceReceiver) 
         returning,
         pending: None,
         source_count: synth.propagation().sources.len(),
-        sent: synth.vantage(),
         sample_rate: synth.config().sample_rate,
     };
     (sender, PlaceReceiver { incoming, retired })
@@ -288,15 +287,12 @@ pub(crate) fn place_queues(synth: &EngineSynth) -> (PlaceSender, PlaceReceiver) 
 
 /// The feeding thread's end: builds places, and frees those left.
 pub(crate) struct PlaceSender {
-    outgoing: Producer<(Box<Place>, Ramps)>,
+    outgoing: Producer<Box<Place>>,
     returning: Consumer<Box<Place>>,
     /// The newest place, while the one before it is still on its way.
     pending: Option<Box<Place>>,
     /// How many sources the playing synth has.
     source_count: usize,
-    /// Where the last place sent puts the ears, which is where the next move
-    /// starts from.
-    sent: Vantage,
     sample_rate: f32,
 }
 
@@ -330,19 +326,15 @@ impl PlaceSender {
             return;
         }
         if let Some(place) = self.pending.take() {
-            let to = place.vantage();
-            let ramps = Ramps::between(self.sent, to, self.sample_rate);
             // Cannot fail: there is room, and this is the only producer.
-            if self.outgoing.push((place, ramps)).is_ok() {
-                self.sent = to;
-            }
+            let _ = self.outgoing.push(place);
         }
     }
 }
 
 /// The callback's end. Neither allocates, frees nor waits.
 pub(crate) struct PlaceReceiver {
-    incoming: Consumer<(Box<Place>, Ramps)>,
+    incoming: Consumer<Box<Place>>,
     retired: Producer<Box<Place>>,
 }
 
@@ -362,10 +354,10 @@ impl PlaceReceiver {
         if synth.swapping() {
             return;
         }
-        if let Ok((place, ramps)) = self.incoming.pop() {
+        if let Ok(place) = self.incoming.pop() {
             // Never refused after the checks above. Handed back if it were,
             // because dropping it here would free it.
-            if let Err(place) = synth.request_swap(place, ramps) {
+            if let Err(place) = synth.request_swap(place) {
                 let _ = self.retired.push(place);
             }
         }

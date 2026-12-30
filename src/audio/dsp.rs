@@ -3570,6 +3570,10 @@ pub struct EngineSynth {
 pub(crate) struct Place {
     model: PropagationModel,
     listening: Listening,
+    /// How long its farthest source takes to reach an ear [samples]. Its delay
+    /// lines start empty, so for that long it is kept silent: the sound would
+    /// otherwise arrive as a step.
+    silence: usize,
 }
 
 impl Place {
@@ -3578,42 +3582,6 @@ impl Place {
     pub(crate) fn source_count(&self) -> usize {
         self.model.sources.len()
     }
-
-    /// Where it puts the ears.
-    pub(crate) fn vantage(&self) -> Vantage {
-        Vantage::of(&self.model, &self.listening)
-    }
-}
-
-/// What the ramps between two places depend on.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Vantage {
-    /// From an ear to the nearest tailpipe or intake mouth [m].
-    nearest_mouth: f32,
-    /// From an ear to the farthest source [m].
-    farthest_source: f32,
-    /// Whether the ears are inside the car.
-    cabin: bool,
-}
-
-impl Vantage {
-    fn of(model: &PropagationModel, listening: &Listening) -> Self {
-        let (left, right) = model.listener.ears();
-        let mut vantage = Self {
-            nearest_mouth: f32::INFINITY,
-            farthest_source: 0.0,
-            cabin: listening.environment.is_cabin(),
-        };
-        for source in &model.sources {
-            let at = source.path.aperture.position;
-            let (l, r) = (distance(at, left), distance(at, right));
-            vantage.farthest_source = vantage.farthest_source.max(l.max(r));
-            if is_mouth(&source.name) {
-                vantage.nearest_mouth = vantage.nearest_mouth.min(l.min(r));
-            }
-        }
-        vantage
-    }
 }
 
 /// Whether the source of this name is an opening the engine breathes through.
@@ -3621,44 +3589,13 @@ fn is_mouth(name: &str) -> bool {
     name.starts_with("tailpipe_") || name.starts_with("intake_")
 }
 
-/// How a move between two places is kept from being heard as a click or a jump
-/// [samples].
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Ramps {
-    /// Fading the old place out.
-    out: usize,
-    /// Silent: the new place's delay lines start empty, and the sound of its
-    /// farthest source would otherwise arrive as a step.
-    hold: usize,
-    /// Fading the new place in.
-    back: usize,
-}
+/// Fading out the place left [s].
+const FADE_OUT: f32 = 0.015;
 
-impl Ramps {
-    /// The old place's fade-out [s].
-    const OUT: f32 = 0.015;
-    /// The new place's fade-in [s].
-    const BACK: f32 = 0.030;
-    /// The same into a place that may be much louder [s]: long enough to take
-    /// the headphones off.
-    const BACK_LOUDER: f32 = 0.5;
-
-    pub(crate) fn between(from: Vantage, to: Vantage, sample_rate: f32) -> Self {
-        // Out of the car, nothing stands in the sound's way any more, however
-        // far the mouths are.
-        let louder = to.nearest_mouth < 0.5 * from.nearest_mouth || (from.cabin && !to.cabin);
-        let back = if louder {
-            Self::BACK_LOUDER
-        } else {
-            Self::BACK
-        };
-        Self {
-            out: (Self::OUT * sample_rate) as usize,
-            hold: (to.farthest_source / SPEED_OF_SOUND_AIR * sample_rate).ceil() as usize,
-            back: (back * sample_rate) as usize,
-        }
-    }
-}
+/// Fading in the place gone to [s]. Always this slow: how much louder a place
+/// is depends on its walls and on the way round the car as much as on the
+/// distance, and a jump in level is not to come suddenly on headphones.
+const FADE_IN: f32 = 0.5;
 
 /// A move of the listener as it stands.
 ///
@@ -3669,7 +3606,8 @@ impl Ramps {
 struct Swap {
     incoming: Option<Box<Place>>,
     retired: Option<Box<Place>>,
-    ramps: Ramps,
+    /// The new place's [`Place::silence`].
+    silence: usize,
     /// Samples since the move began.
     at: usize,
     running: bool,
@@ -4241,34 +4179,36 @@ impl EngineSynth {
     /// The place this synth is heard from, to be swapped into another synth of
     /// the same engine with [`Self::request_swap`].
     pub(crate) fn into_place(self) -> Box<Place> {
+        let (left, right) = self.propagation.listener.ears();
+        let farthest = self
+            .propagation
+            .sources
+            .iter()
+            .map(|source| source.path.aperture.position)
+            .map(|at| distance(at, left).max(distance(at, right)))
+            .fold(0.0, f32::max);
         Box::new(Place {
+            silence: (farthest / SPEED_OF_SOUND_AIR * self.config.sample_rate).ceil() as usize,
             model: self.propagation,
             listening: self.config.listening,
         })
     }
 
-    /// Where the place in force puts the ears.
-    pub(crate) fn vantage(&self) -> Vantage {
-        Vantage::of(&self.propagation, &self.config.listening)
-    }
-
-    /// Moves the listener to `place` over `ramps`: at once before the first
-    /// sample, when there is nothing to fade. Handed back while another move
-    /// runs or its old place has not been taken with [`Self::take_retired`].
+    /// Moves the listener to `place`: the old one fades out, the new one is
+    /// silent until its farthest source is heard, then fades in. At once before
+    /// the first sample, when there is nothing to fade. Handed back while another
+    /// move runs or its old place has not been taken with
+    /// [`Self::take_retired`].
     ///
     /// `place` must have as many sources as this synth
     /// ([`Place::source_count`]); that is for the thread that built it to check.
-    pub(crate) fn request_swap(
-        &mut self,
-        place: Box<Place>,
-        ramps: Ramps,
-    ) -> Result<(), Box<Place>> {
+    pub(crate) fn request_swap(&mut self, place: Box<Place>) -> Result<(), Box<Place>> {
         if self.swapping() || self.swap.retired.is_some() {
             return Err(place);
         }
+        self.swap.silence = place.silence;
         self.swap.incoming = Some(place);
         if self.swap.started {
-            self.swap.ramps = ramps;
             self.swap.at = 0;
             self.swap.running = true;
         } else {
@@ -4305,7 +4245,9 @@ impl EngineSynth {
         if !self.swap.running {
             return 1.0;
         }
-        let Ramps { out, hold, back } = self.swap.ramps;
+        let out = (FADE_OUT * self.config.sample_rate) as usize;
+        let back = (FADE_IN * self.config.sample_rate) as usize;
+        let silence = self.swap.silence;
         let at = self.swap.at;
         self.swap.at += 1;
         if at < out {
@@ -4315,10 +4257,10 @@ impl EngineSynth {
             self.exchange_place();
         }
         let faded = at - out;
-        if faded < hold {
+        if faded < silence {
             0.0
-        } else if faded - hold < back {
-            raised_cosine((faded - hold) as f32 / back as f32)
+        } else if faded - silence < back {
+            raised_cosine((faded - silence) as f32 / back as f32)
         } else {
             self.swap.running = false;
             1.0
