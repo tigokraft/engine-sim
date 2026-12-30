@@ -141,7 +141,8 @@ fn hear(window: &mut Shown, position: ListeningPosition, point: [f32; 3]) {
 }
 
 /// Wrong version: a refused place stays on the screen as if it were heard,
-/// with nothing said.
+/// with nothing said, or an earlier place arriving takes the reason away, or
+/// nothing ever does.
 #[test]
 fn a_refused_place_is_given_up_with_the_reason_shown() {
     let mut window = window();
@@ -151,8 +152,12 @@ fn a_refused_place_is_given_up_with_the_reason_shown() {
     window.run();
     window.get_by_label(why);
     near(shown(&window), [1.9, -0.5, 1.2]);
-    // A new place heard ends the matter.
+    // A place asked for earlier arrives late: the refused one is not it.
     hear(&mut window, ListeningPosition::Trackside, [7.5, 0.0, 1.2]);
+    window.get_by_label(why);
+    // The place last asked for is heard after all.
+    let point = moved_to(&window.state().commands[0]);
+    hear(&mut window, ListeningPosition::Custom(point), point);
     assert!(window.query_by_label(why).is_none());
 }
 

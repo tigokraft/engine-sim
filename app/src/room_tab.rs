@@ -67,8 +67,10 @@ pub struct RoomTab {
     pending: Option<([f32; 3], Scene)>,
     /// Whether the last place was not asked for, being too near a mouth.
     too_close: bool,
-    /// The place and the surroundings heard when last looked.
-    heard: Option<(ListeningPosition, String)>,
+    /// The place and the scene heard when last looked.
+    heard: Option<(ListeningPosition, Scene)>,
+    /// The place last asked for here; `None` for the room's own, or for none.
+    asked: Option<ListeningPosition>,
     /// X, Y and Z as typed.
     fields: [Field; 3],
 }
@@ -108,15 +110,15 @@ impl RoomTab {
         let Some(position) = position else {
             return;
         };
-        let heard = Some((position, now.0));
-        if self.heard != heard {
-            // What was refused or held back was about another place or room.
-            if self.heard.is_some() {
+        if let Some((before, then)) = &self.heard {
+            // An earlier place arriving says nothing about one asked for since.
+            let answered = self.asked.is_none_or(|asked| asked == position);
+            if *then != now || (*before != position && answered) {
                 self.refused = None;
                 self.too_close = false;
             }
-            self.heard = heard;
         }
+        self.heard = Some((position, now));
     }
 
     /// Where the listener is drawn.
@@ -137,6 +139,7 @@ impl RoomTab {
                 apart.sqrt() < MOUTH_CLEARANCE
             })
         };
+        self.asked = Some(ListeningPosition::Custom(point));
         self.refused = None;
         self.pending = None;
         self.too_close = telemetry
@@ -153,6 +156,7 @@ impl RoomTab {
     /// Asks for a place by its name, or with `None` for the room's own. No
     /// marker is held for it: the telemetry says where it is.
     fn choose(&mut self, position: Option<ListeningPosition>, commands: &mut Vec<Command>) {
+        self.asked = position;
         self.refused = None;
         self.too_close = false;
         self.pending = None;
