@@ -92,7 +92,6 @@ fn combustion_type(to: &str) -> Report {
 }
 
 #[test]
-#[ignore = "piece: fixes"]
 fn an_unknown_type_is_the_only_fault_of_its_table() {
     let report = combustion_type("type = \"Sparkly\"");
     assert_eq!(paths(&report.problems), ["combustion.type"]);
@@ -100,7 +99,6 @@ fn an_unknown_type_is_the_only_fault_of_its_table() {
 }
 
 #[test]
-#[ignore = "piece: fixes"]
 fn a_key_of_no_variant_still_warns_beside_an_unknown_type() {
     let report = combustion_type("type = \"Sparkly\"\nzzz = 1");
     assert_eq!(paths(&report.problems), ["combustion.type"]);
@@ -108,7 +106,6 @@ fn a_key_of_no_variant_still_warns_beside_an_unknown_type() {
 }
 
 #[test]
-#[ignore = "piece: fixes"]
 fn a_missing_type_keeps_quiet_about_the_keys_of_its_variants() {
     let report = combustion_type("zzz = 1");
     assert_eq!(paths(&report.problems), ["combustion.type"]);
@@ -116,7 +113,6 @@ fn a_missing_type_keeps_quiet_about_the_keys_of_its_variants() {
 }
 
 #[test]
-#[ignore = "piece: fixes"]
 fn another_variants_key_warns_where_the_type_is_right() {
     let report = combustion_type("type = \"Spark\"\ntrailing_share = 0.3");
     assert_eq!(report.problems, []);
