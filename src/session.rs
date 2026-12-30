@@ -678,6 +678,11 @@ fn simulation_thread(
                         }
                     }
                 }
+                // piece: P1b
+                Ok(Command::SetListeningPosition(_)) => {
+                    let why = "the listening position cannot be moved yet";
+                    let _ = events.send(SimEvent::ListeningRefused(why.to_string()));
+                }
                 Ok(Command::SetDynoMode(mode)) => rig.driveline.dyno_mode = mode,
                 Ok(Command::TriggerDynoPull) => rig.driveline.trigger_sweep_pull(),
                 Ok(Command::ToggleRpmHold) => rig.driveline.toggle_rpm_hold(),

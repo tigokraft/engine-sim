@@ -88,6 +88,8 @@ fn run_dashboard(session: &Session) -> Result<()> {
                 SimEvent::EngineFailed(reason) => {
                     dashboard.audio_failed(format!("engine failed: {reason}"));
                 }
+                // The sound goes on, so the scope stays.
+                SimEvent::ListeningRefused(reason) => dashboard.notice(reason),
                 SimEvent::Stopped => {}
             }
         }

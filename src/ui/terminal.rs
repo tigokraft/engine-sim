@@ -406,6 +406,11 @@ impl Dashboard {
         self.audio_failed = false;
     }
 
+    /// Shows `status` in the audio line without taking the sound for gone.
+    pub fn notice(&mut self, status: String) {
+        self.audio_status = status;
+    }
+
     /// Records that no stream could be opened.
     pub fn audio_failed(&mut self, reason: String) {
         self.scope = None;

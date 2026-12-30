@@ -88,6 +88,10 @@ pub enum Command {
     ToggleCylinder(usize),
     /// Put the starter back on an engine that has stopped.
     StartEngine,
+    /// Listen from here, or from the surroundings' own place when `None`. The
+    /// engine runs on. A place that cannot be listened from is answered with
+    /// [`SimEvent::ListeningRefused`] and the old one is kept.
+    SetListeningPosition(Option<ListeningPosition>),
 }
 
 /// Something that happened to the simulation which the dashboard should show.
@@ -110,6 +114,9 @@ pub enum SimEvent {
     AudioFailed(String),
     /// An engine could not be built or run, and why.
     EngineFailed(String),
+    /// A listening position or surroundings were refused, and why. What was
+    /// heard before is still heard.
+    ListeningRefused(String),
     /// The simulation thread has finished and the stream is closed.
     Stopped,
 }

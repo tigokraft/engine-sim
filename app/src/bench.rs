@@ -133,6 +133,10 @@ impl Bench {
                     self.engine_failed(&reason);
                     continue;
                 }
+                SimEvent::ListeningRefused(reason) => {
+                    self.room_tab.refused(reason);
+                    continue;
+                }
                 SimEvent::Stopped => {
                     self.scope = None;
                     self.analyzer.reset();
