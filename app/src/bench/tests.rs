@@ -43,7 +43,6 @@ fn press(window: &mut Harness<'static, Window>, key: Key, text: &str) -> Keys {
 }
 
 #[test]
-#[ignore = "piece: window"]
 fn typing_w_and_m_in_a_field_gives_no_pedal_and_no_command() {
     let pedal = || Keys {
         pedal: true,
@@ -76,7 +75,6 @@ fn typing_w_and_m_in_a_field_gives_no_pedal_and_no_command() {
 }
 
 #[test]
-#[ignore = "piece: window"]
 fn a_list_that_is_open_takes_the_keys() {
     let mut bench = window(false, true);
     for (key, text) in [

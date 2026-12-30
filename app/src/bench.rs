@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use eframe::egui::{self, Align, ColorImage, Key, Layout, Pos2, Rect, RichText, UiBuilder, Vec2};
+use engine_bench::live;
 use rust_engine_sim::audio::listening::AcousticEnvironment;
 use rust_engine_sim::audio::AudioScope;
 use rust_engine_sim::bench::EnginePreset;
@@ -43,7 +44,7 @@ pub struct Bench {
     /// Last pedal position sent to the engine.
     sent: f64,
     hold: bool,
-    /// Whether the engine list was open at the end of the last frame. Command keys
+    /// Whether the engine list was open at the end of the last frame. The keys
     /// stand down while it is, because the list owns the keyboard then.
     picker_open: bool,
     shot: Option<Shot>,
@@ -157,21 +158,11 @@ impl eframe::App for Bench {
         self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
         self.analyzer.update(self.scope.as_mut(), dt as f32);
-        let picker_open = self.picker_open;
-        let (pedal_key, mut commands, step) = ui.input(|i| {
-            let pedal_key = i.key_down(Key::W) || i.key_down(Key::ArrowUp);
-            if picker_open {
-                return (pedal_key, Vec::new(), 0);
-            }
-            let step = if i.key_pressed(Key::OpenBracket) {
-                -1
-            } else if i.key_pressed(Key::CloseBracket) {
-                1
-            } else {
-                0
-            };
-            (pedal_key, controls::pressed(i), step)
-        });
+        let Keys {
+            pedal: pedal_key,
+            mut commands,
+            step,
+        } = keys(ui.ctx(), self.picker_open);
         if pedal_key || !self.hold {
             self.pedal = throttle::ramp(self.pedal, dt, pedal_key);
         }
@@ -275,11 +266,25 @@ struct Keys {
     step: isize,
 }
 
-/// Reads the bench's keys. All of them, the pedal's too, stand down while the
-/// engine list is open or text is being typed.
-#[cfg_attr(not(test), expect(dead_code))]
-fn keys(_ctx: &egui::Context, _picker_open: bool) -> Keys {
-    todo!()
+/// Reads the bench's keys. All of them, the pedal's too, stand down while a
+/// list or a question is open or text is being typed.
+fn keys(ctx: &egui::Context, picker_open: bool) -> Keys {
+    // Read before `input`, which holds the lock this takes.
+    let typing = ctx.egui_wants_keyboard_input();
+    if !live::bench_keys(picker_open, typing) {
+        return Keys::default();
+    }
+    ctx.input(|i| Keys {
+        pedal: i.key_down(Key::W) || i.key_down(Key::ArrowUp),
+        commands: controls::pressed(i),
+        step: if i.key_pressed(Key::OpenBracket) {
+            -1
+        } else if i.key_pressed(Key::CloseBracket) {
+            1
+        } else {
+            0
+        },
+    })
 }
 
 /// Gap between the panes of the centre area [pt].
