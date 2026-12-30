@@ -731,6 +731,27 @@ fn leave_out(file: &Value, value: &Value, path: &Path, seen: &mut BTreeSet<usize
     }
     match value {
         Value::Table(table) => {
+            // The file loads, so a key the table calls required is in it.
+            let pattern = path.pattern();
+            let prefix = match pattern.as_str() {
+                "" => String::new(),
+                table => format!("{table}."),
+            };
+            for entry in FIELDS {
+                let Some(key) = entry.pattern.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let admitted = entry.when.is_none_or(|(tag, values)| {
+                    let tag = table.get(tag).and_then(Value::as_str);
+                    tag.is_some_and(|tag| values.contains(&tag))
+                });
+                if entry.required && !key.contains(['.', '[']) && admitted {
+                    assert!(
+                        table.contains_key(key),
+                        "{path} has no {key}, so it is not required"
+                    );
+                }
+            }
             for (key, inner) in table {
                 let path = path.key(key);
                 if !excepted(&path.pattern()) {
