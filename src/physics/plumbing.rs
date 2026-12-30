@@ -283,9 +283,8 @@ pub struct Muffler {
 pub struct TurbineGeometry {
     /// Housing area/radius ratio, in the units turbo catalogues quote it in
     /// [in^2/in]. Smaller is a tighter nozzle: more reflection, more back
-    /// pressure, faster spool once a shaft exists to spool for (see
-    /// `docs/TURBO_PLAN.md`'s TB2). Typical automotive single-turbo housings
-    /// run roughly 0.4 to 1.5.
+    /// pressure, faster spool once a shaft exists to spool for. Typical
+    /// automotive single-turbo housings run roughly 0.4 to 1.5.
     pub housing_ar: f64,
     /// Wheel blade count, for the blade-pass acoustic content [-].
     pub blade_count: u32,
@@ -300,7 +299,7 @@ pub struct TurbineGeometry {
 /// nozzle before the wheel ever sees them. A twin-scroll housing keeps two
 /// groups of pulses apart in two separate volutes all the way to the wheel,
 /// which is why it is not just a smaller single-scroll housing wearing a
-/// different name: see `docs/TURBO_PLAN.md`'s TB5.
+/// different name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TurbineScrolls {
     /// One volute, one merged inlet.
@@ -662,12 +661,11 @@ impl ExhaustSystem {
     /// back pressure exactly as if none were fitted at all.
     ///
     /// `turbine_reduced_flow`, when a turbine is fitted, is its actual reduced
-    /// flow off a real [`crate::physics::turbine::TurbineMap`] reading —
-    /// see `docs/TURBO_PLAN.md`'s TB3 — and scales the fixed nominal
-    /// restriction from [`TurbineGeometry::throat_area_ratio`] to the
-    /// housing's actual operating point via
-    /// [`TurbineGeometry::operating_area_ratio`]. `None` keeps TB0's fixed
-    /// figure, for callers with no live turbine state to feed it.
+    /// flow off a real [`crate::physics::turbine::TurbineMap`] reading — and
+    /// scales the fixed nominal restriction from
+    /// [`TurbineGeometry::throat_area_ratio`] to the housing's actual operating
+    /// point via [`TurbineGeometry::operating_area_ratio`]. `None` keeps TB0's
+    /// fixed figure, for callers with no live turbine state to feed it.
     pub fn back_pressure(
         &self,
         mass_flow: f64,

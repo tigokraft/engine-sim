@@ -49,8 +49,8 @@ use crate::physics::thermodynamics::{ValveEvent, ValveTrain, RAISED_COSINE_RAMP}
 ///
 /// Held fixed, at the two-rotor preset's original timing, so the four
 /// profiles below differ only in duration (and so overlap) and opening rate
-/// — the two things Stage M5 of `docs/MECHANISM_PLAN.md` actually claims a
-/// port type differs in — and not in when the ports are centred, which would
+/// — the two things a port type differs in — and not in when the ports are
+/// centred, which would
 /// confound the comparison.
 fn port_lobe_separation() -> f64 {
     deg(100.0)
@@ -116,7 +116,7 @@ pub fn half_bridge_port() -> ValveTrain {
 /// rotor housing rather than by the rotor's own face, which is why it opens
 /// far faster, and far larger, than any of the other three profiles.
 ///
-/// Re-measured for `TURBO_PLAN.md`'s TB3, which replaced the intake plenum
+/// Re-measured once the intake plenum was replaced
 /// with a real compressible orifice that chokes and a real accounting of
 /// reversion mass, instead of discarding every reverted kilogram the way the
 /// model this was first calibrated against did. Against that older, blinder

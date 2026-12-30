@@ -55,9 +55,7 @@ use rust_engine_sim::physics::turbine::BearingType;
 /// The catalogue engine is atmospheric (it wears a Roots blower), and the
 /// lift-off surge is one of the layers this example sets out to demonstrate,
 /// so it fits its own hardware — both the real turbos the block now solves
-/// and the voicing that says what they sound like. See
-/// `docs/TURBO_PLAN.md`'s TB6, which retired the audio-only proxy this demo
-/// used to get by on.
+/// and the voicing that says what they sound like.
 fn demo_preset() -> EnginePreset {
     let mut preset = EnginePreset::cross_plane_v8();
     preset.induction = Induction::twin();

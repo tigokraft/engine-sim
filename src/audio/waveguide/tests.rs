@@ -1711,7 +1711,7 @@ fn turbine_radiates_less_energy_than_no_turbine() {
 fn manifold_upstream_of_the_turbine_gets_its_own_resonance() {
     // Before a turbine is fitted the primary/collector run continues into
     // whatever is downstream with no boundary of its own there; the
-    // plan's claim is that fitting a turbine gives that run a boundary it
+    // claim is that fitting a turbine gives that run a boundary it
     // did not have, turning it into its own quarter-wave resonator at a
     // frequency the system had no reason to ring at before. Driven
     // continuously at that candidate frequency, a real boundary builds a
@@ -1876,7 +1876,7 @@ fn blade_pass_content_tracks_shaft_speed() {
 
 #[test]
 fn tailpipe_injection_reaches_the_mouth_before_port_injection() {
-    // The whole claim Stage M3 of docs/MECHANISM_PLAN.md rests on: an
+    // The whole claim of injecting at the tailpipe: an
     // event injected close to the mouth radiates sooner, and by less pipe,
     // than the same event injected at the port. No new physics is needed
     // for this -- the network already has one-way delay accessors for

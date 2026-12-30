@@ -43,17 +43,17 @@
 //! # Forced induction
 //!
 //! A fitted turbo is real physics — see
-//! [`crate::physics::intake::ForcedInduction`] and `docs/TURBO_PLAN.md`'s
-//! TB3 through TB6 — solved on [`EngineBlock::forced_induction`] the same way
-//! every other station in the block is. [`SnapshotSource::sample`] reads the
-//! shaft speed, blade count, compressor work, surge state, blow-off flow and
-//! wastegate movement straight off it each frame; [`Induction`] carries only
-//! what is left to choose — the mix level and colour of each layer — and is
-//! what a caller passes to both [`SnapshotSource::with_induction`] and
-//! [`SynthConfig::with_induction`]. Leave it out, as the example above does,
-//! and the engine is naturally aspirated and silent between firings; fit
-//! [`Induction::Turbocharged`] with no hardware on the block and it is a
-//! silent turbo — voiced, but with nothing driving the voice.
+//! [`crate::physics::intake::ForcedInduction`] — solved on
+//! [`EngineBlock::forced_induction`] the same way every other station in the
+//! block is. [`SnapshotSource::sample`] reads the shaft speed, blade count,
+//! compressor work, surge state, blow-off flow and wastegate movement straight
+//! off it each frame; [`Induction`] carries only what is left to choose — the
+//! mix level and colour of each layer — and is what a caller passes to both
+//! [`SnapshotSource::with_induction`] and [`SynthConfig::with_induction`].
+//! Leave it out, as the example above does, and the engine is naturally
+//! aspirated and silent between firings; fit [`Induction::Turbocharged`] with
+//! no hardware on the block and it is a silent turbo — voiced, but with nothing
+//! driving the voice.
 //!
 //! # Where the split falls
 //!
@@ -193,7 +193,7 @@ impl EngineControls {
 // (TB3 gives the physics its own real compressor and turbine), not a sound,
 // and the voicing types below hang off it rather than the other way round.
 // Re-exported here so every existing `audio::Induction` caller keeps
-// compiling — see `docs/TURBO_PLAN.md`'s TB3.
+// compiling.
 pub use crate::physics::intake::Induction;
 
 // ---------------------------------------------------------------------------
@@ -203,8 +203,7 @@ pub use crate::physics::intake::Induction;
 /// Turns an [`EngineBlock`] into the snapshots the audio thread consumes.
 ///
 /// Stateless: every value, including the turbo's, is read straight out of the
-/// block each frame — see `docs/TURBO_PLAN.md`'s TB6, which retired the
-/// standalone audio-side shaft this used to carry.
+/// block each frame.
 #[derive(Debug, Clone)]
 pub struct SnapshotSource {
     /// Exhaust valve opening angle in cycle coordinates [rad].
@@ -253,7 +252,7 @@ impl SnapshotSource {
     /// whichever unit is drawing the most compressor work this instant, so a
     /// spun-down unit on a multi-turbo engine cannot silence one that is
     /// genuinely spooled. There is only one whistle voice regardless of how
-    /// many turbos are fitted; see `docs/TURBO_PLAN.md`'s TB6.
+    /// many turbos are fitted.
     fn primary_turbo(block: &EngineBlock) -> Option<&crate::physics::intake::ForcedInduction> {
         block
             .forced_induction
@@ -283,9 +282,9 @@ impl SnapshotSource {
     /// `dt`, the wall-clock frame length the block was just advanced by, is
     /// no longer used here — the turbo shaft it used to drive is now real
     /// physics, integrated at the block's own `dt` inside
-    /// [`EngineBlock::update`] rather than a second time in the audio path
-    /// (see `docs/TURBO_PLAN.md`'s TB6) — but it stays in the signature
-    /// rather than rippling a parameter's removal through every caller.
+    /// [`EngineBlock::update`] rather than a second time in the audio path —
+    /// but it stays in the signature rather than rippling a parameter's removal
+    /// through every caller.
     pub fn sample(
         &mut self,
         block: &EngineBlock,
@@ -436,7 +435,7 @@ impl SnapshotSource {
 
         // An atmospheric engine, or one with every unit idle, reports a dead
         // shaft, which is what silences the whistle and the flutter
-        // downstream. Real state throughout — see `docs/TURBO_PLAN.md`'s TB6.
+        // downstream. Real state throughout.
         let turbo = Self::primary_turbo(block);
         let turbo_rpm = turbo.map_or(0.0, |hardware| hardware.shaft.shaft_rpm());
         let turbo_blade_count = turbo.map_or(0, |hardware| hardware.compressor_map.blade_count());

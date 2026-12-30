@@ -24,8 +24,8 @@
 //!
 //! So this is a regression, not a claim of correctness. A number here being
 //! matched says the timbre has not drifted; it says nothing about whether the
-//! timbre is right. What it is *right* against lives in
-//! `docs/measurements/calibration.md`, and where the two disagree the
+//! timbre is right. What it is *right* against is what the `calibrate` example
+//! measures, and where the two disagree the
 //! calibration is the one that is about reality.
 //!
 //! # When it fails
@@ -38,9 +38,9 @@
 //!    expected; the same stage moving the block's bending mode is not.
 //! 2. Re-record with `cargo run --release --example calibrate -- --fingerprints`
 //!    and paste the table it prints over [`RECORDED`].
-//! 3. Re-record `docs/measurements/calibration.md` in the same commit, so the
-//!    numbers a person reads and the numbers the tests check are the same
-//!    numbers.
+//! 3. Run `cargo run --release --example calibrate` before and after: this
+//!    test says the sound moved, that says whether it moved towards what the
+//!    crank and the plumbing predict.
 //!
 //! Never widen a tolerance to make a failure go away. The tolerances here are
 //! the reproducibility of the harness, not a margin for taste: a render is
@@ -376,8 +376,8 @@ impl Measured {
 ///
 /// Every figure here, including `octave_share` and `crest_db`, is now what
 /// `--fingerprints` actually printed — the placeholder reconstruction this
-/// comment used to describe is gone. T1's bisect ran the four suspects in
-/// `docs/TIMBRE_PLAN.md` in order: viscothermal wall loss was already correct
+/// comment used to describe is gone. T1's bisect ran four suspects
+/// in order: viscothermal wall loss was already correct
 /// (it was recalibrated before Stage T0 ever measured a "today" figure, and
 /// the regression persisted anyway); radiation corner placement is already
 /// where the geometry puts it, and moving it in either direction cost crest

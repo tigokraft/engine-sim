@@ -1081,11 +1081,10 @@ fn grade_raises_load_fraction_and_enriches_afr() {
 #[test]
 fn higher_load_raises_exhaust_temperature_and_moves_primary_tuning() {
     // Both throttles are open enough to stay past the deep-vacuum regime
-    // where overlap reversion dominates the intake charge (see
-    // `TURBO_PLAN.md` TB3): under that regime a hotter, more diluted
-    // reversion charge at light throttle can legitimately run hotter than
-    // a cleaner, less diluted charge at a bit more throttle, which is a
-    // real effect and not what this test means by "load".
+    // where overlap reversion dominates the intake charge: under that regime a
+    // hotter, more diluted reversion charge at light throttle can legitimately
+    // run hotter than a cleaner, less diluted charge at a bit more throttle,
+    // which is a real effect and not what this test means by "load".
     let light = settled_at_throttle(3_000.0, 0.3);
     let heavy = settled_at_throttle(3_000.0, 0.5);
     assert!(heavy.load_fraction() > light.load_fraction());
@@ -1110,7 +1109,7 @@ fn higher_load_raises_exhaust_temperature_and_moves_primary_tuning() {
 fn two_gears_at_the_same_rpm_schedule_different_spark_advance() {
     use crate::physics::vehicle::{Gear, Gearbox, RoadLoad};
 
-    // The plan's own example: cruising in sixth against pulling in
+    // Cruising in sixth against pulling in
     // second, both at the same rpm — the gears alone already put a
     // different torque demand on the crank.
     let mut gearbox = Gearbox::generic_six_speed();

@@ -256,7 +256,7 @@ pub struct EngineSnapshot {
     /// Throttle position, `0..=1` [-].
     pub throttle: f32,
     /// Turbocharger shaft speed [rev/min], solved from real turbine and
-    /// compressor maps rather than a proxy — see `docs/TURBO_PLAN.md`'s TB6.
+    /// compressor maps rather than a proxy.
     /// Zero with no turbo fitted.
     pub turbo_rpm: f32,
     /// Number of blades on the compressor wheel this shaft is turning.
@@ -613,7 +613,7 @@ pub struct CylinderTap {
 ///
 /// The shaft speed, blade count, and compressor work that pitch and level the
 /// tone are read from the real turbo hardware each frame — see
-/// [`EngineSnapshot::turbo_rpm`] and `docs/TURBO_PLAN.md`'s TB6 — so all this
+/// [`EngineSnapshot::turbo_rpm`] — so all this
 /// carries is the one thing that is a voicing choice rather than a solved
 /// quantity: how loud the result sits in the mix.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -719,8 +719,8 @@ impl Default for CentrifugalVoicing {
 /// charge air into the atmosphere upon throttle lift under boost as a smooth,
 /// broadband whoosh. Whether it opens at all, and how much and for how long
 /// it vents, comes from the real valve's own vented mass flow — see
-/// [`EngineSnapshot::turbo_blow_off_flow`] and `docs/TURBO_PLAN.md`'s TB6 —
-/// so this carries only the tone's colour and the mix level.
+/// [`EngineSnapshot::turbo_blow_off_flow`] — so this carries only the tone's
+/// colour and the mix level.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlowOffVoicing {
     /// Center frequency of the broadband venting noise [Hz].
@@ -745,8 +745,8 @@ impl Default for BlowOffVoicing {
 /// turbine enthalpy, the valve flap rapidly hunts against exhaust gas pulsations,
 /// producing a metallic fluttering rattle. *Whether* it is hunting at all comes
 /// from the real gate's own open fraction actually moving frame to frame — see
-/// [`EngineSnapshot::turbo_wastegate_open_fraction`] and
-/// `docs/TURBO_PLAN.md`'s TB6 — in place of a boost-and-throttle threshold, so
+/// [`EngineSnapshot::turbo_wastegate_open_fraction`] —
+/// in place of a boost-and-throttle threshold, so
 /// a gate sitting open and stable at high boost is correctly silent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WastegateVoicing {
@@ -2486,12 +2486,12 @@ const TURBO_UNITY_RMS: f32 = 2.475;
 /// Shaft power that maps to full turbo whistle level [W].
 ///
 /// A compressor moving no air draws none, however fast it turns, so level
-/// comes from real shaft power rather than a per-preset reference speed — see
-/// `docs/TURBO_PLAN.md`'s TB6. One shared reference, the same way
-/// [`REFERENCE_INTAKE_FLOW`] is one shared reference for the Roots and
-/// centrifugal voices: a small single spooled hard and a big single loafing
-/// both draw real, comparable work, and the difference in how loud each
-/// reads is the point, not an error to calibrate away per preset.
+/// comes from real shaft power rather than a per-preset reference speed. One
+/// shared reference, the same way [`REFERENCE_INTAKE_FLOW`] is one shared
+/// reference for the Roots and centrifugal voices: a small single spooled hard
+/// and a big single loafing both draw real, comparable work, and the difference
+/// in how loud each reads is the point, not an error to calibrate away per
+/// preset.
 const REFERENCE_COMPRESSOR_POWER: f32 = 12_000.0;
 
 /// Shortest and longest surge period this voice will track [s], bounding the
@@ -2769,10 +2769,10 @@ const BLOW_OFF_UNITY_RMS: f32 = 2.8;
 /// Vented mass flow that maps to full blow-off level [kg/s].
 ///
 /// A small vent and a big one are not the same sound: loudness and duration
-/// both come from the real valve's own vented flow now — see
-/// `docs/TURBO_PLAN.md`'s TB6 — rather than a throttle-lift edge detector and
-/// a hand-picked decay time. One shared reference, the same way
-/// [`REFERENCE_INTAKE_FLOW`] is one shared reference for the induction voices.
+/// both come from the real valve's own vented flow now, rather than a
+/// throttle-lift edge detector and a hand-picked decay time. One shared
+/// reference, the same way [`REFERENCE_INTAKE_FLOW`] is one shared reference
+/// for the induction voices.
 const REFERENCE_BLOW_OFF_FLOW: f32 = 0.05;
 
 /// Atmospheric blow-off / dump valve voice.
@@ -2828,7 +2828,7 @@ const WASTEGATE_UNITY_RMS: f32 = 3.2;
 ///
 /// A gate swinging fully open to fully shut roughly every 40 ms is a furious
 /// hunt; one holding position, however far open, moves at zero and is
-/// correctly silent — see `docs/TURBO_PLAN.md`'s TB6.
+/// correctly silent.
 const REFERENCE_WASTEGATE_RATE: f32 = 1.0 / 0.04;
 
 /// Wastegate chatter voice.
@@ -2984,12 +2984,11 @@ const BACKFIRE_BASE_ATTACK_SECONDS: f32 = 0.00018;
 /// Trigger-site gain applied to a backfire on top of [`SynthConfig::backfire_level`] [-].
 ///
 /// Used to be an undocumented `2.0`. Measured on the cross-plane V8 at 3000
-/// rpm loaded — the same reference [`docs/TIMBRE_PLAN.md`] Stage T6 was
-/// written against — that doubled gain put a limiter-bounce section 18.3 dB
-/// louder in RMS than the fired engine either side of it, which is the
-/// "raspy" and "the pop is the only thing you hear" complaint. `0.5` lands it
-/// at 6.8 dB above the fired engine on that same reference: still a clear
-/// crack over the top, not the 13+ dB firecracker that drowns the engine out.
+/// rpm loaded, that doubled gain put a limiter-bounce section 18.3 dB louder in
+/// RMS than the fired engine either side of it, which is the "raspy" and "the
+/// pop is the only thing you hear" complaint. `0.5` lands it at 6.8 dB above
+/// the fired engine on that same reference: still a clear crack over the top,
+/// not the 13+ dB firecracker that drowns the engine out.
 const BACKFIRE_TRIGGER_GAIN: f32 = 0.5;
 
 /// How much bigger a node's own trapped volume makes the attack, relative to

@@ -854,8 +854,8 @@ impl ExhaustConfig {
 pub struct TurbineConfig {
     pub housing_ar: f64,
     pub blade_count: u32,
-    /// Whether the housing casts two volutes instead of one — see
-    /// `docs/TURBO_PLAN.md`'s TB5. Absent on every preset predating it.
+    /// Whether the housing casts two volutes instead of one. Absent on every
+    /// preset predating it.
     #[serde(default)]
     pub twin_scroll: bool,
 }
@@ -924,7 +924,7 @@ pub enum InductionConfig {
         wastegate: Option<WastegateConfig>,
         /// Real turbocharger hardware. Shaft speed, blade count, compressor
         /// work, surge state, blow-off flow and wastegate movement all come
-        /// from this each frame — see `docs/TURBO_PLAN.md`'s TB6 — so `None`
+        /// from this each frame, so `None`
         /// here is a silent turbo: fitted in name, nothing driving the sound.
         #[serde(default)]
         hardware: Option<Box<ForcedInductionHardwareConfig>>,
@@ -956,9 +956,8 @@ pub struct WastegateConfig {
     pub level: f32,
 }
 
-/// Real turbocharger hardware fitted to the block, alongside the audio-only
-/// proxy the [`InductionConfig::Turbocharged`] block above still voices from
-/// until `docs/TURBO_PLAN.md`'s TB6 finishes rewiring it.
+/// Real turbocharger hardware fitted to the block; the
+/// [`InductionConfig::Turbocharged`] around it only voices it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ForcedInductionHardwareConfig {
     /// Stock compressor and turbine map frame: `"Small"`, `"Medium"`, or `"Large"`.
@@ -969,7 +968,7 @@ pub struct ForcedInductionHardwareConfig {
     pub bearing: String,
     pub charge_pipe_volume: f64,
     /// Fits an identical second unit to bank 1, for a twin layout with one
-    /// turbo per bank — see `docs/TURBO_PLAN.md`'s TB5. `false` fits a single
+    /// turbo per bank. `false` fits a single
     /// unit to bank 0.
     #[serde(default)]
     pub second_bank: bool,

@@ -73,9 +73,7 @@ const STALL_RPM: f64 = 400.0;
 const DEMO_INDUCTION: Induction = Induction::twin();
 
 /// The real hardware behind [`DEMO_INDUCTION`]: one small unit per bank,
-/// fitted directly to the block rather than assumed — see
-/// `docs/TURBO_PLAN.md`'s TB6, which retired the audio-only proxy this demo
-/// used to get by on.
+/// fitted directly to the block rather than assumed.
 fn demo_forced_induction() -> ForcedInductionSpec {
     ForcedInductionSpec {
         frame: FrameSize::Small,
