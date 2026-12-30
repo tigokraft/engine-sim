@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[ignore = "piece: document"]
 fn moving_the_point_is_exact() {
     for (text, places, moved) in [
         ("0.03", -3, "0.00003"),
@@ -27,7 +26,6 @@ fn moving_the_point_is_exact() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn there_and_back_adds_no_noise_to_any_two_decimals() {
     for hundredths in 1..20_000 {
         let typed = format!("{}.{:02}", hundredths / 100, hundredths % 100);
