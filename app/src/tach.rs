@@ -90,7 +90,7 @@ pub fn show(ui: &mut egui::Ui, telemetry: &Telemetry) {
     let lit = if telemetry.limiter {
         Color32::from_rgb(255, 190, 40)
     } else {
-        Color32::from_gray(60)
+        Color32::from_gray(135)
     };
     painter.text(
         center + Vec2::new(0.0, -radius * 0.35),
