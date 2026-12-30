@@ -139,19 +139,20 @@ fn main() -> Result<()> {
             stored_cycles,
             samples_per_cycle,
             payload_bytes,
-            threads,
         } => println!(
             "estimate: {stored_cycles} cycles of {samples_per_cycle} samples, \
-             {payload_bytes} bytes of samples, solver threads: {threads}"
+             {payload_bytes} bytes of samples"
         ),
         Progress::Time {
             per_cycle,
             cycles_left,
+            threads,
         } => {
             let left = per_cycle.as_secs_f64() * f64::from(cycles_left);
             println!(
                 "estimate: {left:.0} s more ({cycles_left} cycles at {:.2} s), \
-                 after {:.0} s of priming and one cycle already spent",
+                 after {:.0} s of priming and one cycle already spent, \
+                 solver threads: {threads}",
                 per_cycle.as_secs_f64(),
                 started.elapsed().as_secs_f64()
             );

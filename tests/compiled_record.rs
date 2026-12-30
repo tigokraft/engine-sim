@@ -763,7 +763,7 @@ fn any_number_of_threads_writes_the_same_file() {
             threads,
             &out,
             |progress| {
-                if let Progress::Size { threads, .. } = progress {
+                if let Progress::Time { threads, .. } = progress {
                     said = threads;
                 }
             },

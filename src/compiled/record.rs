@@ -643,14 +643,14 @@ pub enum Progress {
         samples_per_cycle: u32,
         /// See [`payload_bytes`].
         payload_bytes: u64,
-        /// The threads the engine says it will be solved on.
-        threads: usize,
     },
     /// Once the engine is primed and one more cycle is run: how long that
     /// cycle took, and about how many are left.
     Time {
         per_cycle: Duration,
         cycles_left: u32,
+        /// The threads the engine says it is being solved on.
+        threads: usize,
     },
 }
 
@@ -781,13 +781,11 @@ pub fn compile(
         EnginePath::new(&block, SAMPLE_RATE as f32, grid).map_err(CompileError::Engine)?;
     let engine = path.engine_mut().ok_or(CaptureError::NotSolved)?;
     engine.set_threads(threads);
-    let threads = engine.threads();
     let head = header(preset.name, &environment, settings, SAMPLE_RATE, &path)?;
     progress(Progress::Size {
         stored_cycles: stored,
         samples_per_cycle,
         payload_bytes: payload_bytes(&head, stored, rpm),
-        threads,
     });
     path.prime(rpm);
     if let Some(why) = path.failure() {
@@ -826,11 +824,13 @@ pub fn compile(
         }
         k += 1;
         if k == one_cycle {
+            let engine = path.engine().ok_or(CaptureError::NotSolved)?;
             // The settling, the cycles stored and the part of one before them,
             // less the one just run.
             progress(Progress::Time {
                 per_cycle: started.elapsed(),
                 cycles_left: settling.saturating_add(stored),
+                threads: engine.threads(),
             });
         }
     }
