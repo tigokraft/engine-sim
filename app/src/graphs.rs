@@ -5,7 +5,8 @@
 
 use eframe::egui::{self, Align2, Color32, FontId};
 use egui_plot::{
-    AxisHints, Corner, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine,
+    AxisHints, Corner, GridInput, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints,
+    VLine,
 };
 use rust_engine_sim::ui::spectrum::{SpectrumAnalyzer, FLOOR_DB};
 use rust_engine_sim::ui::telemetry::Telemetry;
@@ -20,6 +21,11 @@ const FAINT: u8 = 70;
 const HEADROOM: f64 = 1.6;
 /// Gridline divisions on the torque and power axes; both axes share them.
 const DIVISIONS: usize = 5;
+/// Narrowest and widest spacing of the torque plot's gridlines [points]; egui_plot's default.
+const GRID_SPACING: (f32, f32) = (8.0, 300.0);
+/// Room a speed label needs [points]. egui_plot fades a label in up to this
+/// spacing, and skips one wider than the spacing.
+const SPEED_LABEL_ROOM: f32 = 40.0;
 
 /// Draws torque [N m] and power [kW] against speed [rev/min] from 0 to redline.
 ///
@@ -82,8 +88,10 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
         .allow_double_click_reset(false)
         .custom_x_axes(vec![AxisHints::new_x()
             .label("speed [rev/min]")
-            .label_spacing(40.0..=100.0)])
+            .label_spacing(SPEED_LABEL_ROOM / 2.0..=SPEED_LABEL_ROOM)])
         .custom_y_axes(axes)
+        .grid_spacing(GRID_SPACING.0..=GRID_SPACING.1)
+        .x_grid_spacer(speed_marks)
         .y_grid_spacer(move |_input| {
             (0..=DIVISIONS)
                 .map(|k| GridMark {
@@ -149,6 +157,25 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
                     .width(1.0),
             );
         });
+}
+
+/// Gridlines of the speed axis: every 1000 rev/min where the plot is wide
+/// enough to label each one, every 2000 where it is not.
+fn speed_marks(input: GridInput) -> Vec<GridMark> {
+    // `base_step_size` is the speed that the narrowest gridline spacing covers.
+    let points_per_1000 = 1000.0 * f64::from(GRID_SPACING.0) / input.base_step_size;
+    let step = if points_per_1000 >= f64::from(SPEED_LABEL_ROOM) {
+        1000.0
+    } else {
+        2000.0
+    };
+    let (low, high) = input.bounds;
+    ((low / step).ceil() as i64..=(high / step).floor() as i64)
+        .map(|k| GridMark {
+            value: k as f64 * step,
+            step_size: step,
+        })
+        .collect()
 }
 
 /// The smallest 1, 2 or 5 times a power of ten that is at least `raw`.
