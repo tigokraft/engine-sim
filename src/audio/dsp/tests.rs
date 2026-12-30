@@ -1355,9 +1355,8 @@ fn every_backfire_node_is_bandlimited_to_the_t6_standard() {
     }
 }
 
-/// T6's re-levelling target on the reference case (cross-plane V8, 3000 rpm
-/// loaded) `docs/TIMBRE_PLAN.md` measured its 13 dB complaint against: a
-/// limiter-bounce section a few dB above the fired engine, not 13+.
+/// The re-levelling target on the reference case (cross-plane V8, 3000 rpm
+/// loaded): a limiter-bounce section a few dB above the fired engine, not 13+.
 #[test]
 fn backfire_contrast_against_the_fired_engine_lands_a_few_db_up() {
     let mono_db_and_crest = |snapshot: &EngineSnapshot| -> (f32, f64) {
@@ -3128,7 +3127,7 @@ fn centrifugal_supercharger_whine_tracks_shaft_order_without_lag() {
 
 #[test]
 fn turbo_whistle_pitches_at_shaft_speed_times_blade_count() {
-    // The blade-pass frequency, exactly — see `docs/TURBO_PLAN.md`'s TB6.
+    // The blade-pass frequency, exactly.
     let mut voice = TurboVoice::new(FS);
     let shaft_rpm = 90_000.0f32;
     let blade_count = 7u32;
@@ -3216,8 +3215,7 @@ fn dump_valve_is_silent_with_no_vented_flow_and_loud_with_some() {
     let mut voice = BlowOffVoice::new(FS);
 
     // No vented mass at all: the valve is not venting, so it is not heard,
-    // regardless of what the throttle or the shaft are doing — see
-    // `docs/TURBO_PLAN.md`'s TB6.
+    // regardless of what the throttle or the shaft are doing.
     voice.tune(&voicing, 0.0);
     let mut silent_sum = 0.0f32;
     for _ in 0..2000 {
@@ -3267,8 +3265,7 @@ fn wastegate_chatter_appears_only_while_the_gate_is_actually_moving() {
     // movement.
     voice.tune(&voicing, 0.8);
 
-    // Sitting open and stable, however far open: no movement, no chatter —
-    // see `docs/TURBO_PLAN.md`'s TB6.
+    // Sitting open and stable, however far open: no movement, no chatter.
     let mut quiet_sum = 0.0f32;
     for _ in 0..1000 {
         voice.tune(&voicing, 0.8);

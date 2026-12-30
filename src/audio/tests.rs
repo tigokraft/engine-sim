@@ -15,9 +15,7 @@ fn primed(rpm: f64) -> EngineBlock {
     block
 }
 
-/// A small-frame turbo, real hardware fed by both banks of one shaft — see
-/// `docs/TURBO_PLAN.md`'s TB6, which retired the audio-only `TurboModel` this
-/// used to stand in for.
+/// A small-frame turbo, real hardware fed by both banks of one shaft.
 fn small_turbo_spec() -> crate::physics::intake::ForcedInductionSpec {
     use crate::physics::compressor::FrameSize;
     use crate::physics::intake::ForcedInductionSpec;
@@ -354,8 +352,7 @@ fn an_atmospheric_engine_has_no_shaft_to_spin() {
 
 #[test]
 fn a_fitted_turbo_spools_and_surges() {
-    // Real hardware and real physics end to end — see `docs/TURBO_PLAN.md`'s
-    // TB6, which retired the standalone audio-side shaft this used to drive.
+    // Real hardware and real physics end to end.
     let mut block = primed_with_turbo(6_500.0);
     let mut source = SnapshotSource::new(&block);
     assert!(source.has_turbo(&block));
@@ -677,7 +674,7 @@ fn supercharger_whine_tracks_crank_speed_exactly_and_shows_no_spool_lag() {
     // wheel spool lag. A turbocharger, in contrast, must accelerate its turbine
     // wheel against inertia using exhaust enthalpy, introducing a multi-hundred
     // millisecond spool lag — now real physics rather than a hand-tuned time
-    // constant, see `docs/TURBO_PLAN.md`'s TB6.
+    // constant.
     let block = primed(2_000.0);
     let mut source_roots = SnapshotSource::with_induction(&block, Induction::roots());
     let mut source_centrifugal = SnapshotSource::with_induction(&block, Induction::centrifugal());
@@ -753,10 +750,9 @@ fn supercharger_whine_tracks_crank_speed_exactly_and_shows_no_spool_lag() {
 fn turbos_whistle_still_lags_the_two_are_distinguishable_in_an_order_analysis() {
     use crate::analysis::orders::{track, RpmCurve};
 
-    // A real turbo, fitted to the block so its shaft is genuine physics —
-    // see `docs/TURBO_PLAN.md`'s TB6 — rather than a proxy driven straight
-    // off crank rpm, which is exactly what would let it alias onto a crank
-    // order below.
+    // A real turbo, fitted to the block so its shaft is genuine physics rather
+    // than a proxy driven straight off crank rpm, which is exactly what would
+    // let it alias onto a crank order below.
     let mut block = v8();
     block.fit_forced_induction(
         small_turbo_spec().build(&Environment::default(), &block.model.gas),
@@ -861,7 +857,7 @@ fn turbos_whistle_still_lags_the_two_are_distinguishable_in_an_order_analysis() 
     // zero spool lag. The unspooled turbo is not necessarily quieter here:
     // a real wheel asked for more boost than it can give reverses flow and
     // chuffs, which is audible in its own right (see
-    // `docs/TURBO_PLAN.md`'s TB6 and the surge branch in
+    // the surge branch in
     // `ForcedInduction::advance_intake`) — the distinguishing claim is
     // already made above, by where the energy sits in the order spectrum,
     // not by which one is louder.

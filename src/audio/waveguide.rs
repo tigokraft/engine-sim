@@ -716,8 +716,8 @@ impl ValveTermination {
 /// $W \propto \rho A u^6 / c^3$, and leaves the constant to measurement; in
 /// pressure that constant runs from about 0.03 to 0.1 for flow through an
 /// orifice. This is the one number in the exhaust path with a range rather than
-/// a derivation, and it is recorded as such — see the open questions in
-/// `docs/measurements/calibration.md`. What it is *not* is the near-field rule
+/// a derivation, and it is set below that range, about as loud as the
+/// catalogue's own tests allow. What it is *not* is the near-field rule
 /// of thumb: the hydrodynamic pressure in a mixing layer is a tenth of the
 /// dynamic head, but that pressure does not propagate, and using it as though
 /// it did buries the firings under a hiss.
@@ -2430,8 +2430,7 @@ impl Turbine {
     /// Sets the shaft speed driving the blade-pass oscillator [rev/min].
     ///
     /// The real solved shaft speed — see
-    /// [`EngineSnapshot::turbo_rpm`](crate::audio::dsp::EngineSnapshot::turbo_rpm)
-    /// and `docs/TURBO_PLAN.md`'s TB6.
+    /// [`EngineSnapshot::turbo_rpm`](crate::audio::dsp::EngineSnapshot::turbo_rpm).
     pub fn set_shaft_rpm(&mut self, rpm: f32) {
         self.shaft_hz = rpm.max(0.0) / 60.0;
     }
@@ -2895,11 +2894,11 @@ impl ExhaustNetwork {
                 r,
                 stations.primary(i),
             );
-            // Off, and open question 7 in `docs/measurements/calibration.md`
-            // says what it costs to turn on: the primary's loop is nearly
-            // lossless, so a pulse goes round it thirty times and steepens on
-            // each pass, and the accumulation drowns the geometry the pipe is
-            // there to express.
+            // Off, though the steepening itself is right: the primary's loop is
+            // nearly lossless, so a pulse goes round it thirty times and steepens
+            // on each pass, and the accumulation drowns the geometry the pipe is
+            // there to express. Open: derive the wall loss that sets the trips,
+            // or steepen only the launched pulse on its one-way run.
             prim.set_steepening(false);
             let valve = ValveTermination::new(sample_rate, spec.area);
             primaries.push(prim);
@@ -3173,8 +3172,7 @@ impl ExhaustNetwork {
     /// [rev/min].
     ///
     /// The real solved shaft speed — see
-    /// [`EngineSnapshot::turbo_rpm`](crate::audio::dsp::EngineSnapshot::turbo_rpm)
-    /// and `docs/TURBO_PLAN.md`'s TB6.
+    /// [`EngineSnapshot::turbo_rpm`](crate::audio::dsp::EngineSnapshot::turbo_rpm).
     pub fn set_turbine_shaft_rpm(&mut self, rpm: f32) {
         for turbine in self.turbines.iter_mut().flatten() {
             turbine.set_shaft_rpm(rpm);
