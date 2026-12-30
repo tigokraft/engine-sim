@@ -9,6 +9,10 @@ use rust_engine_sim::ui::telemetry::Heard;
 const MAX_SCALE: f32 = 100.0;
 /// Room left round the scene inside the canvas [pt].
 const MARGIN: f32 = 36.0;
+/// How near its centre the listener can be taken hold of [pt].
+pub const GRAB: f32 = 14.0;
+/// How far inside a wall, and above the floor, a drag stops [m].
+const CLEAR: f32 = 0.1;
 
 pub const LISTENER: Color32 = Color32::from_rgb(230, 70, 60);
 pub const MOUTH: Color32 = Color32::from_rgb(240, 160, 50);
@@ -57,7 +61,7 @@ impl View {
     }
 
     /// The point drawn at `at`, its third coordinate that of `keep`.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn to_world(self, at: Pos2, keep: [f32; 3]) -> [f32; 3] {
         let [h, v] = self.plane.axes();
         let from_centre = at - self.centre;
@@ -107,9 +111,52 @@ impl View {
 }
 
 /// A dragged coordinate on the nearest 5 cm.
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn snap(value: f32) -> f32 {
     (value * 20.0).round() / 20.0
+}
+
+/// The listener being moved in one view.
+#[derive(Debug, Clone, Copy)]
+pub struct Drag {
+    /// The view as it was when the drag began, held so that the picture does
+    /// not move under the pointer.
+    pub view: View,
+    /// Where the listener was.
+    pub from: [f32; 3],
+    /// Where the pointer took hold.
+    grab: Pos2,
+}
+
+impl Drag {
+    pub fn new(view: View, from: [f32; 3], grab: Pos2) -> Self {
+        Self { view, from, grab }
+    }
+
+    /// Where the listener is with the pointer at `pointer`: moved as far as
+    /// the pointer has, put on a step if `snapped`, then kept inside the
+    /// walls. The axis the view does not show stays.
+    pub fn at(&self, pointer: Pos2, snapped: bool, room: Option<([f32; 3], [f32; 3])>) -> [f32; 3] {
+        let mut point = self.from;
+        if pointer == self.grab {
+            return point;
+        }
+        let moved = (pointer - self.grab) / self.view.scale;
+        for (axis, by) in self.view.plane.axes().into_iter().zip([moved.x, -moved.y]) {
+            let value = self.from[axis] + by;
+            let value = if snapped { snap(value) } else { value };
+            point[axis] = inside(value, axis, room);
+        }
+        point
+    }
+}
+
+/// `value` of one axis kept clear of the walls, and on Z of the floor or road.
+fn inside(value: f32, axis: usize, room: Option<([f32; 3], [f32; 3])>) -> f32 {
+    let (low, high) = room.map_or((f32::NEG_INFINITY, f32::INFINITY), |(lo, hi)| {
+        (lo[axis], hi[axis])
+    });
+    let low = if axis == 2 { low.max(0.0) } else { low };
+    value.min(high - CLEAR).max(low + CLEAR)
 }
 
 /// Draws the scene into `rect`, the listener last so that nothing hides it.

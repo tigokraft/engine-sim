@@ -225,6 +225,7 @@ impl eframe::App for Bench {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.session.read_telemetry(&mut self.telemetry);
+        self.room_tab.observe(&self.telemetry);
         self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
         self.analyzer.update(self.scope.as_mut(), dt as f32);
@@ -316,7 +317,7 @@ impl eframe::App for Bench {
         let screenshot = self.screenshot;
         egui::CentralPanel::default().show(ui, |ui| match tab {
             Tab::Bench => centre(ui, telemetry, analyzer),
-            Tab::Room => room_tab.show(ui, telemetry.heard.as_ref()),
+            Tab::Room => room_tab.show(ui, telemetry, &mut commands),
             Tab::Engine => {
                 let running = &telemetry.preset_name;
                 engine_tab.show(ui, engines, running, screenshot, &mut commands);
