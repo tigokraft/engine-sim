@@ -434,3 +434,80 @@ fn each_view_labels_the_marker_with_the_hidden_value_in_full() {
     window.run();
     assert_eq!(label(&window).0, "you, 1.90 m left");
 }
+
+/// Types `value` over X and leaves the field.
+fn type_x(window: &mut Shown, value: &str) {
+    window
+        .get_by_role_and_label(Role::TextInput, "X, right")
+        .focus();
+    window.run();
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(Event::Text(value.to_string()));
+    window.run();
+    window.key_press(egui::Key::Enter);
+    window.run();
+}
+
+/// Takes the simulation to be in `room`, heard from `point`.
+fn moved_into(window: &mut Shown, room: &str, position: ListeningPosition, point: [f32; 3]) {
+    window.state_mut().telemetry.acoustic_environment = room.to_string();
+    hear(window, position, point);
+}
+
+/// Wrong version: the line goes by the last place asked for, heard or not, or
+/// Automatic does not forget the place, or a place heard on the way to a
+/// refused one is not taken for accepted.
+#[test]
+fn a_room_that_cannot_take_the_accepted_place_says_so() {
+    let line = "Your place does not fit in garage. Listening from Beside until it does.";
+    let far = [30.0, 0.0, 1.2];
+    let beside = [1.9, 0.0, 1.2];
+    let mut window = window();
+    moved_into(&mut window, "asphalt", ListeningPosition::Beside, beside);
+    type_x(&mut window, "30");
+    moved_into(&mut window, "asphalt", ListeningPosition::Custom(far), far);
+    moved_into(&mut window, "garage", ListeningPosition::Beside, beside);
+    window.get_by_label(line);
+    moved_into(&mut window, "asphalt", ListeningPosition::Custom(far), far);
+    assert!(window.query_by_label_contains("does not fit").is_none());
+
+    // A refused place shows its reason alone and is not what is kept.
+    moved_into(&mut window, "garage", ListeningPosition::Beside, beside);
+    type_x(&mut window, "35");
+    window
+        .state_mut()
+        .tab
+        .refused("cannot listen there".to_string());
+    window.run();
+    window.get_by_label("cannot listen there");
+    assert!(window.query_by_label_contains("does not fit").is_none());
+    moved_into(&mut window, "asphalt", ListeningPosition::Custom(far), far);
+    assert!(window.query_by_label_contains("does not fit").is_none());
+
+    // Two asked before an answer: the first is heard, the second refused.
+    type_x(&mut window, "20");
+    type_x(&mut window, "90");
+    let near_by = [20.0, 0.0, 1.2];
+    moved_into(
+        &mut window,
+        "asphalt",
+        ListeningPosition::Custom(near_by),
+        near_by,
+    );
+    window
+        .state_mut()
+        .tab
+        .refused("cannot listen there".to_string());
+    moved_into(
+        &mut window,
+        "street",
+        ListeningPosition::Custom(near_by),
+        near_by,
+    );
+    assert!(window.query_by_label_contains("does not fit").is_none());
+
+    window.get_by_label("Automatic").click();
+    window.run();
+    moved_into(&mut window, "asphalt", ListeningPosition::Beside, beside);
+    assert!(window.query_by_label_contains("does not fit").is_none());
+}
