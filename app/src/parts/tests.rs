@@ -1,0 +1,79 @@
+use std::collections::HashMap;
+
+use super::*;
+use crate::check::check;
+use crate::form::rows;
+
+const S65: &str = include_str!("../../tests/fixtures/bmw_s65.toml");
+
+fn file(text: &str) -> DocumentMut {
+    text.parse().expect("toml")
+}
+
+fn named(file: &DocumentMut, path: &str) -> (String, String) {
+    let name = name(&Path::parse(path).expect("a path"), file);
+    (name.title, name.label)
+}
+
+fn pair(title: &str, label: &str) -> (String, String) {
+    (title.to_string(), label.to_string())
+}
+
+/// Wrong version: sections counted from 0, or each shape counted on its own.
+#[test]
+fn a_section_is_numbered_by_its_place_in_the_pipe() {
+    assert_eq!(
+        named(&file(S65), "exhaust.primaries[0].sections[1].radius"),
+        pair("Header pipe 1", "bend 2, centreline radius")
+    );
+}
+
+/// Wrong version: only the header pipes are parts of their own.
+#[test]
+fn a_collector_and_a_silencers_tube_name_their_part() {
+    let file = file(
+        "[exhaust.collector]\noutlet_diameter = 0.05\n\
+         [[exhaust.silencers]]\ntype = \"SharedMuffler\"\n\
+         [exhaust.silencers.inlet]\ndiameter = 0.05\n",
+    );
+    assert_eq!(
+        named(&file, "exhaust.collector.outlet_diameter"),
+        pair("Collector", "Outlet diameter")
+    );
+    assert_eq!(
+        named(&file, "exhaust.silencers[0].inlet.diameter"),
+        pair("Silencer 1", "Inlet tube, tube diameter")
+    );
+}
+
+/// Wrong version: a list's index, a sub-table's title or a list's name is left
+/// out of the label, or two keys share a help text up to its comma.
+#[test]
+fn no_two_rows_of_a_shipped_engine_have_one_name() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../engines");
+    let mut engines = 0;
+    let mut without_help = 0;
+    for entry in std::fs::read_dir(folder).expect("the engines") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        engines += 1;
+        let text = std::fs::read_to_string(&path).expect("an engine");
+        let file = file(&text);
+        let mut seen = HashMap::new();
+        for row in rows(&text, &check(&text)) {
+            let name = name(&row.path, &file);
+            without_help += usize::from(name.help.is_empty());
+            assert!(!name.label.is_empty(), "{path:?}: {}", row.path);
+            if let Some(other) = seen.insert((name.part, name.label.clone()), row.path.clone()) {
+                panic!(
+                    "{path:?}: {other} and {} are both {:?}",
+                    row.path, name.label
+                );
+            }
+        }
+    }
+    assert!(engines >= 19, "{engines} engines");
+    assert!(without_help > 0, "no row without help was tried");
+}
