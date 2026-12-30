@@ -31,7 +31,7 @@ Paused. The app comes first.
 - Block, pan, head and pipe material values are still constants in the code; move them into material files.
 - Report the side force on each bend.
 - Pipe walls lose too little sound and an area step loses too much pressure. Their tests are ignored.
-- A 20 mm grid is too coarse for the top of the band; the open end test that needs a finer one is ignored.
+- A 20 mm grid is too coarse for the top of the band. The open end check passes on 10 mm and is ignored on 20 mm.
 - Fixed build tolerances for each cylinder.
 - Burn duration from intake turbulence.
 - Report engine orders over the gaps between them beside each render, as a measure of how clean it sounds.
