@@ -212,7 +212,8 @@ fn a_place_too_near_a_mouth_is_not_asked_for() {
 }
 
 /// Wrong version: a typed value is put on a step or kept inside the walls as a
-/// dragged one is, or is sent at every letter.
+/// dragged one is, or is sent at every letter, or a second one is put into the
+/// place last heard and undoes the first.
 #[test]
 fn a_typed_value_is_sent_as_typed_once_the_field_is_left() {
     let mut window = window();
@@ -229,6 +230,20 @@ fn a_typed_value_is_sent_as_typed_once_the_field_is_left() {
     let commands = &window.state().commands;
     assert_eq!(commands.len(), 1, "{commands:?}");
     assert_eq!(moved_to(&commands[0]), [2.337, -0.5, 1.2]);
+
+    // The telemetry is still the old one when Y is typed after X.
+    window
+        .get_by_role_and_label(Role::TextInput, "Y, front")
+        .focus();
+    window.run();
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(Event::Text("1".to_string()));
+    window.run();
+    window.key_press(egui::Key::Enter);
+    window.run();
+    let commands = &window.state().commands;
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(moved_to(&commands[1]), [2.337, 1.0, 1.2]);
 }
 
 /// Wrong version: Automatic waits for a place the telemetry never names, or a
