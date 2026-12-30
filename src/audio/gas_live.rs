@@ -301,10 +301,9 @@ impl GasFeed {
     }
 
     /// Whether the solver thread has ended while it is still wanted.
-    ///
-    /// Always `false` for now.
     pub fn dead(&self) -> bool {
-        false
+        self.solver.as_ref().is_some_and(JoinHandle::is_finished)
+            && !self.shared.stop.load(Ordering::SeqCst)
     }
 }
 
