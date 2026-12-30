@@ -55,9 +55,9 @@ engine-sim is a work in progress. The app switches to a simpler exhaust model wh
 computer cannot keep up with the exact one, which on a Ryzen 5 3600 is nearly always, so a
 rendered file is the better way to judge how an engine sounds.
 
-The Engine tab in the app shows every value of the engine you are running. You can change
+The Engine tab in the app shows every value of an engine file. You can change most of
 them, undo, save the result as your own engine and drive it. The engines that come with
-the project are never overwritten. Drawing the exhaust and the room in 3D is not there yet.
+the project stay as they are. Drawing the exhaust and the room in 3D is not there yet.
 [docs/ROADMAP.md](docs/ROADMAP.md) has what comes next.
 
 ![The Engine tab with the BMW S65 open at its exhaust pipes, showing lengths, diameters and bends, with one length changed and not saved](docs/pictures/engine-tab.png)
