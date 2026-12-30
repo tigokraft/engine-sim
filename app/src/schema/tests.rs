@@ -628,6 +628,8 @@ fn sizes_are_shown_in_the_units_a_drawing_uses() {
         let label = if ends(&[
             "length",
             "diameter",
+            "diameter_in",
+            "diameter_out",
             "bore",
             "stroke",
             "lift",
