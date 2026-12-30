@@ -19,6 +19,24 @@ before any session that touches `src/audio` — it records what is already
 implemented, so it is not rediscovered, and how to diagnose a tonal problem by
 rendering rather than by reading code.
 
+## Aim and rules
+
+Aim: an engine simulator where the sound and the power come out of correct physics, for real engines
+built from their real specs. "(asked)" marks a requirement the project owner asked for.
+
+- Correct maths comes first. Sound, power and calculations must be right (asked).
+- Sound comes from shape, material and gas, everywhere. A part still made with a filter or a
+  synthetic voice is a gap to be replaced (asked).
+- Every part that makes sound in an engine gets simulated (asked).
+- Nothing is tuned to match a recording. A miss means the physics or an estimate is wrong. No fudge
+  factors, added noise, distortion or pitch wobble.
+- Tests take their expected values from exact answers, papers or published figures. State the source
+  and tolerance before seeing the result. Never take it from the code's own output. Old tests may be
+  fixed or replaced on the same terms.
+- Materials and engines are data files. Every engine value is marked published (with source) or
+  estimated.
+- Anything may be replaced if the result is better. The main branch never gets worse.
+
 ## Commit discipline (mandatory, applies to every model and every tool)
 
 - **Commit as you work.** A change that is finished is committed. Do not leave
