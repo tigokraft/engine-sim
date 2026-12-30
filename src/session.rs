@@ -1022,6 +1022,7 @@ mod load_tests;
 mod tests {
     use super::*;
     use crate::bench::DynoMode;
+    use crate::physics::control::LimiterMode;
 
     /// Reads the telemetry until `done` accepts it, or panics after `limit`.
     fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
@@ -1133,6 +1134,64 @@ mod tests {
         }
         let coasted: Vec<_> = rig.curve.points().copied().collect();
         assert_eq!(coasted, pulled);
+    }
+
+    /// The curve starts once the crank has turned a whole four-stroke cycle,
+    /// two revolutions, at full load: the torque is a mean over that cycle.
+    #[test]
+    fn the_first_point_comes_after_two_revolutions_at_full_load() {
+        let mut rig = running_rig();
+        rig.driveline.throttle_target = 1.0;
+        let dt = 1.0 / SIM_HZ;
+        // Crank travel at full load before the frame just run [deg].
+        let mut before = 0.0;
+        for _ in 0..4800 {
+            advance(&mut rig, dt, true).expect("the engine runs");
+            if rig.driveline.throttle < FULL_THROTTLE {
+                continue;
+            }
+            assert!(!rig.driveline.cutting(), "the limiter came first");
+            // 360 degrees a revolution, 60 seconds a minute.
+            let turned = rig.driveline.rpm / 60.0 * 360.0 * dt;
+            if !rig.curve.is_empty() {
+                assert!(before >= 720.0, "recorded after {before} deg");
+                assert!(before < 720.0 + 2.0 * turned, "late, at {before} deg");
+                return;
+            }
+            before += turned;
+        }
+        panic!("nothing was recorded");
+    }
+
+    /// A soft limiter cuts some frames below the redline, where nothing else
+    /// says the engine is cut. Halfway into its margin that is four frames in
+    /// eight, too often for a whole cycle at full load to pass between them.
+    #[test]
+    fn a_soft_limiter_cutting_below_the_redline_records_nothing() {
+        let mut rig = running_rig();
+        rig.block.ecu.limiter_mode = LimiterMode::SoftCut;
+        let margin = rig.block.ecu.limiter_soft_margin.max(50.0);
+        let held = rig.driveline.redline - margin / 2.0;
+        rig.driveline.rpm = held;
+        // A pull that does not climb: the dyno holds the speed at full load.
+        rig.driveline.dyno_mode = DynoMode::SweepPull {
+            start_rpm: held,
+            rate_rpm_s: 0.0,
+        };
+        let (mut cut, mut fired) = (0, 0);
+        for _ in 0..1440 {
+            advance(&mut rig, 1.0 / SIM_HZ, true).expect("the engine runs");
+            if rig.driveline.throttle < FULL_THROTTLE {
+                continue;
+            }
+            assert!(!rig.driveline.cutting(), "at {} rpm", rig.driveline.rpm);
+            match rig.block.ecu.active_cut {
+                LimiterCut::None => fired += 1,
+                _ => cut += 1,
+            }
+        }
+        assert!(cut > 100 && fired > 100, "{cut} cut, {fired} fired");
+        assert_eq!(rig.curve.len(), 0);
     }
 
     /// The frame the starter lets go in is not full load, even with the
