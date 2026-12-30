@@ -280,7 +280,6 @@ fn an_inner_array_on_the_brackets_line_takes_the_mark() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_file_with_crlf_line_ends_keeps_them() {
     let text = "a = 1\r\nb = 2 # x\r\n";
     let new = after(text, &[set("b", "3")]);

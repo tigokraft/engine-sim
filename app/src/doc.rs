@@ -18,6 +18,7 @@
 //! - an element of an array over several lines puts `# [user]` after the
 //!   opening `[` (`# [user] X` where the line had `# X`), and after the inner
 //!   one where the first element opens such an array on the same line;
+//! - a file with CRLF line ends keeps them;
 //! - nothing under `[identity]` is marked;
 //! - an inline table is refused.
 
@@ -140,8 +141,16 @@ impl Document {
 /// `text` with the edits of `batch` made one after another. It is parsed anew
 /// for each, because where a line's comment is stored depends on what is around
 /// it. An edit that changes nothing leaves the text as it was.
-fn edited(text: &str, batch: &[Edit]) -> Result<String, String> {
-    let mut text = text.to_string();
+fn edited(original: &str, batch: &[Edit]) -> Result<String, String> {
+    // toml_edit writes every line end as LF, so a CRLF file is edited as LF and
+    // turned back.
+    let crlf = original.contains("\r\n");
+    let start = if crlf {
+        original.replace("\r\n", "\n")
+    } else {
+        original.to_string()
+    };
+    let mut text = start.clone();
     for Edit::Set { path, value } in batch {
         let new: Value = value
             .parse()
@@ -155,7 +164,11 @@ fn edited(text: &str, batch: &[Edit]) -> Result<String, String> {
             text = file.to_string();
         }
     }
-    Ok(text)
+    Ok(match (text == start, crlf) {
+        (true, _) => original.to_string(),
+        (false, true) => text.replace('\n', "\r\n"),
+        (false, false) => text,
+    })
 }
 
 /// Walks the tables down to the key holding the value at `path` and sets it.
