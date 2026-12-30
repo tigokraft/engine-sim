@@ -26,7 +26,6 @@ fn redline(editor: &Editor) -> f64 {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn open_change_undo_redo_save_as_and_drive() {
     let (shipped, own) = folders("thin");
     let file = shipped.join("bmw_s65.toml");
@@ -73,7 +72,6 @@ fn open_change_undo_redo_save_as_and_drive() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_draft_with_a_problem_is_kept_and_does_not_drive() {
     let (shipped, own) = folders("draft");
     let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
@@ -96,7 +94,6 @@ fn a_draft_with_a_problem_is_kept_and_does_not_drive() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn undo_goes_back_past_a_save_as_and_shows_as_unsaved() {
     let (shipped, own) = folders("undo");
     let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
@@ -122,7 +119,6 @@ fn undo_goes_back_past_a_save_as_and_shows_as_unsaved() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_failed_save_as_changes_nothing() {
     let (shipped, _) = folders("failed");
     let file = shipped.join("bmw_s65.toml");
@@ -147,7 +143,6 @@ fn a_failed_save_as_changes_nothing() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_name_with_a_quote_and_a_backslash_is_saved_as_it_is() {
     let (shipped, own) = folders("quoted");
     let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
@@ -155,4 +150,103 @@ fn a_name_with_a_quote_and_a_backslash_is_saved_as_it_is() {
     let saved = editor.save_as(name, &own, &shipped).expect("saves");
     let again = Editor::open(&saved, &shipped).expect("opens");
     assert_eq!(again.drive().expect("it drives").0.name, name);
+}
+
+/// The S65 opened from the shipped folder, and the folders.
+fn opened(test: &str) -> (Editor, PathBuf, PathBuf) {
+    let (shipped, own) = folders(test);
+    let editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
+    (editor, shipped, own)
+}
+
+/// `value` typed into the redline field and not yet committed.
+fn draft(editor: &mut Editor, value: &str) {
+    editor
+        .drafts
+        .insert("block.redline".to_string(), value.to_string());
+}
+
+#[test]
+fn a_save_takes_what_was_just_typed() {
+    let (mut editor, shipped, own) = opened("typed-save");
+    draft(&mut editor, "7500");
+    let saved = editor.save_as("My S65", &own, &shipped).expect("saves");
+    assert!(editor.drafts.is_empty());
+    let again = Editor::open(&saved, &shipped).expect("opens");
+    assert_eq!(redline(&again), 7500.0);
+    assert!(!editor.doc.is_dirty());
+
+    draft(&mut editor, "7600");
+    assert_eq!(editor.save(&shipped), Ok(()));
+    assert!(editor.drafts.is_empty());
+    let again = Editor::open(&saved, &shipped).expect("opens");
+    assert_eq!(redline(&again), 7600.0);
+}
+
+#[test]
+fn undo_takes_back_what_was_just_typed() {
+    let (mut editor, _, _) = opened("typed-undo");
+    editor
+        .edit(&[set("block.redline", "7000.0")])
+        .expect("edits");
+    draft(&mut editor, "7500");
+    editor.undo();
+    assert!(editor.drafts.is_empty());
+    assert_eq!(redline(&editor), 7000.0);
+    editor.redo();
+    assert_eq!(redline(&editor), 7500.0);
+    editor.undo();
+    editor.undo();
+    assert_eq!(redline(&editor), 8400.0);
+}
+
+#[test]
+fn what_was_just_typed_ends_the_redo() {
+    let (mut editor, _, _) = opened("typed-redo");
+    editor
+        .edit(&[set("block.redline", "7000.0")])
+        .expect("edits");
+    editor.undo();
+    draft(&mut editor, "7500");
+    editor.redo();
+    assert!(editor.drafts.is_empty());
+    assert_eq!(redline(&editor), 7500.0);
+}
+
+#[test]
+fn an_edit_leaves_what_is_being_typed_alone() {
+    let (mut editor, _, _) = opened("typed-edit");
+    draft(&mut editor, "7500");
+    editor.edit(&[set("cylinder.bore", "0.09")]).expect("edits");
+    assert_eq!(
+        editor.drafts.get("block.redline").map(String::as_str),
+        Some("7500")
+    );
+    assert_eq!(redline(&editor), 8400.0);
+}
+
+#[test]
+fn a_failed_save_as_keeps_what_was_just_typed() {
+    let (mut editor, shipped, _) = opened("typed-failed");
+    let file = editor.path.clone();
+    draft(&mut editor, "7500");
+    assert_eq!(
+        editor.save_as("My S65", &shipped, &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert!(editor.drafts.is_empty());
+    assert_eq!(redline(&editor), 7500.0);
+    assert!(editor.doc.is_dirty());
+    assert_eq!(editor.path, file);
+    editor.undo();
+    assert_eq!(redline(&editor), 8400.0);
+}
+
+#[test]
+fn a_draft_that_is_no_value_is_dropped_on_save() {
+    let (mut editor, shipped, own) = opened("typed-junk");
+    draft(&mut editor, "abc");
+    editor.save_as("My S65", &own, &shipped).expect("saves");
+    assert!(editor.drafts.is_empty());
+    assert_eq!(redline(&editor), 8400.0);
 }
