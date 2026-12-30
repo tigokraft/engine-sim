@@ -24,7 +24,6 @@ fn shipped_engines() -> PathBuf {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn linux_keeps_own_engines_in_the_data_folder() {
     let at = |set| own_dir(Os::Linux, env(set));
     assert_eq!(
@@ -44,7 +43,6 @@ fn linux_keeps_own_engines_in_the_data_folder() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_mac_keeps_them_in_application_support() {
     assert_eq!(
         own_dir(Os::Mac, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")])),
@@ -53,7 +51,6 @@ fn a_mac_keeps_them_in_application_support() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_name_cannot_leave_the_folder() {
     for (name, file) in [
         ("BMW S65", "bmw_s65"),
@@ -68,7 +65,6 @@ fn a_name_cannot_leave_the_folder() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_name_taken_in_another_case_is_not_reused() {
     let dir = scratch("clash");
     assert_eq!(free_path(&dir, "My V8"), dir.join("my_v8.toml"));
@@ -79,7 +75,6 @@ fn a_name_taken_in_another_case_is_not_reused() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_shipped_file_is_never_written() {
     let shipped = scratch("shipped");
     let path = shipped.join("a.toml");
@@ -113,7 +108,6 @@ fn a_shipped_file_is_never_written() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_write_that_fails_part_way_leaves_the_old_file_and_nothing_else() {
     let dir = scratch("partial");
     let path = dir.join("a.toml");
@@ -134,7 +128,6 @@ fn a_write_that_fails_part_way_leaves_the_old_file_and_nothing_else() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_file_changed_outside_is_not_written_over() {
     let dir = scratch("outside");
     let path = dir.join("own/a.toml");
@@ -156,7 +149,6 @@ fn a_file_changed_outside_is_not_written_over() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn the_list_holds_every_shipped_file_the_s65_among_them() {
     let own = scratch("list-own");
     let listed = list(&shipped_engines(), &own);
@@ -171,7 +163,6 @@ fn the_list_holds_every_shipped_file_the_s65_among_them() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_broken_file_is_listed_with_its_error() {
     let own = scratch("broken");
     fs::write(own.join("bad.toml"), "[identity\n").expect("a file");
@@ -183,7 +174,6 @@ fn a_broken_file_is_listed_with_its_error() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_missing_engine_folder_says_where_it_looked() {
     let dir = scratch("missing");
     let (local, source) = (dir.join("here"), dir.join("there"));
@@ -199,11 +189,85 @@ fn a_missing_engine_folder_says_where_it_looked() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn an_own_copy_says_once_where_it_came_from() {
     let line = "# Own engine saved from a.toml. [user] marks a changed value; \
                 older comments may describe the old one.";
     let copy = own_copy_text("# BMW\nx = 1\n", "a.toml");
     assert_eq!(copy, format!("{line}\n# BMW\nx = 1\n"));
     assert_eq!(own_copy_text(&copy, "b.toml"), copy);
+}
+
+#[test]
+fn a_link_into_shipped_is_refused() {
+    let dir = scratch("link-in");
+    let shipped = dir.join("shipped");
+    let own = dir.join("own");
+    fs::create_dir(&shipped).expect("a folder");
+    fs::create_dir(&own).expect("a folder");
+    fs::write(shipped.join("a.toml"), "old").expect("a file");
+    let link = own.join("a.toml");
+    std::os::unix::fs::symlink(shipped.join("a.toml"), &link).expect("a link");
+    assert_eq!(
+        save(&link, "new", Some("old"), &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert!(fs::symlink_metadata(&link).expect("the link").is_symlink());
+    assert_eq!(
+        fs::read_to_string(shipped.join("a.toml")).expect("a file"),
+        "old"
+    );
+}
+
+#[test]
+fn a_linked_own_file_is_written_through_the_link() {
+    let dir = scratch("link-own");
+    let real = dir.join("real");
+    let own = dir.join("own");
+    fs::create_dir(&real).expect("a folder");
+    fs::create_dir(&own).expect("a folder");
+    fs::write(real.join("b.toml"), "old").expect("a file");
+    let link = own.join("b.toml");
+    std::os::unix::fs::symlink(real.join("b.toml"), &link).expect("a link");
+    assert_eq!(save(&link, "new", Some("old"), &dir.join("none")), Ok(()));
+    assert_eq!(
+        fs::read_to_string(real.join("b.toml")).expect("a file"),
+        "new"
+    );
+    assert!(fs::symlink_metadata(&link).expect("the link").is_symlink());
+}
+
+#[test]
+fn a_missing_folder_cannot_hide_a_link_into_shipped() {
+    let dir = scratch("link-behind");
+    let shipped = dir.join("shipped");
+    let own = dir.join("own");
+    fs::create_dir(&shipped).expect("a folder");
+    fs::create_dir(&own).expect("a folder");
+    fs::write(shipped.join("a.toml"), "old").expect("a file");
+    std::os::unix::fs::symlink(&shipped, own.join("link")).expect("a link");
+    let through = own.join("missing/../link");
+    assert_eq!(
+        save(&through.join("a.toml"), "new", Some("old"), &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert_eq!(
+        save(&through.join("b.toml"), "new", None, &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert_eq!(
+        fs::read_to_string(shipped.join("a.toml")).expect("a file"),
+        "old"
+    );
+    assert!(!shipped.join("b.toml").exists());
+    assert!(!own.join("missing").exists());
+}
+
+#[test]
+fn an_own_copy_ends_its_line_as_the_file_does() {
+    let line = "# Own engine saved from a.toml. [user] marks a changed value; \
+                older comments may describe the old one.";
+    assert_eq!(
+        own_copy_text("x = 1\r\n", "a.toml"),
+        format!("{line}\r\nx = 1\r\n")
+    );
 }
