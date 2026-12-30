@@ -375,8 +375,12 @@ fn a_place_sent_during_a_move_waits_for_it() {
                 ListeningPosition::Trackside
             };
             assert_eq!(position, expected, "after {waited} samples");
-            if waited == 2 * out {
-                assert!(synth.take_retired().is_some(), "the first place left");
+            if waited > out && !synth.swapping() {
+                // The move is over, but the box of the place left is still here.
+                waiting = synth.request_swap(waiting.take().unwrap()).err();
+                assert!(waiting.is_some(), "taken over the first place left");
+                let left = synth.take_retired().expect("the first place left");
+                assert_eq!(left.listening.position, ListeningPosition::Beside);
             }
         }
     }
