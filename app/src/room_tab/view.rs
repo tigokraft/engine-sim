@@ -204,12 +204,49 @@ pub fn paint(ui: &Ui, rect: Rect, view: &View, heard: &Heard, listener: [f32; 3]
     }
     let at = view.to_screen(listener);
     painter.circle(at, 7.0, LISTENER, Stroke::new(2.0, Color32::WHITE));
-    text(
-        at - Vec2::new(0.0, 11.0),
-        Align2::CENTER_BOTTOM,
-        "you",
+    let words = painter.layout_no_wrap(
+        marker_words(view.plane, listener),
+        FontId::proportional(12.0),
         Color32::WHITE,
     );
+    // On its own ground, so that the car's lines do not run through it.
+    let pad = Vec2::splat(3.0);
+    let ground = marker_label(words.size() + 2.0 * pad, at, rect);
+    painter.rect_filled(ground, 3.0, CANVAS_FILL);
+    painter.galley(ground.min + pad, words, Color32::WHITE);
+}
+
+/// What the listener's label says: the coordinate the view cannot show, without
+/// which a place beside the car looks like one inside it.
+pub fn marker_words(plane: Plane, [x, _, z]: [f32; 3]) -> String {
+    match plane {
+        Plane::Top => format!("you, {z:.2} m up"),
+        // What would be written as 0.00 m is neither right nor left.
+        Plane::Side if x.abs() < 0.005 => "you, in the middle".to_string(),
+        Plane::Side => {
+            let side = if x > 0.0 { "right" } else { "left" };
+            format!("you, {:.2} m {side}", x.abs())
+        }
+    }
+}
+
+/// Where a label of `size` goes for a marker at `marker`: over it, under it at
+/// the top of `canvas`, and never past an edge.
+pub fn marker_label(size: Vec2, marker: Pos2, canvas: Rect) -> Rect {
+    // Clear of the marker and its ring.
+    let gap = 10.0;
+    let over = marker.y - gap - size.y;
+    let top = if over < canvas.top() {
+        marker.y + gap
+    } else {
+        over
+    };
+    let left = marker.x - 0.5 * size.x;
+    let corner = Pos2::new(
+        left.min(canvas.right() - size.x).max(canvas.left()),
+        top.min(canvas.bottom() - size.y).max(canvas.top()),
+    );
+    Rect::from_min_size(corner, size)
 }
 
 /// The car's outline: the lower body, the boot and the cabin.

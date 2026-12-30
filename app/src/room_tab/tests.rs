@@ -364,3 +364,46 @@ fn a_value_still_being_typed_is_sent_when_the_tab_is_left() {
     assert_eq!(moves.len(), 1, "{moves:?}");
     assert_eq!(moved_to(moves[0]), [2.337, y, z]);
 }
+
+/// The label drawn at the marker, and the room it takes.
+fn label(window: &Shown) -> (String, egui::Rect) {
+    let shapes = &window.output().shapes;
+    let found = shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if text.galley.text().starts_with("you,") => {
+            let words = text.galley.text().to_string();
+            Some((words, text.visual_bounding_rect()))
+        }
+        _ => None,
+    });
+    found.expect("a label at the marker")
+}
+
+/// Wrong version: a view draws a bare "you", or cuts its label at the edge when
+/// the listener is dragged out of the picture.
+#[test]
+fn each_view_labels_the_marker_with_the_hidden_value_in_full() {
+    let mut window = window();
+    hear(
+        &mut window,
+        ListeningPosition::Custom([-1.9, -0.5, 1.2]),
+        [-1.9, -0.5, 1.2],
+    );
+    assert_eq!(label(&window).0, "you, 1.20 m up");
+    let (marker, _) = drawn(&window, [-1.9, -0.5, 1.2]);
+    window.event(Event::PointerMoved(marker));
+    button(&mut window, marker, true);
+    window.event(Event::PointerMoved(marker - vec2(2000.0, 2000.0)));
+    window.run_steps(2);
+    let canvas = window
+        .ctx
+        .read_response(Id::new(CANVAS))
+        .expect("drawn")
+        .rect;
+    let (words, at) = label(&window);
+    assert!(canvas.contains_rect(at), "{words} at {at:?} in {canvas:?}");
+    button(&mut window, marker, false);
+
+    window.state_mut().tab.plane = Plane::Side;
+    window.run();
+    assert_eq!(label(&window).0, "you, 1.90 m left");
+}

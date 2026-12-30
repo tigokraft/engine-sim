@@ -1,4 +1,4 @@
-use eframe::egui::{pos2, vec2};
+use eframe::egui::{pos2, vec2, Rect};
 use rust_engine_sim::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
 use rust_engine_sim::audio::propagation::AperturePositions;
 
@@ -78,5 +78,34 @@ fn a_drag_moves_the_listener_as_far_as_the_pointer_moves() {
     let point = drag.at(grab + vec2(40.0, -80.0), true, None);
     for (axis, want) in [2.9, 1.5, 1.2].into_iter().enumerate() {
         assert!((point[axis] - want).abs() < 1e-6, "{point:?}");
+    }
+}
+
+/// Wrong version: the label hides which side or how high, or the sign is read
+/// the wrong way round.
+#[test]
+fn the_marker_says_what_its_view_cannot_show() {
+    let words = |plane, x| marker_words(plane, [x, -0.5, 1.2]);
+    assert_eq!(words(Plane::Side, 1.9), "you, 1.90 m right");
+    assert_eq!(words(Plane::Side, -1.9), "you, 1.90 m left");
+    assert_eq!(words(Plane::Side, -0.001), "you, in the middle");
+    assert_eq!(words(Plane::Top, -1.9), "you, 1.20 m up");
+}
+
+/// Wrong version: the label is centred over the marker wherever that is, and
+/// the edge of the picture cuts it.
+#[test]
+fn the_marker_label_stays_inside_the_picture() {
+    let canvas = Rect::from_min_max(pos2(100.0, 100.0), pos2(500.0, 400.0));
+    let size = vec2(120.0, 20.0);
+    for marker in [
+        pos2(300.0, 250.0),
+        pos2(102.0, 102.0),
+        pos2(498.0, 398.0),
+        pos2(900.0, -50.0),
+    ] {
+        let label = marker_label(size, marker, canvas);
+        assert!(canvas.contains_rect(label), "{marker:?}: {label:?}");
+        assert!(!label.contains(marker), "{marker:?}: {label:?}");
     }
 }
