@@ -51,3 +51,15 @@ fn a_solver_that_cannot_step_its_exhaust_is_dead_and_let_go() {
         ended.recv_timeout(Duration::from_secs(60)).expect(what);
     }
 }
+
+/// Every path holds the feed's stop flag: each grid, with the cutout shut and
+/// open. They are all built before `start` returns, and a solver that has been
+/// fed nothing only parks, so the count does not depend on time.
+#[test]
+fn every_path_of_the_solver_holds_the_stop_flag() {
+    let mut block = EnginePreset::inline_four().block(Environment::default());
+    block.exhaust.cutout_fitted = true;
+    let (feed, _tap) = start(&block, 48_000.0, &LiveOptions::default()).expect("a solver");
+    // The feed's own, and two grids by two states of the cutout.
+    assert_eq!(Arc::strong_count(&feed.shared.stop), 5);
+}
