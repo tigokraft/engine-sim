@@ -4,7 +4,7 @@ engine-sim is an engine simulator written in Rust. Nothing in it is a recording.
 is calculated from the engine's own physics, so you can pick an engine, press the throttle
 and hear it run, while the graphs show speed, torque, power and cylinder pressure.
 
-![The bench tab during a dyno pull with a BMW S65 V8: rev counter at 8332 rpm, torque and power curves, cylinder pressure and the sound spectrum](docs/pictures/bench.png)
+![The bench tab during a dyno pull with a BMW S65 V8: rev counter at 8325 rpm, torque and power curves, cylinder pressure and the sound spectrum](docs/pictures/bench.png)
 
 An engine is a `.toml` file in `engines/` with its bore, stroke, cams, firing order and
 all its pipes. From that, the simulator solves pressure and temperature in each cylinder,
