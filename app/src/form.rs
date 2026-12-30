@@ -176,6 +176,7 @@ fn row(value: &Value, at: &Place, field: Option<&Field>, report: &Report) -> Row
     };
 
     let literal = value.clone().decorated("", "").to_string();
+    let literal_breaks = literal.contains('\n');
     let shown = match value {
         Value::String(text) if widget != Widget::Number => text.value().clone(),
         Value::Boolean(on) => on.value().to_string(),
@@ -185,6 +186,10 @@ fn row(value: &Value, at: &Place, field: Option<&Field>, report: &Report) -> Row
             literal
         }),
     };
+    // The document refuses to edit a string written over more than one line.
+    if matches!(value, Value::String(_)) && literal_breaks {
+        widget = Widget::ReadOnly;
+    }
 
     let problems: Vec<&str> = report
         .problems

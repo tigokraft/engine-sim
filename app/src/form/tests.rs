@@ -207,7 +207,6 @@ fn note_row(literal: &str) -> Row {
 }
 
 #[test]
-#[ignore = "piece: fixes"]
 fn a_string_over_two_lines_is_read_only() {
     let note = note_row("\"\"\"a\nb\"\"\"");
     assert_eq!(
@@ -218,7 +217,6 @@ fn a_string_over_two_lines_is_read_only() {
 }
 
 #[test]
-#[ignore = "piece: fixes"]
 fn an_escaped_break_in_a_one_line_string_stays_editable() {
     assert_eq!(note_row(r#""a\nb""#).widget, Widget::Text);
 }
