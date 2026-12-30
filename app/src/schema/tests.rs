@@ -736,7 +736,7 @@ fn leave_out(
                         .unwrap_or_else(|| panic!("no entry for {path}"));
                     let index = FIELDS
                         .iter()
-                        .position(|f| std::ptr::eq(f, entry))
+                        .position(|f| f == entry)
                         .expect("in the table");
                     if seen.insert(index) {
                         let mut without = file.clone();
