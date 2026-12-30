@@ -161,9 +161,10 @@ pub fn own_copy_text(text: &str, source: &str) -> String {
     if text.starts_with(HEADER) {
         return text.to_string();
     }
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     format!(
         "{HEADER} {source}. [user] marks a changed value; \
-         older comments may describe the old one.\n{text}"
+         older comments may describe the old one.{end}{text}"
     )
 }
 

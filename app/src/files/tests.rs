@@ -263,7 +263,6 @@ fn a_missing_folder_cannot_hide_a_link_into_shipped() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn an_own_copy_ends_its_line_as_the_file_does() {
     let line = "# Own engine saved from a.toml. [user] marks a changed value; \
                 older comments may describe the old one.";
