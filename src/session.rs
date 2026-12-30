@@ -566,10 +566,6 @@ fn switch(
         return false;
     }
     let before = rig.choice();
-    let before_scene = Scene {
-        surroundings: rig.preset.listening.environment.clone(),
-        wish: scene.wish,
-    };
     // Dropped before the new one is opened, so the old device is released before
     // another is asked for — some backends will not open a second stream
     // otherwise.
@@ -579,7 +575,7 @@ fn switch(
         return true;
     }
     let choices = [before, Choice::catalogue(0)];
-    if let Some(restored) = first_working(choices, environment, &before_scene, events) {
+    if let Some(restored) = first_working(choices, environment, scene, events) {
         *rig = restored;
     }
     false
@@ -812,21 +808,14 @@ fn simulation_thread(
                 }
                 Ok(Command::SelectAcousticEnvironment(name)) => {
                     if name != scene.surroundings.as_str() {
-                        match AcousticEnvironment::load(&name) {
-                            Ok(surroundings) => {
-                                let next = Scene {
-                                    surroundings,
-                                    wish: scene.wish,
-                                };
-                                let choice = rig.choice();
-                                if switch(&mut rig, choice, environment, &next, &events) {
-                                    scene = next;
-                                }
-                                settle(&mut rig, muted, gas_wanted);
-                            }
-                            Err(err) => {
-                                let _ = events.send(SimEvent::AudioFailed(err.to_string()));
-                            }
+                        let mut next = scene.clone();
+                        if moved(&events, || {
+                            next.surroundings =
+                                AcousticEnvironment::load(&name).map_err(|why| why.to_string())?;
+                            let place = place_in(&rig.config, &rig.mouths, &next)?;
+                            rig.listen_from(place)
+                        }) {
+                            scene = next;
                         }
                     }
                 }

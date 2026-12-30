@@ -289,3 +289,48 @@ fn a_panic_while_a_place_is_built_leaves_the_old_one() {
     assert_eq!(position(&after), ListeningPosition::Beside);
     stop(session);
 }
+
+/// Chosen from the list of rooms as the running engine's tests of a move do it.
+#[test]
+fn a_change_of_room_leaves_the_engine_running() {
+    keeps_running(
+        Command::SelectAcousticEnvironment("garage".to_string()),
+        |t| t.acoustic_environment == "garage",
+    );
+}
+
+/// A room whose file is missing, and one whose wall, 15 m back, stands before
+/// where `[sources]` puts a tailpipe, are not the end of the audio.
+#[test]
+fn a_room_that_cannot_be_had_is_refused_and_the_old_one_kept() {
+    let session = Session::start().expect("the thread starts");
+    let far = loaded("Far", |preset| {
+        let put = SourceOverride {
+            position: Some([0.45, -20.0, 0.35]),
+            ..SourceOverride::default()
+        };
+        preset.sources.insert("tailpipe_1".to_string(), put);
+    });
+    load(&session, far);
+    let before = wait_for(&session, |t| t.preset_name == "Far").heard;
+    after_all(&session, 0.5);
+    forget_events(&session);
+
+    for (room, says, mark) in [
+        ("no_such_room", "no_such_room", 0.1),
+        ("garage", "tailpipe_1", 0.2),
+    ] {
+        let _ = session
+            .commands()
+            .send(Command::SelectAcousticEnvironment(room.to_string()));
+        let why = refusal(&session);
+        assert!(why.contains(says), "{why}");
+        let after = after_all(&session, mark);
+        assert_eq!(after.acoustic_environment, "asphalt");
+        assert_eq!(after.heard, before, "{room}");
+        assert_eq!(after.preset_name, "Far");
+    }
+    let event = session.events().try_recv();
+    assert!(event.is_err(), "{event:?}");
+    stop(session);
+}
