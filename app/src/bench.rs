@@ -35,7 +35,6 @@ struct Shot {
 pub enum Tab {
     Bench,
     Engine,
-    /// No button leads here yet: `--tab room` does.
     Room,
 }
 
@@ -253,6 +252,7 @@ impl eframe::App for Bench {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut tab, Tab::Bench, "Bench");
                 ui.selectable_value(&mut tab, Tab::Engine, "Engine");
+                ui.selectable_value(&mut tab, Tab::Room, "Room");
                 ui.separator();
                 if let Some(path) = engines.bench_picker(ui, &telemetry.preset_name) {
                     wanted = Some(path);
