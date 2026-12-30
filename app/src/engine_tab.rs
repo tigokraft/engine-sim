@@ -4,8 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Button, ComboBox, Id, Key, KeyboardShortcut, Modal, Modifiers, RichText, ScrollArea,
-    TextEdit, Ui,
+    self, Button, ComboBox, Id, Key, KeyboardShortcut, Modal, Modifiers, RichText, TextEdit, Ui,
 };
 use engine_bench::check::Problem;
 use engine_bench::editor::Editor;
@@ -329,7 +328,8 @@ impl EngineTab {
             ui.label("No engine file is open.");
             return;
         };
-        problems(ui, &editor.report.problems, &editor.report.warnings);
+        let report = &editor.report;
+        form::problems(ui, &report.problems, &report.warnings, editor.doc.text());
         ui.separator();
         // A bar of its own width, as a floating one covers the units.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -501,31 +501,6 @@ fn undo_keys(ui: &Ui, asking: bool) -> (bool, bool) {
         let redo = input.consume_shortcut(&REDO);
         (input.consume_shortcut(&UNDO), redo)
     })
-}
-
-/// Every problem and warning with its path; the form shows only those that
-/// sit on a value.
-fn problems(ui: &mut Ui, problems: &[Problem], warnings: &[Problem]) {
-    if problems.is_empty() && warnings.is_empty() {
-        return;
-    }
-    let (red, amber) = (ui.visuals().error_fg_color, ui.visuals().warn_fg_color);
-    ui.label(format!(
-        "Problems: {}, warnings: {}",
-        problems.len(),
-        warnings.len()
-    ));
-    ScrollArea::vertical()
-        .id_salt("problems")
-        .max_height(110.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for (list, colour) in [(problems, red), (warnings, amber)] {
-                for problem in list {
-                    ui.colored_label(colour, written(problem));
-                }
-            }
-        });
 }
 
 /// A problem with where it is.

@@ -6,7 +6,7 @@ use eframe::egui::{self, CollapsingHeader, Label, RichText, TextEdit};
 use rust_engine_sim::bench::path::{Path, Seg};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
-use crate::check::Report;
+use crate::check::{Problem, Report};
 use crate::doc::Edit;
 use crate::parts::{self, Name};
 use crate::schema::{self, Field, Kind, EXCEPTIONS, FIELDS};
@@ -344,6 +344,39 @@ fn fields(
             }
         });
     }
+}
+
+/// Lists every problem and warning with where it is; the rows show only those
+/// that sit on a value. `text` is the file's, and nothing is drawn where there
+/// is nothing wrong.
+pub fn problems(ui: &mut egui::Ui, problems: &[Problem], warnings: &[Problem], text: &str) {
+    if problems.is_empty() && warnings.is_empty() {
+        return;
+    }
+    // A file that cannot be read has no names, only the keys.
+    let file = text.parse::<DocumentMut>().unwrap_or_default();
+    let (red, amber) = (ui.visuals().error_fg_color, ui.visuals().warn_fg_color);
+    ui.label(format!(
+        "Problems: {}, warnings: {}",
+        problems.len(),
+        warnings.len()
+    ));
+    egui::ScrollArea::vertical()
+        .id_salt("problems")
+        .max_height(110.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (list, colour) in [(problems, red), (warnings, amber)] {
+                for problem in list {
+                    let path = problem.path.as_ref();
+                    let place = match path.filter(|path| !path.segments().is_empty()) {
+                        Some(path) => format!("{} ({path})", parts::name(path, &file).full()),
+                        None => "whole file".to_string(),
+                    };
+                    ui.colored_label(colour, format!("{place}: {}", problem.message));
+                }
+            }
+        });
 }
 
 /// Draws one row's name, widget and unit, and returns its edit.

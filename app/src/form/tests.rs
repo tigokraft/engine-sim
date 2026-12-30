@@ -358,10 +358,29 @@ fn fields_share_an_edge_and_the_form_fills_the_panel() {
 #[test]
 fn hovering_a_name_shows_the_whole_help_and_the_key() {
     let mut window = window(&["cylinder.cam_aggressiveness"]);
-    window.get_by_role_and_label(Role::Label, "Cam ramp").hover();
+    window
+        .get_by_role_and_label(Role::Label, "Cam ramp")
+        .hover();
     // A tooltip waits for the pointer to rest.
     for _ in 0..80 {
         window.step();
     }
     window.get_by_label("Cam ramp, 0 gentle to 1 fastest\ncylinder.cam_aggressiveness");
+}
+
+/// Wrong version: the list shows the name alone, or the key alone.
+#[test]
+fn a_problem_line_names_the_value_and_its_key() {
+    let wrong = |path: &str| Problem {
+        path: Path::parse(path),
+        message: "too tight".to_string(),
+    };
+    let listed = [wrong("exhaust.primaries[0].sections[1].radius"), wrong("")];
+    let window = Harness::new_ui(move |ui| problems(ui, &listed, &[], S65));
+    window.get_by_role_and_label(
+        Role::Label,
+        "Header pipe 1, bend 2, centreline radius \
+         (exhaust.primaries[0].sections[1].radius): too tight",
+    );
+    window.get_by_role_and_label(Role::Label, "whole file: too tight");
 }
