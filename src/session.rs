@@ -33,7 +33,7 @@
 //! on at normal priority if it is refused; the telemetry says which it got.
 
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -184,6 +184,8 @@ struct Rig {
     source: SnapshotSource,
     audio: Option<EngineAudio>,
     curve: CurveTrace,
+    /// Whether the telemetry has yet to be told this rig's name and spec.
+    unpublished: bool,
 }
 
 impl Rig {
@@ -296,6 +298,7 @@ impl Rig {
             source,
             audio,
             curve: CurveTrace::new(),
+            unpublished: true,
         }
     }
 }
@@ -393,7 +396,7 @@ fn simulation_thread(
                     set_exhaust(&rig, gas_wanted);
                 }
                 Ok(Command::SelectPreset(index)) => {
-                    if index != rig.index {
+                    if index != rig.index || rig.loaded {
                         // Dropped before the new one is built, so the old device
                         // is released before another is asked for — some
                         // backends will not open a second stream otherwise.
@@ -432,7 +435,14 @@ fn simulation_thread(
                             Ok(next) => {
                                 acoustic_env = next;
                                 rig.audio = None;
-                                rig = Rig::new(rig.index, environment, &acoustic_env, &events);
+                                rig = Rig::on(
+                                    rig.preset.clone(),
+                                    rig.index,
+                                    rig.loaded,
+                                    environment,
+                                    &acoustic_env,
+                                    &events,
+                                );
                                 set_exhaust(&rig, gas_wanted);
                                 if muted {
                                     if let Some(audio) = rig.audio.as_mut() {
@@ -524,9 +534,9 @@ fn simulation_thread(
         // --- publish ----------------------------------------------------
         if now >= next_publish {
             next_publish = now + publish_every;
-            if let Ok(mut shared) = telemetry.lock() {
-                publish(&mut shared, &rig, &output, muted, realtime, measured_hz);
-            }
+            let mut shared = telemetry.lock().unwrap_or_else(PoisonError::into_inner);
+            publish(&mut shared, &rig, &output, muted, realtime, measured_hz);
+            rig.unpublished = false;
         }
 
         // --- pace -------------------------------------------------------
@@ -593,7 +603,7 @@ fn publish(
     let driveline = &rig.driveline;
     let block = &rig.block;
 
-    if shared.preset_name != rig.preset.name {
+    if rig.unpublished {
         shared.preset_name.clear();
         shared.preset_name.push_str(rig.preset.name);
         shared.preset_note.clear();

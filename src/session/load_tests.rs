@@ -71,7 +71,6 @@ fn stop(session: Session) {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn the_same_name_loaded_again_refreshes_the_spec_line() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Twice"));
@@ -89,7 +88,6 @@ fn the_same_name_loaded_again_refreshes_the_spec_line() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn changing_the_place_keeps_the_loaded_engine() {
     let session = Session::start().expect("the thread starts");
     let mut edited = s65();
@@ -109,7 +107,6 @@ fn changing_the_place_keeps_the_loaded_engine() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn choosing_the_catalogue_entry_again_leaves_the_loaded_engine() {
     let session = Session::start().expect("the thread starts");
     let first = wait_for(&session, |t| !t.preset_name.is_empty()).preset_name;
