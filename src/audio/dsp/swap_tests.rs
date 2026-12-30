@@ -269,8 +269,9 @@ fn a_move_to_a_louder_place_fades_out_and_slowly_in() {
     }
 }
 
-/// Sound from 7.5 m takes 22 ms to arrive. Faded in before it has, it comes as
-/// a step: nine times the steady ones when measured without the silence.
+/// Without any fade the exchange makes a step nine times the steady ones. The
+/// silence itself is checked by
+/// [`a_move_to_a_louder_place_fades_out_and_slowly_in`].
 #[test]
 fn a_move_away_makes_no_step_the_places_do_not() {
     let held = Held::at(8000.0, 1.0);
@@ -285,22 +286,63 @@ fn a_move_away_makes_no_step_the_places_do_not() {
     assert!(found <= 1.05 * steady, "{found} against {steady}");
 }
 
-/// A room fills up as the new place fades in.
+/// A wrong level after the move. Only towards the louder end: from it, the
+/// place left would hide the same error in the one gone to.
 #[test]
-fn a_move_across_a_garage_is_no_louder_than_its_ends() {
+fn a_move_out_of_a_garage_corner_is_no_louder_than_its_end() {
     let held = Held::at(8000.0, 1.0);
     let beside = || held.synth("garage", ListeningPosition::Beside);
-    let corner = || held.synth("garage", custom([9.8, 14.8, 1.2]));
-    let old = held.render(beside(), None);
-    let new = held.render(corner(), None);
-    let moved = held.render(beside(), Some(corner()));
-    let steady = peak(&old, STEADY.0, STEADY.1).max(peak(&new, STEADY.0, STEADY.1));
+    let corner = held.synth("garage", custom([9.8, 14.8, 1.2]));
+    let steady = peak(&held.render(beside(), None), STEADY.0, STEADY.1);
+    let moved = held.render(corner, Some(beside()));
+    // After the 15 ms of fading out.
     let found = peak(&moved, MOVE_AT * FRAMES + 720, STEADY.1);
     // 1 dB.
     assert!(
         found <= steady * 10f32.powf(1.0 / 20.0),
         "{found} against {steady}"
     );
+}
+
+/// What the DC blockers hold when the places are exchanged belongs to the old
+/// one. Kept, an offset left in them is heard dying away in the new.
+#[test]
+fn a_move_forgets_the_offset_of_the_place_left() {
+    let held = Held::idling();
+    let mut synths = [(); 2].map(|()| {
+        let mut synth = held.synth("asphalt", ListeningPosition::Beside);
+        synth.set_snapshot(&held.snapshot);
+        synth.render(&mut vec![0.0; HALF_SECOND * 2], 2);
+        let place = held
+            .synth("asphalt", ListeningPosition::Trackside)
+            .into_place();
+        let ramps = Ramps::between(synth.vantage(), place.vantage(), FS);
+        assert!(synth.request_swap(place, ramps).is_ok());
+        synth
+    });
+
+    // 15 ms out, silence, 30 ms in.
+    let (out, back) = (720, 1440);
+    let hold = held.longest_delay([7.5, 0.0, 1.2]);
+    let mut loudest = 0.0f32;
+    for k in 0..out + hold + back {
+        if k == out {
+            for blocker in &mut synths[1].dc {
+                blocker.process(0.5);
+            }
+        }
+        let mut frames = [[0.0f32; 2]; 2];
+        for (synth, frame) in synths.iter_mut().zip(&mut frames) {
+            synth.render(frame, 2);
+        }
+        if k >= out + hold {
+            for (a, b) in frames[0].iter().zip(&frames[1]) {
+                assert!((a - b).abs() <= 1e-6, "sample {k}: {a} and {b}");
+                loudest = loudest.max(a.abs());
+            }
+        }
+    }
+    assert!(loudest > 1e-4, "nothing was heard");
 }
 
 /// A model, or the room's name beside it, dropped where the sound is made.
