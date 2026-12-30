@@ -11,6 +11,7 @@ use engine_bench::editor::Editor;
 use engine_bench::files::{self, Listed, Os, SaveError};
 use engine_bench::form::{self, Row};
 use engine_bench::live;
+use rust_engine_sim::bench::EnginePreset;
 use rust_engine_sim::ui::telemetry::{Command, Loaded};
 
 use crate::controls;
@@ -24,12 +25,19 @@ pub struct EngineList {
     /// The user's own folder, or why there is none.
     own: Result<PathBuf, String>,
     entries: Vec<Listed>,
-    /// The file last given to the engine, and the engine's name.
-    loaded: Option<(PathBuf, String)>,
+    /// What the engine was last given, until it says that an engine failed.
+    loaded: Option<Driven>,
     /// The file last tried, whether it could be run or not.
     tried: Option<PathBuf>,
     /// Which picker is open, so that the folders are read once as it opens.
     open: Option<&'static str>,
+}
+
+/// An engine given to the simulation: the file it came from and the text it
+/// was made from, which may not be what the file holds.
+struct Driven {
+    path: PathBuf,
+    text: String,
 }
 
 impl EngineList {
@@ -46,7 +54,11 @@ impl EngineList {
             Os::Linux
         };
         let own = files::own_dir(os, |name| std::env::var(name).ok());
-        Self::with_folders(shipped, searched, own, Path::new(source))
+        let mut list = Self::with_folders(shipped, searched, own, Path::new(source));
+        if let Some(first) = EnginePreset::catalogue_file(0) {
+            list.running_at_start(Path::new(first));
+        }
+        list
     }
 
     /// The list of `shipped` and `own`. `source` is where the program's own
@@ -70,6 +82,22 @@ impl EngineList {
         list
     }
 
+    /// Counts `file` as loaded if it is one of the list's: the simulation
+    /// starts on the engine read from there, so picking it changes nothing.
+    fn running_at_start(&mut self, file: &Path) {
+        if file.parent() == Some(self.shipped.as_path()) {
+            // Where it cannot be read, a built-in engine stands in, and a
+            // pick has something to load.
+            let _ = self.load(file);
+            self.tried = None;
+        }
+    }
+
+    /// Takes what was loaded for gone: after a failure another engine may run.
+    pub fn engine_failed(&mut self) {
+        self.loaded = None;
+    }
+
     /// Reads the folders again.
     fn refresh(&mut self) {
         // An empty path is no folder, so it lists nothing.
@@ -77,14 +105,12 @@ impl EngineList {
         self.entries = files::list(&self.shipped, own);
     }
 
-    /// The file of the running engine, which is called `name`: the one last
-    /// loaded if that is its name, else the first with it. The engine itself
-    /// only tells its name, and a failed load brings another one back.
+    /// The file of the running engine: the one last loaded, without waiting
+    /// for the engine to say its name, else the first of `name`, which is all
+    /// the engine tells.
     fn running(&self, name: &str) -> Option<&Path> {
-        if let Some((path, loaded)) = &self.loaded {
-            if loaded == name {
-                return Some(path);
-            }
+        if let Some(driven) = &self.loaded {
+            return Some(&driven.path);
         }
         let first = self.entries.iter().find(|entry| entry.name == name)?;
         Some(&first.path)
@@ -110,25 +136,34 @@ impl EngineList {
         Some(self.entries[next].path.clone())
     }
 
-    /// The command that runs the file at `path` as it is on disk, or why it
-    /// cannot be run.
-    pub fn load(&mut self, path: &Path) -> Result<Command, String> {
+    /// The command that runs the file at `path` as it is on disk, none if
+    /// that is what runs already, or why it cannot be run.
+    pub fn load(&mut self, path: &Path) -> Result<Option<Command>, String> {
         self.tried = Some(path.to_path_buf());
         let name = file_name(path);
         // The name alone leaves room for the reason on the one line it gets.
         let file = Editor::open(path, &self.shipped)
             .map_err(|why| why.replacen(&path.display().to_string(), &name, 1))?;
         if let Some(engine) = file.drive() {
-            return Ok(self.give(path, engine));
+            let text = file.doc.text();
+            // The engine's name is written in the text, so the two say it all.
+            let runs = self
+                .loaded
+                .as_ref()
+                .is_some_and(|driven| driven.path == path && driven.text == text);
+            return Ok((!runs).then(|| self.give(path, engine, text)));
         }
         let first = file.report.problems.first().map(written);
         Err(format!("{name}: {}", first.unwrap_or_default()))
     }
 
-    /// The command that runs `engine`, made from the file at `path`.
-    fn give(&mut self, path: &Path, engine: Loaded) -> Command {
+    /// The command that runs `engine`, made from `text`, the file at `path`'s.
+    fn give(&mut self, path: &Path, engine: Loaded, text: &str) -> Command {
         self.tried = Some(path.to_path_buf());
-        self.loaded = Some((path.to_path_buf(), engine.0.name.to_string()));
+        self.loaded = Some(Driven {
+            path: path.to_path_buf(),
+            text: text.to_string(),
+        });
         Command::LoadEngine(engine)
     }
 
@@ -439,7 +474,7 @@ impl EngineTab {
             {
                 editor.commit_drafts();
                 if let Some(engine) = editor.drive() {
-                    commands.push(list.give(&editor.path, engine));
+                    commands.push(list.give(&editor.path, engine, editor.doc.text()));
                 }
             }
             let (undo, redo) = undo_keys(ui, self.asking.is_some());
@@ -579,4 +614,4 @@ fn file_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

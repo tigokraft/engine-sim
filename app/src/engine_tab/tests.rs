@@ -1,6 +1,17 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+
 use super::*;
+
+const ENGINE: &str = include_str!("../../../engines/inline_4.toml");
+
+/// The text of an engine called `name`.
+pub(crate) fn engine(name: &str) -> String {
+    ENGINE.replacen("\"Inline-4\"", &format!("\"{name}\""), 1)
+}
 
 /// A folder of its own for one test, gone again with it.
 pub(crate) struct Folder(pub PathBuf);
@@ -15,6 +26,27 @@ impl Folder {
         std::fs::create_dir_all(path.join("shipped")).expect("a folder");
         std::fs::create_dir_all(path.join("own")).expect("a folder");
         Self(path)
+    }
+}
+
+impl Folder {
+    /// Writes a shipped engine called `name` and returns its path.
+    pub fn shipped(&self, file: &str, name: &str) -> PathBuf {
+        let path = self.0.join("shipped").join(file);
+        std::fs::write(&path, engine(name)).expect("written");
+        path
+    }
+
+    pub fn own(&self, file: &str, name: &str) -> PathBuf {
+        let path = self.0.join("own").join(file);
+        std::fs::write(&path, engine(name)).expect("written");
+        path
+    }
+
+    /// The list of the two folders.
+    pub fn list(&self) -> EngineList {
+        let (shipped, own) = (self.0.join("shipped"), self.0.join("own"));
+        EngineList::with_folders(shipped, Vec::new(), Some(own), &self.0.join("sources"))
     }
 }
 
@@ -49,4 +81,110 @@ fn an_own_folder_among_the_shipped_sources_is_no_own_folder() {
     let own = missing.join("engines");
     assert_eq!(own_folder(Some(own.clone()), &missing), Ok(own));
     assert!(own_folder(None, &source).is_err());
+}
+
+/// A tab and its list in a window, and the commands they have given.
+struct Window {
+    tab: EngineTab,
+    list: EngineList,
+    running: &'static str,
+    commands: Vec<Command>,
+}
+
+type Shown = Harness<'static, Window>;
+
+/// The tab, with nothing open yet, while an engine called `running` runs.
+fn window(list: EngineList, running: &'static str) -> Shown {
+    let state = Window {
+        tab: EngineTab::default(),
+        list,
+        running,
+        commands: Vec::new(),
+    };
+    let mut window = Harness::builder()
+        .with_size(egui::vec2(960.0, 640.0))
+        .build_ui_state(
+            |ui, w: &mut Window| {
+                w.tab
+                    .show(ui, &mut w.list, w.running, false, &mut w.commands);
+                w.tab.question(ui.ctx(), &mut w.list);
+            },
+            state,
+        );
+    window.run();
+    window
+}
+
+fn click(window: &mut Shown, label: &str) {
+    window.get_by_label(label).click();
+    window.run();
+}
+
+/// Types `text` over the form's limiter speed and leaves the focus there.
+fn type_redline(window: &mut Shown, text: &str) {
+    click(window, "block");
+    let field = window.get_by_role_and_label(Role::TextInput, "Limiter speed");
+    field.focus();
+    window.run();
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(egui::Event::Text(text.to_string()));
+    window.run();
+}
+
+/// What the command's engine is called and where its limiter is.
+fn driven(command: &Command) -> (&str, f64) {
+    match command {
+        Command::LoadEngine(engine) => (engine.0.name, engine.0.redline),
+        other => panic!("not an engine: {other:?}"),
+    }
+}
+
+/// Wrong version: a pick is compared by its path alone, so a file changed on
+/// disk, or driven with changes that were never saved, cannot be loaded again.
+#[test]
+fn a_repeated_pick_loads_only_what_does_not_run() {
+    let folder = Folder::new();
+    let path = folder.shipped("a.toml", "Alpha");
+    let mut list = folder.list();
+    assert!(list.load(&path).expect("a file").is_some());
+    assert!(list.load(&path).expect("a file").is_none());
+
+    let changed = format!("{}# changed outside\n", engine("Alpha"));
+    std::fs::write(&path, changed).expect("written");
+    assert!(list.load(&path).expect("a file").is_some());
+
+    list.engine_failed();
+    assert!(list.load(&path).expect("a file").is_some());
+}
+
+#[test]
+fn a_pick_after_driving_unsaved_changes_loads_the_file() {
+    let folder = Folder::new();
+    let path = folder.shipped("a.toml", "Alpha");
+    let mut list = folder.list();
+    list.load(&path).expect("a file");
+    let mut window = window(list, "Alpha");
+    type_redline(&mut window, "5000");
+    click(&mut window, "Drive");
+    let commands = &window.state().commands;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(driven(&commands[0]), ("Alpha", 5000.0));
+
+    let command = window.state_mut().list.load(&path).expect("a file");
+    let command = command.expect("the file is not what runs");
+    assert_ne!(driven(&command).1, 5000.0);
+}
+
+/// Wrong version: the engine running at startup is not counted as loaded, so
+/// picking it starts it over.
+#[test]
+fn the_engine_running_at_startup_is_not_loaded_again() {
+    let folder = Folder::new();
+    let first = folder.shipped("a.toml", "Alpha");
+    let other = folder.own("a.toml", "Alpha");
+    let mut list = folder.list();
+    list.running_at_start(&other);
+    assert!(list.loaded.is_none(), "not a file the simulation reads");
+    list.running_at_start(&first);
+    assert!(list.load(&first).expect("a file").is_none());
 }

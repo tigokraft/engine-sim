@@ -3,6 +3,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
 use super::*;
+use crate::engine_tab::tests::Folder;
 
 /// A text field, and what the bench's keys gave over the frames drawn.
 #[derive(Default)]
@@ -85,4 +86,44 @@ fn a_list_that_is_open_takes_the_keys() {
     ] {
         assert_eq!(press(&mut bench, key, text), Keys::default(), "{key:?}");
     }
+}
+
+/// A whole bench whose engine list is that of `folder`.
+fn bench(folder: &Folder) -> Harness<'static, Bench> {
+    let options = Options {
+        screenshot: None,
+        after: 4.0,
+        throttle: None,
+        tab: Tab::Bench,
+    };
+    let session = Session::start().expect("a session");
+    let mut bench = Bench::new(session, options, Arc::default());
+    bench.engines = folder.list();
+    let mut window = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, bench: &mut Bench| {
+                let mut frame = eframe::Frame::_new_kittest();
+                eframe::App::ui(bench, ui, &mut frame);
+            },
+            bench,
+        );
+    window.run_steps(3);
+    window
+}
+
+/// Wrong version: a pick that needs no command leaves the last error up.
+#[test]
+fn picking_the_running_engine_clears_an_old_error() {
+    let folder = Folder::new();
+    let good = folder.shipped("a.toml", "Alpha");
+    let broken = folder.shipped("b.toml", "Beta");
+    std::fs::write(&broken, "[identity]\nname = \"Beta\"\n").expect("written");
+    let mut window = bench(&folder);
+    let bench = window.state_mut();
+    assert!(bench.load(&good).is_some());
+    assert!(bench.load(&broken).is_none());
+    assert!(bench.engine_error.is_some());
+    assert!(bench.load(&good).is_none());
+    assert_eq!(bench.engine_error, None);
 }

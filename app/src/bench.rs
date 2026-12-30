@@ -125,8 +125,7 @@ impl Bench {
                     format!("audio: off ({reason})")
                 }
                 SimEvent::EngineFailed(reason) => {
-                    self.engine_error = Some(format!("engine failed: {reason}"));
-                    self.told.engine_changed();
+                    self.engine_failed(&reason);
                     continue;
                 }
                 SimEvent::Stopped => {
@@ -136,6 +135,12 @@ impl Bench {
                 }
             };
         }
+    }
+
+    fn engine_failed(&mut self, reason: &str) {
+        self.engine_error = Some(format!("engine failed: {reason}"));
+        self.engines.engine_failed();
+        self.told.engine_changed();
     }
 
     /// Asks for the picture once its delay has passed, and saves it when it arrives.
@@ -170,7 +175,11 @@ impl Bench {
     /// The command that runs the file at `path`; why it cannot run is shown.
     fn load(&mut self, path: &Path) -> Option<Command> {
         match self.engines.load(path) {
-            Ok(command) => Some(command),
+            Ok(command) => {
+                // With no command to send, nothing else clears the last one.
+                self.engine_error = None;
+                command
+            }
             Err(why) => {
                 self.engine_error = Some(why);
                 None
