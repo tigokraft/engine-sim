@@ -42,13 +42,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
+use crate::audio::propagation::AperturePositions;
 use crate::audio::{EngineAudio, EngineControls, SnapshotSource, SynthConfig};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
 use crate::physics::engine_block::{BlockOutput, EngineBlock, PHASE_CELLS};
 use crate::physics::LimiterCut;
 use crate::ui::telemetry::{
-    AudioHealth, Command, CurveTrace, GasHealth, SharedTelemetry, SimEvent, Telemetry,
+    AudioHealth, Command, CurveTrace, GasHealth, Heard, SharedTelemetry, SimEvent, Telemetry,
 };
 
 /// Simulation frames per second.
@@ -791,6 +792,30 @@ fn simulation_thread(
     ))
 }
 
+/// The listening scene of `preset` as the dashboard draws it.
+fn heard(preset: &EnginePreset) -> Heard {
+    let narrow = |p: [f64; 3]| [p[0] as f32, p[1] as f32, p[2] as f32];
+    let apertures = &preset.aperture_positions;
+    let listening = &preset.listening;
+    // The synth gives a car with no tailpipes the same one.
+    let fallback = AperturePositions::front_engine_single();
+    let tailpipes = if apertures.tailpipes.is_empty() {
+        &fallback.tailpipes
+    } else {
+        &apertures.tailpipes
+    };
+    let mouths = tailpipes.iter().chain([&apertures.intake]);
+    Heard {
+        position: listening.position,
+        point: listening.position.point(apertures),
+        room: listening.environment.room().map(|room| (room.lo, room.hi)),
+        cabin: listening.environment.is_cabin(),
+        mouths: mouths.map(|&mouth| narrow(mouth)).collect(),
+        block: narrow(apertures.block),
+        car: apertures.car_body(),
+    }
+}
+
 /// Copies the rig's state into the shared telemetry.
 ///
 /// Writes in place rather than replacing the struct: the `Vec`s keep their
@@ -813,6 +838,8 @@ fn publish(
         shared.preset_note.clear();
         shared.preset_note.push_str(rig.preset.note);
         shared.preset_spec = rig.preset.spec();
+        // piece: P1b
+        shared.heard = Some(heard(&rig.preset));
     }
     shared.induction = rig.preset.induction.label();
     shared.preset = rig.index;

@@ -18,6 +18,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::audio::car_body::CarBody;
+use crate::audio::listening::ListeningPosition;
 use crate::audio::{AudioScope, StreamInfo};
 use crate::bench::{DynoMode, DynoRun, EnginePreset};
 use crate::physics::control::{CylinderHealth, LimiterCut, LimiterMode};
@@ -282,6 +284,27 @@ pub struct GasHealth {
 // Telemetry
 // ---------------------------------------------------------------------------
 
+/// Where the running engine is heard from, and what stands there, in vehicle
+/// coordinates [m] (X right, Y forward, Z up).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    /// The position in force.
+    pub position: ListeningPosition,
+    /// The head centre it puts in the world.
+    pub point: [f32; 3],
+    /// The walls' lower and upper corners, infinite where a side has no end;
+    /// `None` in open air.
+    pub room: Option<([f32; 3], [f32; 3])>,
+    /// Whether the surroundings are the inside of a car.
+    pub cabin: bool,
+    /// The tailpipes' and intake's mouths.
+    pub mouths: Vec<[f32; 3]>,
+    /// The engine block.
+    pub block: [f32; 3],
+    /// The car's outline, where one stands round the engine.
+    pub car: Option<CarBody>,
+}
+
 /// Everything the dashboard draws, published once per rendered frame.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
@@ -303,6 +326,8 @@ pub struct Telemetry {
     pub banks: usize,
     /// Active acoustic environment name.
     pub acoustic_environment: String,
+    /// The listening scene; `None` until an engine has been published.
+    pub heard: Option<Heard>,
     /// Limiter speed [rev/min].
     pub redline: f64,
 
@@ -467,6 +492,7 @@ impl Default for Telemetry {
             cylinders: 0,
             banks: 0,
             acoustic_environment: "asphalt".to_string(),
+            heard: None,
             redline: 7_000.0,
             rpm: 0.0,
             stalled: false,
