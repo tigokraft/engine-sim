@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use eframe::egui;
+use eframe::egui::{self, TextEdit};
 use rust_engine_sim::bench::path::{Path, Seg};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -297,9 +297,15 @@ fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Opti
     let edit = match row.widget {
         Widget::Number | Widget::Text => {
             let mut text = drafts.get(name).unwrap_or(&row.shown).clone();
-            let field = ui
-                .add(egui::TextEdit::singleline(&mut text))
-                .labelled_by(label);
+            let field = ui.add(TextEdit::singleline(&mut text)).labelled_by(label);
+            // The field's undo history outlives a visit, and holds values
+            // that have been committed since.
+            if field.gained_focus() {
+                if let Some(mut state) = TextEdit::load_state(ui.ctx(), field.id) {
+                    state.clear_undoer();
+                    state.store(ui.ctx(), field.id);
+                }
+            }
             if field.changed() {
                 drafts.insert(name.to_string(), text);
             }

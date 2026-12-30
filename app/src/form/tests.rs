@@ -220,3 +220,51 @@ fn a_string_over_two_lines_is_read_only() {
 fn an_escaped_break_in_a_one_line_string_stays_editable() {
     assert_eq!(note_row(r#""a\nb""#).widget, Widget::Text);
 }
+
+/// Wrong version: the field keeps its own undo history from the last visit,
+/// so Ctrl+Z after coming back restores a value that was already committed.
+#[test]
+fn ctrl_z_on_coming_back_does_not_restore_a_committed_value() {
+    let mut shown = vec![row(&s65_rows(), "block.redline")];
+    let mut drafts = Drafts::new();
+    let mut window = Harness::new_ui_state(
+        move |ui, made: &mut Vec<Edit>| {
+            for edit in show(ui, &shown, &mut drafts) {
+                shown[0].shown = "7500".to_string();
+                made.push(edit);
+            }
+        },
+        Vec::new(),
+    );
+    let field = |window: &Harness<'static, Vec<Edit>>| {
+        window
+            .get_by_role_and_label(Role::TextInput, "block.redline")
+            .focus();
+    };
+    let wait = |window: &mut Harness<'static, Vec<Edit>>| {
+        for _ in 0..8 {
+            window.step();
+        }
+    };
+    field(&window);
+    wait(&mut window);
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.step();
+    window
+        .get_by_role_and_label(Role::TextInput, "block.redline")
+        .type_text("7500");
+    wait(&mut window);
+    window.key_press(egui::Key::Enter);
+    wait(&mut window);
+    assert_eq!(window.state().len(), 1, "the typed value");
+    field(&window);
+    wait(&mut window);
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    wait(&mut window);
+    window.key_press(egui::Key::Enter);
+    wait(&mut window);
+    assert_eq!(
+        Some(window.state().clone()),
+        set("block.redline", "7500.0").map(|e| vec![e])
+    );
+}
