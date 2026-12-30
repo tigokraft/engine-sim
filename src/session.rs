@@ -872,7 +872,7 @@ fn simulation_thread(
             let output = advance(&mut rig, dt, muted)?;
             if !rig.solver_reported && rig.solver_dead() {
                 rig.solver_reported = true;
-                let _ = events.send(SimEvent::EngineFailed(format!(
+                let _ = events.send(SimEvent::SolverStopped(format!(
                     "{}: the gas solver has stopped",
                     rig.preset.name
                 )));

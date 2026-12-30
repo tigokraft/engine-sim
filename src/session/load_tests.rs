@@ -61,6 +61,20 @@ pub(super) fn failure(session: &Session) -> String {
     panic!("no engine failure was reported");
 }
 
+/// The reason of the next `SolverStopped`; fails after 60 s, or on an
+/// `EngineFailed`, which would have the front end forget a running engine.
+fn solver_stopped(session: &Session) -> String {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        match session.events().recv_timeout(Duration::from_millis(50)) {
+            Ok(SimEvent::SolverStopped(why)) => return why,
+            Ok(SimEvent::EngineFailed(why)) => panic!("the engine was given up: {why}"),
+            _ => {}
+        }
+    }
+    panic!("no stopped solver was reported");
+}
+
 /// Stops the session from another thread, so that a hang fails.
 pub(super) fn stop(session: Session) {
     let (done, stopped) = mpsc::channel();
@@ -190,14 +204,14 @@ fn an_engine_that_panics_opening_its_audio_gives_way_to_the_one_before() {
 fn a_dead_solver_is_reported_once_and_the_engine_kept() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Quiet __dead_solver"));
-    failure(&session);
+    assert!(solver_stopped(&session).contains("Quiet"));
     let _ = session.commands().send(Command::SetThrottle(0.5));
     wait_for(&session, |t| t.throttle_target == 0.5);
 
     // Once for this engine, not once a step: a second would be here at once.
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
-        if let Ok(SimEvent::EngineFailed(why)) =
+        if let Ok(SimEvent::SolverStopped(why) | SimEvent::EngineFailed(why)) =
             session.events().recv_timeout(Duration::from_millis(50))
         {
             panic!("reported again: {why}");
@@ -216,7 +230,7 @@ fn a_dead_solver_is_reported_once_and_the_engine_kept() {
 
     // The next engine whose solver dies is reported too.
     load(&session, named("Again __dead_solver"));
-    failure(&session);
+    assert!(solver_stopped(&session).contains("Again"));
     stop(session);
 }
 
