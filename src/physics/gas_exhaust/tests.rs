@@ -276,8 +276,9 @@ mod engine {
         assert!(mass > 0.0 && ratio > 1.5, "volume ratio {ratio:.2}");
     }
 
-    /// A pipe of a tenth of a micrometre asks for steps so short that a sample would never
-    /// come. The first is there after a few steps, with the filter still empty.
+    /// A pipe of a tenth of a micrometre asks for steps so short that a sample
+    /// would never come. The first is there after a few steps, with the filter
+    /// still empty.
     /// On a thread, so that a missing cap fails and does not hang.
     #[test]
     fn a_sample_that_takes_too_many_substeps_is_an_error() {

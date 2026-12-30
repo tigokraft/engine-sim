@@ -198,10 +198,13 @@ pub(crate) fn set_walls(ducts: &mut ExhaustDucts, frame: &ExhaustFrame) {
 }
 
 /// Most work one output sample may take: its substeps times the network's
-/// cells and [`SUBSTEP_OVERHEAD`]. An engine's own pipes ask for a few
-/// substeps; this many mean a part so small, or gas so hot, that a sample
-/// takes seconds and what waits for it hangs.
-const MAX_SAMPLE_WORK: usize = 2_000_000;
+/// cells and [`SUBSTEP_OVERHEAD`]. It makes sure that a sample ends at all: a
+/// pipe of a tenth of a micrometre, or gas as hot as a star, asks for steps
+/// almost without end.
+/// The shipped engines need some 3 thousand, for moments 120 thousand on the
+/// live grids and 4 million on cells of 2.5 mm, and must stay far below it.
+/// Ending a sample nobody wants any more is [`GasExhaust::set_stop`]'s work.
+const MAX_SAMPLE_WORK: usize = 40_000_000;
 
 /// What a substep costs apart from the cells, in cells.
 const SUBSTEP_OVERHEAD: usize = 1_000;
