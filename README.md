@@ -25,6 +25,8 @@ cargo run --release                   # terminal version
 The keys are Up or W for the throttle, E for the starter, Space to cut the ignition, `[`
 and `]` to change engine, P for a dyno pull, H to hold the engine speed and M to mute.
 
+To move where you listen from, open the app's Room tab and drag the marker in the Top or Side view, or type its X, Y and Z.
+
 ## Rendering to a file
 
 This path uses the solver that works out the gas in every pipe. That solver runs far

@@ -35,7 +35,6 @@ struct Shot {
 pub enum Tab {
     Bench,
     Engine,
-    /// No button leads here yet: `--tab room` does.
     Room,
 }
 
@@ -65,6 +64,9 @@ pub struct Bench {
     screenshot: bool,
     /// Set when the picture could not be saved; read after the window closes.
     failure: Arc<Mutex<Option<String>>>,
+    /// Every command given to the session.
+    #[cfg(test)]
+    sent: Vec<Command>,
 }
 
 impl Bench {
@@ -98,6 +100,8 @@ impl Bench {
             shot,
             screenshot,
             failure,
+            #[cfg(test)]
+            sent: Vec::new(),
         }
     }
 
@@ -111,49 +115,71 @@ impl Bench {
             self.told.engine_changed();
             self.engine_error = None;
         }
+        #[cfg(test)]
+        self.sent.push(command.clone());
         // Fails only once the simulation thread has gone, which is at shutdown.
         let _ = self.session.commands().send(command);
     }
 
     fn drain_events(&mut self) {
         while let Ok(event) = self.session.events().try_recv() {
-            self.audio_status = match event {
-                SimEvent::AudioReady { scope, .. } => {
-                    self.analyzer.set_sample_rate(scope.sample_rate() as f32);
-                    self.analyzer.reset();
-                    self.scope = Some(*scope);
-                    "audio: on".to_string()
-                }
-                SimEvent::AudioFailed(reason) => {
-                    self.scope = None;
-                    self.analyzer.reset();
-                    format!("audio: off ({reason})")
-                }
-                SimEvent::EngineFailed(reason) => {
-                    self.engine_failed(&reason);
-                    continue;
-                }
-                SimEvent::SolverStopped(reason) => {
-                    self.engine_error = Some(reason);
-                    continue;
-                }
-                SimEvent::ListeningRefused(reason) => {
-                    self.room_tab.refused(reason);
-                    continue;
-                }
-                SimEvent::Stopped => {
-                    self.scope = None;
-                    self.analyzer.reset();
-                    "audio: stopped".to_string()
-                }
-            };
+            self.hear(event);
         }
+    }
+
+    /// Takes in one thing the simulation says has happened.
+    pub(crate) fn hear(&mut self, event: SimEvent) {
+        self.audio_status = match event {
+            SimEvent::AudioReady { scope, .. } => {
+                self.analyzer.set_sample_rate(scope.sample_rate() as f32);
+                self.analyzer.reset();
+                self.scope = Some(*scope);
+                "audio: on".to_string()
+            }
+            SimEvent::AudioFailed(reason) => {
+                self.scope = None;
+                self.analyzer.reset();
+                format!("audio: off ({reason})")
+            }
+            SimEvent::EngineFailed(reason) => {
+                self.engine_failed(&reason);
+                return;
+            }
+            SimEvent::SolverStopped(reason) => {
+                self.engine_error = Some(reason);
+                return;
+            }
+            SimEvent::ListeningRefused(reason) => {
+                self.room_tab.refused(reason);
+                return;
+            }
+            SimEvent::Stopped => {
+                self.scope = None;
+                self.analyzer.reset();
+                "audio: stopped".to_string()
+            }
+        };
     }
 
     fn engine_failed(&mut self, reason: &str) {
         self.engine_error = Some(format!("engine failed: {reason}"));
         self.engines.engine_failed();
         self.told.engine_changed();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> &[Command] {
+        &self.sent
+    }
+
+    #[cfg(test)]
+    pub(crate) fn telemetry(&self) -> &Telemetry {
+        &self.telemetry
+    }
+
+    #[cfg(test)]
+    pub(crate) fn audio_status(&self) -> &str {
+        &self.audio_status
     }
 
     /// Asks for the picture once its delay has passed, and saves it when it arrives.
@@ -225,6 +251,7 @@ impl eframe::App for Bench {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
         self.session.read_telemetry(&mut self.telemetry);
+        self.room_tab.observe(&self.telemetry);
         self.picture(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt)).min(0.1);
         self.analyzer.update(self.scope.as_mut(), dt as f32);
@@ -248,10 +275,12 @@ impl eframe::App for Bench {
         let environments = &self.environments;
         let audio_status = &self.audio_status;
         let engine_error = &self.engine_error;
+        let refusal = self.room_tab.refusal();
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut tab, Tab::Bench, "Bench");
                 ui.selectable_value(&mut tab, Tab::Engine, "Engine");
+                ui.selectable_value(&mut tab, Tab::Room, "Room");
                 ui.separator();
                 if let Some(path) = engines.bench_picker(ui, &telemetry.preset_name) {
                     wanted = Some(path);
@@ -288,7 +317,8 @@ impl eframe::App for Bench {
                 egui::Label::new(RichText::new(telemetry.preset_note.as_str()).small()).truncate(),
             )
             .on_hover_text(telemetry.preset_note.as_str());
-            if let Some(why) = engine_error {
+            // The room list is on every tab, so its refusals show on every tab.
+            for why in engine_error.as_deref().into_iter().chain(refusal) {
                 let red = ui.visuals().error_fg_color;
                 let line = RichText::new(why.replace('\n', " ")).color(red);
                 ui.add(egui::Label::new(line).truncate()).on_hover_text(why);
@@ -296,6 +326,7 @@ impl eframe::App for Bench {
         });
         if tab != self.tab {
             self.engine_tab.commit();
+            self.room_tab.commit(&self.telemetry, &mut commands);
             self.tab = tab;
         }
 
@@ -307,16 +338,19 @@ impl eframe::App for Bench {
             .show(ui, |ui| {
                 set = throttle::show(ui, pedal, telemetry.throttle, hold);
             });
+        let room_tab = &mut self.room_tab;
         egui::Panel::right("readouts")
             .exact_size(280.0)
-            .show(ui, |ui| readouts(ui, telemetry, &mut commands));
+            .show(ui, |ui| match tab {
+                Tab::Room => room_tab.panel(ui, telemetry, &mut commands),
+                Tab::Bench | Tab::Engine => readouts(ui, telemetry, &mut commands),
+            });
         let analyzer = &self.analyzer;
         let engine_tab = &mut self.engine_tab;
-        let room_tab = &self.room_tab;
         let screenshot = self.screenshot;
         egui::CentralPanel::default().show(ui, |ui| match tab {
             Tab::Bench => centre(ui, telemetry, analyzer),
-            Tab::Room => room_tab.show(ui, telemetry.heard.as_ref()),
+            Tab::Room => room_tab.show(ui, telemetry, &mut commands),
             Tab::Engine => {
                 let running = &telemetry.preset_name;
                 engine_tab.show(ui, engines, running, screenshot, &mut commands);
