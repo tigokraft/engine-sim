@@ -5,7 +5,7 @@
 //! cargo run --release --example measure
 //! cargo run --release --example measure -- --out target/measurements
 //! cargo run --release --example measure -- --preset V12 --no-wav
-//! cargo run --release --example measure -- --markdown docs/measurements
+//! cargo run --release --example measure -- --markdown target/measurements
 //! ```
 //!
 //! Three things come out of a run, and each answers a question a later stage
@@ -358,7 +358,7 @@ fn print_cpu_summary(all: &[Measured]) {
 // The recorded baseline
 // ---------------------------------------------------------------------------
 
-/// Writes the whole run into `docs/measurements`-shaped markdown.
+/// Writes the whole run into markdown: one table per engine and an index.
 fn write_markdown(dir: &Path, all: &[Measured]) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
 
@@ -382,7 +382,7 @@ fn engine_markdown(measured: &Measured) -> String {
     let _ = writeln!(
         out,
         "Recorded by `cargo run --release --example measure -- --markdown \
-         docs/measurements`. See [the index](README.md) for what the numbers \
+         target/measurements`. See [the index](README.md) for what the numbers \
          mean and what they are for.\n"
     );
 
@@ -479,24 +479,20 @@ fn index_markdown(all: &[Measured]) -> String {
     let _ = writeln!(out, "# Measurements\n");
     let _ = writeln!(
         out,
-        "The Stage 0 baseline from [the implementation \
-         plan](../IMPLEMENTATION_PLAN.md): what every engine in the catalogue \
-         sounds like, as numbers, before any of the later stages touch the \
-         physics or the synth. Every stage after this one is measured against \
-         these tables.\n"
+        "What every engine in the catalogue sounds like, as numbers. Measure a \
+         change to the physics or the synth against a run made before it.\n"
     );
     let _ = writeln!(out, "Regenerate the whole directory with:\n");
     let _ = writeln!(
         out,
         "```bash\ncargo run --release --example measure -- --markdown \
-         docs/measurements\n```\n"
+         target/measurements\n```\n"
     );
 
     let _ = writeln!(
         out,
-        "[Calibration](calibration.md) is the other half of this directory: \
-         these tables say what the catalogue sounds like, and that one says how \
-         far it is from what its own crank and its own plumbing predict.\n"
+        "These tables say what the catalogue sounds like; the `calibrate` example \
+         says how far it is from what its own crank and its own plumbing predict.\n"
     );
 
     let _ = writeln!(out, "## What the numbers are\n");
@@ -580,7 +576,7 @@ fn index_markdown(all: &[Measured]) -> String {
         out,
         "Seconds of audio produced per second of wall clock, physics and synth \
          together, and the share of one core the synth alone would need to keep \
-         up in real time. Appendix B of the plan holds that share under 5 % for \
+         up in real time. The aim is to hold that share under 5 % for \
          the largest preset.\n"
     );
     let _ = writeln!(

@@ -3,7 +3,7 @@
 //! ```text
 //! cargo run --release --example calibrate
 //! cargo run --release --example calibrate -- --preset V12
-//! cargo run --release --example calibrate -- --markdown docs/measurements/calibration.md
+//! cargo run --release --example calibrate -- --markdown target/calibration.md
 //! cargo run --release --example calibrate -- --reference pull.wav --preset Inline-4 --rpm 1200:6800
 //! cargo run --release --example calibrate -- --fingerprints
 //! ```
@@ -13,8 +13,7 @@
 //! module for when doing so is legitimate.
 //!
 //! Stage 0 answered *what does it sound like*, as numbers. This answers *is
-//! that right*, against a reference the synth did not produce. Three metrics,
-//! which are the three the plan names:
+//! that right*, against a reference the synth did not produce. Three metrics:
 //!
 //! - **Order balance.** How loud each engine order is relative to the firing
 //!   order. Quoted relative, never absolute, because a recording arrives at
@@ -43,8 +42,8 @@
 //!   and neither comes from a recording.
 //! - the **analytic modes** of the plumbing: `c / 4L` down a primary, `n c / 2L`
 //!   across an expansion chamber, a Helmholtz plenum, a quarter-wave stub, the
-//!   block's own mass law. Appendix A of the plan, applied to the geometry the
-//!   preset declares and the gas the solver actually delivers.
+//!   block's own mass law, applied to the geometry the preset declares and the
+//!   gas the solver actually delivers.
 //!
 //! # The one rule
 //!
@@ -53,7 +52,7 @@
 //! equaliser. So every placement row reports the *length that would put the
 //! mode where it was measured*, which is the correction in the currency the fix
 //! has to be paid in. A disagreement that cannot be explained geometrically
-//! goes into `docs/measurements/calibration.md` as an open question instead.
+//! goes into the report's open questions, written in `markdown`, instead.
 
 use std::env;
 use std::fmt::Write as _;
@@ -164,7 +163,7 @@ struct Predicted {
 /// Two things go into each figure and they come from different places, which is
 /// what keeps this from being a restatement of the model:
 ///
-/// - the **acoustics** are Appendix A of the plan and nothing else — `c/4L`
+/// - the **acoustics** are textbook and nothing else — `c/4L`
 ///   down a closed-open pipe, `nc/2L` across a chamber, `(c/2pi)sqrt(A/VL)` for
 ///   a Helmholtz volume, `c(1-M^2)/4L` once there is flow in the pipe, and the
 ///   end corrections `0.6133a` unflanged and `0.8216a` at a baffle;
@@ -1030,13 +1029,12 @@ fn markdown(all: &[Calibrated]) -> String {
     let _ = writeln!(out, "# Calibration\n");
     let _ = writeln!(
         out,
-        "Stage 16 of [the implementation plan](../IMPLEMENTATION_PLAN.md): the \
-         synth measured against a reference it did not produce. Regenerate with:\n"
+        "The synth measured against a reference it did not produce. Regenerate with:\n"
     );
     let _ = writeln!(
         out,
         "```bash\ncargo run --release --example calibrate -- --markdown \
-         docs/measurements/calibration.md\n```\n"
+         target/calibration.md\n```\n"
     );
     let _ = writeln!(
         out,
@@ -1154,7 +1152,7 @@ fn markdown(all: &[Calibrated]) -> String {
     let _ = writeln!(out, "## Open questions\n");
     let _ = writeln!(
         out,
-        "Recorded rather than closed, as Stage 16 requires: each of these is a \
+        "Recorded rather than closed: each of these is a \
          disagreement that no length, volume or radius in the declared geometry \
          accounts for, and none of them is closed with a gain.\n"
     );
