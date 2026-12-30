@@ -2933,6 +2933,14 @@ impl Rk4Solver {
     }
 }
 
+/// How far behind a step's start and end its interval in [`crossed`] sits [rad].
+///
+/// Tied to rounding, about 1e-14 rad for each angle that is added or wrapped,
+/// and never to the step: the two steps that meet at a joint have to draw the
+/// same line there, whatever their lengths. The shortest leftover piece a step
+/// is split into is about 9e-8 rad, far longer than this.
+pub(crate) const EPS: f64 = 1e-11;
+
 /// Whether a step of `dtheta` starting at `from` passed through `target`.
 ///
 /// Wrap-aware: the whole cycle is a circle, so "did we cross 20 degrees" has to
@@ -2941,18 +2949,13 @@ pub fn crossed(from: f64, dtheta: f64, target: f64) -> bool {
     if dtheta <= 0.0 || dtheta >= CYCLE_ANGLE {
         return dtheta >= CYCLE_ANGLE;
     }
-    // Half-open in `[from, from + dtheta)`, so consecutive steps tile the cycle
-    // and a target trips exactly once per revolution.
-    //
-    // The tolerance is what makes that hold in floating point. A target sitting
-    // a hair *behind* `from` wraps round to nearly a full cycle rather than to
-    // the zero it really is, so it has to be folded back; and a target a hair
-    // *under* `from + dtheta` must not fire on both this step and the next. One
-    // band handles both: `eps` is scaled to the step so it stays meaningful
-    // whether the solver is running 0.25-degree or 4-degree substeps.
-    let phase = wrap_cycle(target - from);
-    let eps = dtheta * 1e-9;
-    phase < dtheta - eps || phase > CYCLE_ANGLE - eps
+    // Half-open in `[from - EPS, from + dtheta - EPS)`. A target on a joint can
+    // come out a hair either side of it in floating point; moving every
+    // interval back by the same band gives it to the step that starts there,
+    // and consecutive steps still tile the cycle, so it trips exactly once per
+    // revolution. A target within about 1e-14 rad of the band edge itself can
+    // still slip, since the two steps round it separately.
+    wrap_cycle(target - from + EPS) < dtheta
 }
 
 #[cfg(test)]

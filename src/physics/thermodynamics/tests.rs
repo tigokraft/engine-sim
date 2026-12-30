@@ -882,6 +882,55 @@ fn crossed_is_wrap_aware() {
     }
 }
 
+/// How often a target trips over two consecutive steps meeting at `joint_deg`.
+fn hits_at_joint(joint_deg: f64, before_deg: f64, after_deg: f64, target: f64) -> usize {
+    let first = crossed(deg(joint_deg - before_deg), deg(before_deg), target);
+    let second = crossed(wrap_cycle(deg(joint_deg)), deg(after_deg), target);
+    usize::from(first) + usize::from(second)
+}
+
+/// Catches a tolerance scaled to the step: the long step leaves a target just
+/// under its end to the next one, and a shorter next step's narrower band does
+/// not reach back to it.
+#[test]
+fn crossed_keeps_a_target_between_a_long_step_and_a_short_one() {
+    let target = deg(100.0 - 2.6e-9);
+    assert_eq!(hits_at_joint(100.0, 5.0, 2.375, target), 1);
+}
+
+/// Catches a tolerance scaled to the step the other way round: the short step
+/// takes a target its narrow band does not reserve, and the longer next step's
+/// wider band reaches back and takes it again.
+#[test]
+fn crossed_fires_once_between_a_short_step_and_a_long_one() {
+    let target = deg(100.0 - 3.5e-9);
+    assert_eq!(hits_at_joint(100.0, 2.375, 5.0, target), 1);
+}
+
+/// Catches any tolerance that differs between the two steps at a joint, or that
+/// does not wrap: every target near a joint trips exactly once.
+#[test]
+fn crossed_tiles_every_pair_of_step_lengths() {
+    let steps = [5.0, 5.0 / 6.0, 2.5, 0.25, 1e-7];
+    let offsets = [
+        0.0, 1e-13, -1e-13, 3e-12, -3e-12, 3e-11, -3e-11, 1e-9, -1e-9,
+    ];
+    for joint_deg in [100.0, CYCLE_ANGLE.to_degrees()] {
+        for before in steps {
+            for after in steps {
+                for offset in offsets {
+                    let target = wrap_cycle(deg(joint_deg) + offset);
+                    let hits = hits_at_joint(joint_deg, before, after, target);
+                    assert_eq!(
+                        hits, 1,
+                        "joint {joint_deg} deg, steps {before} then {after} deg, offset {offset:e} rad"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Walks a full four-stroke cycle with the valves live and checks the gas
 /// exchange actually happened: the cylinder must breathe in and blow down.
 #[test]
