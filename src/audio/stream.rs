@@ -51,6 +51,13 @@
 //! per buffer, a physics thread that runs faster than the audio device simply
 //! has its intermediate frames skipped, which is the correct behaviour: the
 //! synth wants the current state, not a backlog of stale ones.
+//!
+//! # Moving the listener
+//!
+//! A new place to listen from takes a tenth of a second to build and is freed
+//! with a call to the allocator, so the callback does neither. The thread that
+//! feeds the stream builds it and sends it through one queue; the callback
+//! trades it for the old one and sends that back through another to be freed.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -64,7 +71,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::audio::dsp::{EngineSnapshot, EngineSynth, SynthConfig};
+use crate::audio::dsp::{EngineSnapshot, EngineSynth, Place, Ramps, SynthConfig, Vantage};
 use crate::audio::gas_live::{self, GasFeed, GasStats, LiveOptions};
 use crate::physics::engine_block::EngineBlock;
 
@@ -261,6 +268,111 @@ impl AudioScope {
 }
 
 // ---------------------------------------------------------------------------
+// Moving the listener
+// ---------------------------------------------------------------------------
+
+/// The queues that take places to a stream playing `synth` and back.
+pub(crate) fn place_queues(synth: &EngineSynth) -> (PlaceSender, PlaceReceiver) {
+    let (outgoing, incoming) = RingBuffer::new(1);
+    let (retired, returning) = RingBuffer::new(1);
+    let sender = PlaceSender {
+        outgoing,
+        returning,
+        pending: None,
+        source_count: synth.propagation().sources.len(),
+        sent: synth.vantage(),
+        sample_rate: synth.config().sample_rate,
+    };
+    (sender, PlaceReceiver { incoming, retired })
+}
+
+/// The feeding thread's end: builds places, and frees those left.
+pub(crate) struct PlaceSender {
+    outgoing: Producer<(Box<Place>, Ramps)>,
+    returning: Consumer<Box<Place>>,
+    /// The newest place, while the one before it is still on its way.
+    pending: Option<Box<Place>>,
+    /// How many sources the playing synth has.
+    source_count: usize,
+    /// Where the last place sent puts the ears, which is where the next move
+    /// starts from.
+    sent: Vantage,
+    sample_rate: f32,
+}
+
+impl PlaceSender {
+    /// Sends the stream to where `config`, otherwise that of the synth playing,
+    /// is heard from. A place still waiting to be sent is forgotten for it.
+    ///
+    /// # Panics
+    ///
+    /// As [`EngineSynth::new`]. The place in force then stays.
+    pub(crate) fn send(&mut self, config: &SynthConfig) -> Result<(), String> {
+        let mut config = config.clone();
+        config.sample_rate = self.sample_rate;
+        let place = EngineSynth::new(config).into_place();
+        if place.source_count() != self.source_count {
+            return Err(format!(
+                "the new place has {} sources and the engine {}",
+                place.source_count(),
+                self.source_count
+            ));
+        }
+        self.pending = Some(place);
+        self.service();
+        Ok(())
+    }
+
+    /// Frees what has come back and sends what waits. For every frame.
+    pub(crate) fn service(&mut self) {
+        while self.returning.pop().is_ok() {}
+        if self.outgoing.is_full() {
+            return;
+        }
+        if let Some(place) = self.pending.take() {
+            let to = place.vantage();
+            let ramps = Ramps::between(self.sent, to, self.sample_rate);
+            // Cannot fail: there is room, and this is the only producer.
+            if self.outgoing.push((place, ramps)).is_ok() {
+                self.sent = to;
+            }
+        }
+    }
+}
+
+/// The callback's end. Neither allocates, frees nor waits.
+pub(crate) struct PlaceReceiver {
+    incoming: Consumer<(Box<Place>, Ramps)>,
+    retired: Producer<Box<Place>>,
+}
+
+impl PlaceReceiver {
+    /// Hands back the place `synth` has left and starts its next move, if one
+    /// has come and the last is over. For every callback, before it renders.
+    pub(crate) fn service(&mut self, synth: &mut EngineSynth) {
+        // Without room to hand a place back, the synth keeps it until the next
+        // callback and no other move starts.
+        if self.retired.is_full() {
+            return;
+        }
+        if let Some(old) = synth.take_retired() {
+            let _ = self.retired.push(old);
+            return;
+        }
+        if synth.swapping() {
+            return;
+        }
+        if let Ok((place, ramps)) = self.incoming.pop() {
+            // Never refused after the checks above. Handed back if it were,
+            // because dropping it here would free it.
+            if let Err(place) = synth.request_swap(place, ramps) {
+                let _ = self.retired.push(place);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Device negotiation
 // ---------------------------------------------------------------------------
 
@@ -358,6 +470,7 @@ pub struct EngineAudio {
     scope: Option<AudioScope>,
     dropped: u64,
     playing: bool,
+    places: PlaceSender,
     /// Dropped after the stream, which stops the solver once nothing reads it.
     gas: Option<GasFeed>,
 }
@@ -422,7 +535,7 @@ impl EngineAudio {
         // it. Retry once letting the backend choose rather than failing to make
         // any sound at all. The queue is rebuilt each attempt because the
         // callback takes ownership of the consumer end.
-        let (stream, producer, scope, gas) = loop {
+        let (stream, producer, scope, places, gas) = loop {
             let (producer, consumer) = RingBuffer::<EngineSnapshot>::new(SNAPSHOT_QUEUE_CAPACITY);
             let (scope_producer, scope_consumer) = RingBuffer::<f32>::new(SCOPE_CAPACITY);
             let stream_config = StreamConfig {
@@ -431,6 +544,7 @@ impl EngineAudio {
                 buffer_size,
             };
             let mut synth = EngineSynth::new(config.clone());
+            let (places, place_receiver) = place_queues(&synth);
             // An exhaust with no live solver is simply the waveguide's.
             let gas = block.and_then(|block| {
                 let options = LiveOptions::default();
@@ -444,10 +558,11 @@ impl EngineAudio {
                 &stream_config,
                 synth,
                 consumer,
+                place_receiver,
                 scope_producer,
                 stats.clone(),
             ) {
-                Ok(stream) => break (stream, producer, scope_consumer, gas),
+                Ok(stream) => break (stream, producer, scope_consumer, places, gas),
                 Err(error) if matches!(buffer_size, BufferSize::Fixed(_)) => {
                     buffer_size = BufferSize::Default;
                     let _ = error;
@@ -483,6 +598,7 @@ impl EngineAudio {
             }),
             dropped: 0,
             playing: settings.autostart,
+            places,
             gas,
         })
     }
@@ -526,6 +642,24 @@ impl EngineAudio {
                 false
             }
         }
+    }
+
+    /// Moves the listener to where `config` is heard from, the engine playing
+    /// on. `config` is otherwise the one this stream was opened with. Needs
+    /// [`Self::service_places`] every physics frame.
+    ///
+    /// # Panics
+    ///
+    /// If `config.listening` asks for a place that cannot exist, which leaves
+    /// the old one playing. See [`EngineSynth::new`].
+    pub fn listen_from(&mut self, config: &SynthConfig) -> Result<(), String> {
+        self.places.send(config)
+    }
+
+    /// Frees the places the listener has left and sends one that had to wait.
+    /// Also while paused.
+    pub fn service_places(&mut self) {
+        self.places.service();
     }
 
     /// Hands the gas solver the block's state, if one is running.
@@ -601,6 +735,7 @@ fn build_stream(
     config: &StreamConfig,
     mut synth: EngineSynth,
     mut consumer: Consumer<EngineSnapshot>,
+    mut places: PlaceReceiver,
     mut scope: Producer<f32>,
     stats: Arc<AudioStats>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError> {
@@ -621,6 +756,8 @@ fn build_stream(
             if !fresh {
                 stats.starved.fetch_add(1, Ordering::Relaxed);
             }
+
+            places.service(&mut synth);
 
             // Fills every sample unconditionally — see `EngineSynth::render`.
             synth.render(output, channels);
