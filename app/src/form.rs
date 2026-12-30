@@ -434,8 +434,17 @@ fn name_column(ui: &mut egui::Ui, row: &Row, columns: Columns) -> egui::Id {
         let label = Label::new(&row.name.label)
             .truncate()
             .show_tooltip_when_elided(false);
-        ui.add(label).id
+        ui.add(label).on_hover_text(explained(row)).id
     })
+}
+
+/// The schema's whole text for the row, and its key in the file.
+fn explained(row: &Row) -> String {
+    if row.name.help.is_empty() {
+        row.path.to_string()
+    } else {
+        format!("{}\n{}", row.name.help, row.path)
+    }
 }
 
 #[cfg(test)]

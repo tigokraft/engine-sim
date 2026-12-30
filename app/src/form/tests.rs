@@ -353,3 +353,15 @@ fn fields_share_an_edge_and_the_form_fills_the_panel() {
         }
     }
 }
+
+/// Wrong version: the key is dropped from view, or the hover has only it.
+#[test]
+fn hovering_a_name_shows_the_whole_help_and_the_key() {
+    let mut window = window(&["cylinder.cam_aggressiveness"]);
+    window.get_by_role_and_label(Role::Label, "Cam ramp").hover();
+    // A tooltip waits for the pointer to rest.
+    for _ in 0..80 {
+        window.step();
+    }
+    window.get_by_label("Cam ramp, 0 gentle to 1 fastest\ncylinder.cam_aggressiveness");
+}
