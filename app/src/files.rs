@@ -255,10 +255,15 @@ fn temporary_in(folder: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 /// what `expected` says.
 fn put(temporary: &Path, target: &Path, expected: Option<&str>) -> Result<(), SaveError> {
     let Some(expected) = expected else {
-        // A link, unlike a rename, never replaces a file.
-        return std::fs::hard_link(temporary, target).map_err(|why| match why.kind() {
+        // The name is claimed first, so that the rename, which would replace
+        // any file, only replaces the empty one made here.
+        std::fs::File::create_new(target).map_err(|why| match why.kind() {
             ErrorKind::AlreadyExists => SaveError::Exists,
             _ => io_error(why),
+        })?;
+        return std::fs::rename(temporary, target).map_err(|why| {
+            let _ = std::fs::remove_file(target);
+            io_error(why)
         });
     };
     match std::fs::read(target) {
