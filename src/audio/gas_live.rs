@@ -476,6 +476,10 @@ impl Solver {
 
             let started = Instant::now();
             for _ in 0..CHUNK {
+                // A sample can take long, and whoever drops the feed waits.
+                if self.shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 // Speed glides over some 10 ms, as it does in the synth.
                 cycle_hz += (target_hz - cycle_hz) * 0.002;
                 if target_hz <= 0.0 && cycle_hz < 0.05 {

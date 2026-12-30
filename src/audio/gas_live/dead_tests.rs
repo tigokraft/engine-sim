@@ -31,7 +31,6 @@ fn a_solver_thread_that_panicked_is_reported_dead() {
 /// A pipe the solver cannot step ends its thread, on the last grid as on the
 /// first, and letting go of the feed does not wait for it.
 #[test]
-#[ignore = "piece: limits"]
 fn a_solver_that_cannot_step_its_exhaust_is_dead_and_let_go() {
     let (done, ended) = std::sync::mpsc::channel();
     thread::spawn(move || {

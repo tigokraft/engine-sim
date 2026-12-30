@@ -603,6 +603,11 @@ impl GasNetwork {
         self.ducts[port.0].end_flux(port.1)
     }
 
+    /// Cells in all its ducts together.
+    pub fn cells(&self) -> usize {
+        self.ducts.iter().map(GasDuct::cells).sum()
+    }
+
     /// Gas mass in the network [kg].
     pub fn total_mass(&self) -> f64 {
         let held: f64 = self.junctions.iter().map(|j| j.charge.mass).sum();

@@ -195,10 +195,21 @@ pub(crate) fn set_walls(ducts: &mut ExhaustDucts, frame: &ExhaustFrame) {
     }
 }
 
+/// Most work one output sample may take: its substeps times the network's
+/// cells and [`SUBSTEP_OVERHEAD`]. An engine's own pipes ask for a few
+/// substeps; this many mean a part so small, or gas so hot, that a sample
+/// takes seconds and what waits for it hangs.
+const MAX_SAMPLE_WORK: usize = 2_000_000;
+
+/// What a substep costs apart from the cells, in cells.
+const SUBSTEP_OVERHEAD: usize = 1_000;
+
 /// The exhaust of one engine, run at audio rate.
 #[derive(Debug, Clone)]
 pub struct GasExhaust {
     ducts: ExhaustDucts,
+    /// Most substeps an output sample may take: see [`MAX_SAMPLE_WORK`].
+    most_substeps: usize,
     gas: Gas,
     geometry: CylinderGeometry,
     valve: ValveEvent,
@@ -264,7 +275,9 @@ impl GasExhaust {
         let outlets = vec![OutletResampler::new(sample_rate); ducts.tailpipes.len()];
         let queues = vec![VecDeque::with_capacity(64); ducts.tailpipes.len()];
         let walls = walls::groups(&ducts.shells, &ducts.network);
+        let cells = ducts.network.cells();
         let mut exhaust = Self {
+            most_substeps: MAX_SAMPLE_WORK / (cells + SUBSTEP_OVERHEAD),
             taps: WallTaps::new(&walls, sample_rate),
             walls,
             ambient_pressure: ambient.pressure,
@@ -387,9 +400,15 @@ impl GasExhaust {
     }
 
     /// Runs the gas until the next output sample is complete and writes each
-    /// mouth's mass flow into `mass_flow` [kg/s], positive outward.
+    /// mouth's mass flow into `mass_flow` [kg/s], positive outward. An error
+    /// when the sample would take more work than [`MAX_SAMPLE_WORK`].
     pub fn next_sample(&mut self, mass_flow: &mut [f64]) -> Result<(), DuctError> {
+        let mut used = 0;
         while self.queues.iter().any(VecDeque::is_empty) || self.taps.waiting() {
+            if used == self.most_substeps {
+                return Err(DuctError::TooManySubsteps);
+            }
+            used += 1;
             self.substep()?;
         }
         for (out, queue) in mass_flow.iter_mut().zip(&mut self.queues) {

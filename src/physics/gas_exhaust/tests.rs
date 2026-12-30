@@ -277,9 +277,9 @@ mod engine {
     }
 
     /// A pipe of a micrometre asks for steps so short that a sample would never
-    /// come. On a thread, so that a missing cap fails and does not hang.
+    /// come. The first is there after a few steps, with the filter still empty.
+    /// On a thread, so that a missing cap fails and does not hang.
     #[test]
-    #[ignore = "piece: limits"]
     fn a_sample_that_takes_too_many_substeps_is_an_error() {
         let (done, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -290,12 +290,12 @@ mod engine {
             let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
             exhaust.set_cycle_hz(3_000.0 / 120.0);
             let mut flow = vec![0.0; exhaust.mouths()];
-            done.send(exhaust.next_sample(&mut flow))
+            done.send((0..100).find_map(|_| exhaust.next_sample(&mut flow).err()))
         });
-        let result = result
+        let error = result
             .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("the sample ends");
-        assert_eq!(result, Err(DuctError::TooManySubsteps));
+            .expect("every sample ends");
+        assert_eq!(error, Some(DuctError::TooManySubsteps));
     }
 
     #[test]
