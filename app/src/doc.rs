@@ -7,6 +7,8 @@
 //! - a value with the comment `# X` becomes `<new> # [user], was <old> X`,
 //!   and one with none `<new> # [user], was <old>`, `<old>` being the value's
 //!   literal text as it was (`0.0920` stays `0.0920`);
+//! - only a comment `# X`, `X` not empty and not starting with `#`, is quoted
+//!   as `X`; any other (`#X`, a bare `#`) follows `<old>` whole;
 //! - the spaces before an existing `#` are kept, and a new comment gets one;
 //! - a comment already starting `# [user]` is left as it is;
 //! - setting a value back to `<old>`, compared as numbers, restores the
@@ -255,6 +257,8 @@ fn mark_line(value: &mut Value, old: &str) {
             *value = first;
             value.decor_mut().set_prefix(prefix);
             match note.strip_prefix(' ') {
+                // A comment quoted whole still has its own `#`.
+                Some(note) if note.starts_with('#') => format!("{gap}{note}"),
                 Some(note) => format!("{gap}# {note}"),
                 None => String::new(),
             }
@@ -293,19 +297,17 @@ fn mark_bracket(list: &mut Array) {
     first.decor_mut().set_prefix(prefix);
 }
 
-/// The words of `comment` as they follow a mark: a space and the text, or
-/// nothing.
+/// `comment` as it follows a mark, with the space before it: only the words of
+/// a `# X` whose `X` does not start with `#`, any other comment whole.
 fn note_after(comment: Option<&str>) -> String {
     let Some(comment) = comment else {
         return String::new();
     };
-    let note = &comment[1..];
-    let note = note.strip_prefix(' ').unwrap_or(note);
-    if note.is_empty() {
-        String::new()
-    } else {
-        format!(" {note}")
-    }
+    let note = comment
+        .strip_prefix("# ")
+        .filter(|words| !words.is_empty() && !words.starts_with('#'))
+        .unwrap_or(comment);
+    format!(" {note}")
 }
 
 /// The first complete value at the start of `text`, and what follows it.

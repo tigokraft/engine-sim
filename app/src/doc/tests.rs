@@ -259,7 +259,6 @@ fn a_replaced_text_is_one_undo_step() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_comment_of_another_shape_is_kept_whole_and_comes_back() {
     for (text, marked) in [
         ("a = 1 #X\n", "a = 2 # [user], was 1 #X\n"),
