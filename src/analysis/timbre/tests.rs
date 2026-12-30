@@ -17,8 +17,9 @@ fn no_preset_has_drifted_from_its_recorded_timbre() {
     assert!(
         failures.is_empty(),
         "timbre drifted:\n  {}\n\nIf the change was intended, re-record with \
-         `cargo run --release --example calibrate -- --fingerprints` and \
-         regenerate docs/measurements/calibration.md in the same commit.",
+         `cargo run --release --example calibrate -- --fingerprints`, paste the \
+         table over analysis::timbre::RECORDED and compare `--example calibrate` \
+         before and after.",
         failures.join("\n  ")
     );
 }
@@ -133,8 +134,8 @@ fn the_reference_loop_matches_a_render_to_itself_at_another_level() {
 /// is a broad hump rather than a peak: its loop pays 1.4 dB a round trip to
 /// the wall, and the four-into-one collector behind it sends most of what
 /// arrives onward rather than back. That is what a header does, and it is
-/// why the peak picker reports the mode as *not found* — a finding recorded
-/// per preset in `docs/measurements/calibration.md`, not a failure of the
+/// why the peak picker reports the mode as *not found* — a finding the
+/// `calibrate` example reports per preset, not a failure of the
 /// synth to read the length.
 ///
 /// So the claim is made where it survives: at the network, where the
@@ -154,7 +155,7 @@ fn the_reference_loop_matches_a_render_to_itself_at_another_level() {
 /// still cleanly monotonic — confirmed at eight factors from 1.0 to 2.0,
 /// not just the three asserted here — it has simply reversed sign, which
 /// is exactly the kind of number a stage that touches the exhaust network
-/// is expected to move; see `docs/measurements/timbre-t5.md`.
+/// is expected to move.
 #[test]
 fn the_declared_primary_length_still_reaches_the_sound() {
     use crate::analysis::orders::Stft;
@@ -207,8 +208,8 @@ fn the_declared_primary_length_still_reaches_the_sound() {
     //    A steady hold, not `calibration_sweep`'s idle-to-redline ramp:
     //    the ramp changes rpm, throttle, spark timing and knock retard
     //    together as it runs, and none of that is the primary length's
-    //    own doing — it is real physics `TURBO_PLAN.md`'s TB3 made more
-    //    complete, and it now moves the centroid by more than stretching
+    //    own doing — it is the solver's real physics,
+    //    and it now moves the centroid by more than stretching
     //    a pipe does, drowning the very effect this measures. A hold at
     //    one operating point removes every one of those variables but
     //    the geometry, so what moves the centroid between the three

@@ -332,7 +332,7 @@ fn a_comparison_finds_the_order_that_disagrees() {
     assert!(comparison.within(6.5) && !comparison.within(5.5));
 }
 
-/// The plan's claim for the peak picker: two known tones, both found, both
+/// The peak picker's claim: two known tones, both found, both
 /// within one per cent.
 #[test]
 fn the_peak_picker_finds_both_tones_of_a_two_tone_signal() {
