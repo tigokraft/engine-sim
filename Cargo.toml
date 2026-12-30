@@ -2,7 +2,7 @@
 name = "rust-engine-sim"
 version = "0.1.0"
 edition = "2021"
-description = "Zero-dimensional thermodynamic engine simulator with real-time audio synthesis"
+description = "Engine simulator that solves the gas in its pipes and turns it into sound"
 license = "MIT"
 
 [workspace]
