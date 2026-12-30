@@ -186,7 +186,6 @@ fn an_engine_that_panics_opening_its_audio_gives_way_to_the_one_before() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn a_dead_solver_is_reported_once_and_the_engine_kept() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Quiet __dead_solver"));

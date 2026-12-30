@@ -188,6 +188,8 @@ struct Rig {
     curve: CurveTrace,
     /// Whether the telemetry has yet to be told this rig's name and spec.
     unpublished: bool,
+    /// Whether this rig's dead gas solver has been reported.
+    solver_reported: bool,
 }
 
 /// What it takes to build a rig again.
@@ -267,6 +269,7 @@ impl Rig {
             audio: None,
             curve: CurveTrace::new(),
             unpublished: true,
+            solver_reported: false,
         };
         (rig, config)
     }
@@ -328,6 +331,15 @@ impl Rig {
             index: self.index,
             loaded: self.loaded,
         }
+    }
+
+    /// Whether the gas solver has died under this rig.
+    fn solver_dead(&self) -> bool {
+        #[cfg(test)]
+        if injected_dead_solver(self.preset.name) {
+            return true;
+        }
+        self.audio.as_ref().is_some_and(EngineAudio::solver_dead)
     }
 }
 
@@ -455,7 +467,6 @@ fn injected_fault(name: &str, at: &str) {
 /// Lets a test say an engine's gas solver has died, where there is no audio
 /// device to run one: one whose name holds `__dead_solver`.
 #[cfg(test)]
-#[allow(dead_code)] // piece: session, which asks it where the rig is asked
 fn injected_dead_solver(name: &str) -> bool {
     name.contains("__dead_solver")
 }
@@ -655,6 +666,13 @@ fn simulation_thread(
         frames += 1;
         let stepped = panic::catch_unwind(AssertUnwindSafe(|| {
             let output = advance(&mut rig, dt, muted)?;
+            if !rig.solver_reported && rig.solver_dead() {
+                rig.solver_reported = true;
+                let _ = events.send(SimEvent::EngineFailed(format!(
+                    "{}: the gas solver has stopped",
+                    rig.preset.name
+                )));
+            }
             // --- publish ------------------------------------------------
             if due {
                 let mut shared = telemetry.lock().unwrap_or_else(PoisonError::into_inner);
