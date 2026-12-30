@@ -98,3 +98,15 @@ fn a_bank_entry_is_named_by_the_firing_position_it_belongs_to() {
     assert_eq!(name.label, "Bank of firing position 3");
     assert!(name.help.contains("from 0"), "{}", name.help);
 }
+
+/// Wrong version: a part with no name of its own is titled with its key as
+/// written, underscores and all.
+#[test]
+fn a_part_titled_after_its_table_has_no_underscore() {
+    let engine = file("[piston_rings]\ntop_gap = 0.0003\n");
+    let name = name(
+        &Path::parse("piston_rings.top_gap").expect("a path"),
+        &engine,
+    );
+    assert_eq!(name.title, "Piston rings");
+}

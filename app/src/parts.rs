@@ -98,7 +98,7 @@ fn part(path: &Path) -> (Path, String) {
         };
         if i == 0 {
             if let Seg::Key(key) = seg {
-                top = (at.clone(), raised(key));
+                top = (at.clone(), raised(&key.replace('_', " ")));
             }
         }
         let pattern = at.pattern();
