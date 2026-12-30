@@ -1,0 +1,558 @@
+//! The Engine tab: one engine file open to be changed, saved and driven, and
+//! the list of engine files it shares with the bench.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Button, ComboBox, Id, Key, KeyboardShortcut, Modal, Modifiers, RichText, ScrollArea,
+    TextEdit, Ui,
+};
+use engine_bench::check::Problem;
+use engine_bench::editor::Editor;
+use engine_bench::files::{self, Listed, Os, SaveError};
+use engine_bench::form::{self, Row};
+use engine_bench::live;
+use rust_engine_sim::ui::telemetry::{Command, Loaded};
+
+use crate::controls;
+
+/// The engine files, and which of them the engine has been given.
+pub struct EngineList {
+    /// Where the shipped files are, or the first place searched for them.
+    shipped: PathBuf,
+    /// The places searched, when none of them is there.
+    searched: Vec<PathBuf>,
+    /// The user's own folder, where the system has one.
+    own: Option<PathBuf>,
+    entries: Vec<Listed>,
+    /// The file last given to the engine, and the engine's name.
+    loaded: Option<(PathBuf, String)>,
+    /// The file last tried, whether it could be run or not.
+    tried: Option<PathBuf>,
+    /// Which picker is open, so that the folders are read once as it opens.
+    open: Option<&'static str>,
+}
+
+impl EngineList {
+    pub fn new() -> Self {
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../engines");
+        let (shipped, searched) = match files::shipped_dir(Path::new("engines"), Path::new(source))
+        {
+            Ok(folder) => (folder, Vec::new()),
+            Err(searched) => (searched[0].clone(), searched),
+        };
+        let os = if cfg!(target_os = "macos") {
+            Os::Mac
+        } else {
+            Os::Linux
+        };
+        let mut list = Self {
+            shipped,
+            searched,
+            own: files::own_dir(os, |name| std::env::var(name).ok()),
+            entries: Vec::new(),
+            loaded: None,
+            tried: None,
+            open: None,
+        };
+        list.refresh();
+        list
+    }
+
+    /// Reads the folders again.
+    fn refresh(&mut self) {
+        // An empty path is no folder, so it lists nothing.
+        let own = self.own.as_deref().unwrap_or(Path::new(""));
+        self.entries = files::list(&self.shipped, own);
+    }
+
+    /// The file of the running engine, which is called `name`: the one last
+    /// loaded if that is its name, else the first with it. The engine itself
+    /// only tells its name, and a failed load brings another one back.
+    fn running(&self, name: &str) -> Option<&Path> {
+        if let Some((path, loaded)) = &self.loaded {
+            if loaded == name {
+                return Some(path);
+            }
+        }
+        let first = self.entries.iter().find(|entry| entry.name == name)?;
+        Some(&first.path)
+    }
+
+    /// The file `delta` places from the one last tried, or from the running
+    /// one before any was. Stepping from a file that cannot be run goes past it.
+    pub fn step(&self, delta: isize, running: &str) -> Option<PathBuf> {
+        let place = |path: &Path| self.entries.iter().position(|entry| entry.path == path);
+        let count = self.entries.len();
+        let from = self
+            .tried
+            .as_deref()
+            .and_then(place)
+            .or_else(|| self.running(running).and_then(place))
+            // From nowhere, the first step reaches one end of the list.
+            .unwrap_or(if delta > 0 {
+                count.saturating_sub(1)
+            } else {
+                0
+            });
+        let next = controls::step_index(from, delta, count)?;
+        Some(self.entries[next].path.clone())
+    }
+
+    /// The command that runs the file at `path` as it is on disk, or why it
+    /// cannot be run.
+    pub fn load(&mut self, path: &Path) -> Result<Command, String> {
+        self.tried = Some(path.to_path_buf());
+        let name = file_name(path);
+        // The name alone leaves room for the reason on the one line it gets.
+        let file = Editor::open(path, &self.shipped)
+            .map_err(|why| why.replacen(&path.display().to_string(), &name, 1))?;
+        if let Some(engine) = file.drive() {
+            return Ok(self.give(path, engine));
+        }
+        let first = file.report.problems.first().map(written);
+        Err(format!("{name}: {}", first.unwrap_or_default()))
+    }
+
+    /// The command that runs `engine`, made from the file at `path`.
+    fn give(&mut self, path: &Path, engine: Loaded) -> Command {
+        self.tried = Some(path.to_path_buf());
+        self.loaded = Some((path.to_path_buf(), engine.0.name.to_string()));
+        Command::LoadEngine(engine)
+    }
+
+    /// The bench's picker, showing the running engine. Returns the file picked.
+    pub fn bench_picker(&mut self, ui: &mut Ui, running: &str) -> Option<PathBuf> {
+        let current = self.running(running).map(Path::to_path_buf);
+        self.picker(ui, "engine", running, current.as_deref())
+    }
+
+    fn picker(
+        &mut self,
+        ui: &mut Ui,
+        salt: &'static str,
+        text: &str,
+        current: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let mut picked = None;
+        let list = ComboBox::from_id_salt(salt)
+            .width(200.0)
+            .selected_text(text)
+            .show_ui(ui, |ui| {
+                for entry in &self.entries {
+                    let own = if entry.shipped { "" } else { " (own)" };
+                    let label = format!("{}{own}", entry.name);
+                    let here = current == Some(entry.path.as_path());
+                    if ui
+                        .selectable_label(here, label)
+                        .on_hover_text(entry.path.display().to_string())
+                        .clicked()
+                    {
+                        picked = Some(entry.path.clone());
+                    }
+                    if let Some(why) = &entry.error {
+                        let red = ui.visuals().error_fg_color;
+                        let first = why.lines().next().unwrap_or_default();
+                        ui.label(RichText::new(first).small().color(red))
+                            .on_hover_text(why);
+                    }
+                }
+                self.show_searched(ui);
+            });
+        if ComboBox::is_open(ui.ctx(), list.response.id) {
+            if self.open != Some(salt) {
+                self.open = Some(salt);
+                self.refresh();
+            }
+        } else if self.open == Some(salt) {
+            self.open = None;
+        }
+        picked
+    }
+
+    /// Says where the shipped files were looked for, if they were not found.
+    fn show_searched(&self, ui: &mut Ui) {
+        if self.searched.is_empty() {
+            return;
+        }
+        ui.label("No shipped engines found. Searched:");
+        for path in &self.searched {
+            ui.label(RichText::new(path.display().to_string()).small());
+        }
+    }
+}
+
+/// What waits for the answer about unsaved changes.
+enum Next {
+    Close,
+    Open(PathBuf),
+}
+
+/// What the unsaved question was answered with.
+enum Answer {
+    Save,
+    SaveAs,
+    Discard,
+    Cancel,
+}
+
+/// The tab's own state. It outlives a look at the other tab.
+#[derive(Default)]
+pub struct EngineTab {
+    editor: Option<Editor>,
+    rows: Vec<Row>,
+    /// The text `rows` were made from.
+    rows_of: Option<String>,
+    /// The name typed for a copy.
+    name: String,
+    /// What the last action has to say, if it failed.
+    message: Option<String>,
+    asking: Option<Next>,
+    /// Whether the running engine's file has been opened by itself, once.
+    started: bool,
+    /// Whether the user has let the unsaved changes go and the window closes.
+    closing: bool,
+}
+
+impl EngineTab {
+    /// Whether the unsaved question is showing. It owns the keyboard then.
+    pub fn asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Makes what was typed part of the file, before anything looks at it.
+    pub fn commit(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            editor.commit_drafts();
+        }
+    }
+
+    /// Whether the window has to stay open to ask about unsaved changes.
+    pub fn holds_close(&mut self, screenshot: bool) -> bool {
+        if self.closing || !self.unsaved(screenshot) {
+            return false;
+        }
+        self.asking = Some(Next::Close);
+        true
+    }
+
+    fn unsaved(&mut self, screenshot: bool) -> bool {
+        self.commit();
+        let dirty = self.editor.as_ref().is_some_and(|e| e.doc.is_dirty());
+        live::must_ask(dirty, screenshot)
+    }
+
+    /// Opens the file at `path`, or says why not and keeps the one open.
+    fn open(&mut self, path: &Path, list: &EngineList) {
+        match Editor::open(path, &list.shipped) {
+            Ok(editor) => {
+                self.editor = Some(editor);
+                self.message = None;
+                self.remake_rows();
+                self.name = format!("My {}", self.engine_name());
+            }
+            Err(why) => self.message = Some(why),
+        }
+    }
+
+    /// The engine's name in the open file, else the file's.
+    fn engine_name(&self) -> String {
+        let row = self
+            .rows
+            .iter()
+            .find(|row| row.path.to_string() == "identity.name");
+        match (row, &self.editor) {
+            (Some(row), _) => row.shown.clone(),
+            (None, Some(editor)) => file_name(&editor.path),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Makes the form's rows anew if the text is no longer theirs.
+    fn remake_rows(&mut self) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let text = editor.doc.text();
+        if self.rows_of.as_deref() != Some(text) {
+            self.rows = form::rows(text, &editor.report);
+            self.rows_of = Some(text.to_string());
+        }
+    }
+
+    fn save(&mut self, list: &mut EngineList) -> bool {
+        let Some(editor) = &mut self.editor else {
+            return false;
+        };
+        let saved = editor.save(&list.shipped);
+        self.saved(saved, list)
+    }
+
+    fn save_as(&mut self, list: &mut EngineList) -> bool {
+        let (Some(editor), Some(own)) = (&mut self.editor, &list.own) else {
+            return false;
+        };
+        let saved = editor.save_as(self.name.trim(), own, &list.shipped);
+        self.saved(saved.map(|_| ()), list)
+    }
+
+    /// Reports a save. Whether it was one.
+    fn saved(&mut self, result: Result<(), SaveError>, list: &mut EngineList) -> bool {
+        self.message = result.err().map(|why| refusal(&why));
+        list.refresh();
+        self.message.is_none()
+    }
+
+    /// Draws the tab. `running` is the running engine's name.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        list: &mut EngineList,
+        running: &str,
+        screenshot: bool,
+        commands: &mut Vec<Command>,
+    ) {
+        if self.editor.is_none() && !self.started {
+            if let Some(path) = list.running(running).map(Path::to_path_buf) {
+                self.started = true;
+                self.open(&path, list);
+            }
+        }
+        list.show_searched(ui);
+        self.file_line(ui, list, screenshot);
+        self.buttons(ui, list, commands);
+        if let Some(message) = &self.message {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
+        self.remake_rows();
+        let Some(editor) = &mut self.editor else {
+            ui.label("No engine file is open.");
+            return;
+        };
+        problems(ui, &editor.report.problems, &editor.report.warnings);
+        ui.separator();
+        // Leaves room for the longest names and the units beside the fields.
+        ui.spacing_mut().text_edit_width = ui.available_width() * 0.3;
+        // A bar of its own width, as a floating one covers the units.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        // Each on its own, so that each is its own undo step.
+        for edit in form::show(ui, &self.rows, &mut editor.drafts) {
+            self.message = editor.edit(&[edit]).err();
+        }
+    }
+
+    /// The picker, and what is open.
+    fn file_line(&mut self, ui: &mut Ui, list: &mut EngineList, screenshot: bool) {
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            let current = self.editor.as_ref().map(|editor| editor.path.clone());
+            let text = if current.is_some() {
+                self.engine_name()
+            } else {
+                "Open an engine".to_string()
+            };
+            picked = list.picker(ui, "engine file", &text, current.as_deref());
+            let Some(editor) = &self.editor else {
+                return;
+            };
+            let kind = if editor.shipped { "shipped" } else { "own" };
+            let changed = if editor.doc.is_dirty() || !editor.drafts.is_empty() {
+                ", not saved"
+            } else {
+                ""
+            };
+            let line = format!("{} ({kind}{changed})", file_name(&editor.path));
+            ui.add(egui::Label::new(line).truncate())
+                .on_hover_text(editor.path.display().to_string());
+        });
+        if let Some(path) = picked {
+            if self.unsaved(screenshot) {
+                self.asking = Some(Next::Open(path));
+            } else {
+                self.open(&path, list);
+            }
+        }
+    }
+
+    fn buttons(&mut self, ui: &mut Ui, list: &mut EngineList, commands: &mut Vec<Command>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let shipped = editor.shipped;
+        let (mut save, mut save_as) = (false, false);
+        ui.horizontal_wrapped(|ui| {
+            // What is typed may be what mends the file, so it is tried first.
+            let ready = editor.report.problems.is_empty() || !editor.drafts.is_empty();
+            if ui
+                .add_enabled(ready, Button::new("Drive"))
+                .on_hover_text("Run this engine as it is here, saved or not")
+                .on_disabled_hover_text("The problems below stop it")
+                .clicked()
+            {
+                editor.commit_drafts();
+                if let Some(engine) = editor.drive() {
+                    commands.push(list.give(&editor.path, engine));
+                }
+            }
+            let (undo, redo) = undo_keys(ui, self.asking.is_some());
+            if ui.button("Undo").on_hover_text("Ctrl+Z").clicked() || undo {
+                editor.undo();
+            }
+            if ui.button("Redo").on_hover_text("Ctrl+Shift+Z").clicked() || redo {
+                editor.redo();
+            }
+            save = ui
+                .add_enabled(!shipped, Button::new("Save"))
+                .on_disabled_hover_text("A shipped file is kept as it is: use Save As")
+                .clicked();
+            save_as = copy_line(ui, &mut self.name, list.own.is_some());
+        });
+        if save {
+            self.save(list);
+        }
+        if save_as {
+            self.save_as(list);
+        }
+    }
+
+    /// Draws the unsaved question while there is one, and does what it is
+    /// answered. Whether the window may close now.
+    pub fn question(&mut self, ctx: &egui::Context, list: &mut EngineList) -> bool {
+        let (Some(_), Some(editor)) = (&self.asking, &self.editor) else {
+            return false;
+        };
+        let shipped = editor.shipped;
+        let name = self.engine_name();
+        let mut answer = None;
+        let modal = Modal::new(Id::new("unsaved")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(format!("{name} has unsaved changes.")).strong());
+            if shipped {
+                ui.label("It is a shipped engine, so they are saved as a copy.");
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if shipped {
+                    if copy_line(ui, &mut self.name, list.own.is_some()) {
+                        answer = Some(Answer::SaveAs);
+                    }
+                } else if ui.button("Save").clicked() {
+                    answer = Some(Answer::Save);
+                }
+                if ui.button("Discard").clicked() {
+                    answer = Some(Answer::Discard);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+            });
+        });
+        if answer.is_none() && modal.should_close() {
+            answer = Some(Answer::Cancel);
+        }
+        let Some(answer) = answer else {
+            return false;
+        };
+        let next = self.asking.take();
+        // A failed save keeps the file open; the tab says why.
+        let go_on = match answer {
+            Answer::Save => self.save(list),
+            Answer::SaveAs => self.save_as(list),
+            Answer::Discard => true,
+            Answer::Cancel => false,
+        };
+        match next {
+            Some(Next::Open(path)) if go_on => self.open(&path, list),
+            Some(Next::Close) if go_on => self.closing = true,
+            _ => {}
+        }
+        self.closing
+    }
+}
+
+/// The name for a copy and the button that saves it. Whether it was clicked.
+fn copy_line(ui: &mut Ui, name: &mut String, has_folder: bool) -> bool {
+    let field = TextEdit::singleline(name)
+        .desired_width(150.0)
+        .hint_text("name of the copy");
+    ui.add_enabled(has_folder, field);
+    let why = if has_folder {
+        "Give the copy a name"
+    } else {
+        "There is no folder for your own engines: HOME is not set"
+    };
+    ui.add_enabled(
+        has_folder && !name.trim().is_empty(),
+        Button::new("Save As"),
+    )
+    .on_disabled_hover_text(why)
+    .clicked()
+}
+
+/// Whether the undo or the redo keys were pressed. A text field that is being
+/// typed in has its own.
+fn undo_keys(ui: &Ui, asking: bool) -> (bool, bool) {
+    if asking || ui.ctx().egui_wants_keyboard_input() {
+        return (false, false);
+    }
+    const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+    const REDO: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+    ui.input_mut(|input| {
+        // Redo first: the undo keys also match with shift held.
+        let redo = input.consume_shortcut(&REDO);
+        (input.consume_shortcut(&UNDO), redo)
+    })
+}
+
+/// Every problem and warning with its path; the form shows only those that
+/// sit on a value.
+fn problems(ui: &mut Ui, problems: &[Problem], warnings: &[Problem]) {
+    if problems.is_empty() && warnings.is_empty() {
+        return;
+    }
+    let (red, amber) = (ui.visuals().error_fg_color, ui.visuals().warn_fg_color);
+    ui.label(format!(
+        "Problems: {}, warnings: {}",
+        problems.len(),
+        warnings.len()
+    ));
+    ScrollArea::vertical()
+        .id_salt("problems")
+        .max_height(110.0)
+        .show(ui, |ui| {
+            for (list, colour) in [(problems, red), (warnings, amber)] {
+                for problem in list {
+                    ui.colored_label(colour, written(problem));
+                }
+            }
+        });
+}
+
+/// A problem with where it is.
+fn written(problem: &Problem) -> String {
+    let path = problem.path.as_ref().map(ToString::to_string);
+    let place = path.filter(|path| !path.is_empty());
+    let place = place.unwrap_or_else(|| "whole file".to_string());
+    format!("{place}: {}", problem.message)
+}
+
+fn refusal(why: &SaveError) -> String {
+    match why {
+        SaveError::Shipped => {
+            "Not saved: this file is shipped with the program. Use Save As.".to_string()
+        }
+        SaveError::ChangedOutside => "Not saved: the file was changed outside this window. \
+             Use Save As to keep both."
+            .to_string(),
+        SaveError::Exists => {
+            "Not saved: a file of that name has just appeared. Try again.".to_string()
+        }
+        SaveError::Io(why) => format!("Not saved: {why}"),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}

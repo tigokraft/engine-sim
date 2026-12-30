@@ -2,27 +2,36 @@
 
 use rust_engine_sim::ui::telemetry::Command;
 
-/// What has been told to the engine about the pedal.
-#[derive(Debug, Clone, Default)]
+/// What the running engine's pedal is known to be at.
+#[derive(Debug, Clone)]
 pub struct Pedal {
-    /// `None` when the running engine has not been told.
-    sent: Option<f64>,
+    /// `None` when it is not known.
+    known: Option<f64>,
+}
+
+impl Default for Pedal {
+    /// The first engine starts with its pedal at 0.
+    fn default() -> Self {
+        Self { known: Some(0.0) }
+    }
 }
 
 impl Pedal {
-    /// The command to send for the pedal at `position`, if the engine does
-    /// not know it already. A new engine's pedal is at 0, so 0 is not sent.
+    /// The command to send for the pedal at `position`, if the engine's is
+    /// not known to be there already.
     pub fn next(&mut self, position: f64) -> Option<Command> {
-        if position == self.sent.unwrap_or(0.0) {
+        if self.known == Some(position) {
             return None;
         }
-        self.sent = Some(position);
+        self.known = Some(position);
         Some(Command::SetThrottle(position))
     }
 
-    /// Another engine has been built: it knows nothing.
+    /// Another engine was asked for, or one failed. A new engine has its pedal
+    /// at 0, but a failed load keeps the old engine and its pedal, so even 0
+    /// must be sent.
     pub fn engine_changed(&mut self) {
-        self.sent = None;
+        self.known = None;
     }
 }
 
