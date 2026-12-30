@@ -745,12 +745,13 @@ impl GasEngine {
                 .set_valve_area(valves[1], outlet * (1.0 + fluctuation));
         }
 
-        // The networks step in turn, so one crew serves both. An error leaves
-        // it with the exhaust, but then the engine is dropped.
+        // The networks step in turn, so one crew serves both. It goes back to
+        // the intake, which shared its work out for it, even after an error.
         self.intake.network.step(h)?;
         self.intake.network.swap_crew(&mut self.exhaust.network);
-        self.exhaust.network.step(h)?;
+        let stepped = self.exhaust.network.step(h);
         self.intake.network.swap_crew(&mut self.exhaust.network);
+        stepped?;
 
         let mut work = 0.0;
         let mut swept = 0.0;
