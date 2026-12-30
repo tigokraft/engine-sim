@@ -65,4 +65,6 @@ the project stay as they are. Drawing the exhaust and the room in 3D is not ther
 Contributors start with [AGENTS.md](AGENTS.md). Tests run with `cargo test --workspace`
 and take a while.
 
-engine-sim is under the MIT licence, see [LICENSE](LICENSE).
+You may use, change and share engine-sim for free for anything that is not commercial. To
+sell it, or to use it in a product or a company, [contact me](https://github.com/tigokraft)
+first. The full terms are in [LICENSE](LICENSE), the PolyForm Noncommercial License 1.0.0.

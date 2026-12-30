@@ -3,7 +3,7 @@ name = "rust-engine-sim"
 version = "0.1.0"
 edition = "2021"
 description = "Engine simulator that solves the gas in its pipes and turns it into sound"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace]
 members = ["app"]
