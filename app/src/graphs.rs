@@ -4,7 +4,9 @@
 //! show the engine's full speed range.
 
 use eframe::egui::{self, Align2, Color32, FontId};
-use egui_plot::{AxisHints, Corner, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine};
+use egui_plot::{
+    AxisHints, Corner, GridMark, HPlacement, Legend, Line, LineStyle, Plot, PlotPoints, VLine,
+};
 use rust_engine_sim::ui::spectrum::{SpectrumAnalyzer, FLOOR_DB};
 use rust_engine_sim::ui::telemetry::Telemetry;
 
@@ -130,7 +132,10 @@ pub fn curve(ui: &mut egui::Ui, telemetry: &Telemetry) {
                     Line::new(
                         "power (pull)",
                         PlotPoints::new(
-                            run.points.iter().map(|p| [p.rpm, p.power_kw * scale]).collect(),
+                            run.points
+                                .iter()
+                                .map(|p| [p.rpm, p.power_kw * scale])
+                                .collect(),
                         ),
                     )
                     .color(POWER)
