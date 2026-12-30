@@ -129,14 +129,14 @@ WRITE_ENGINE_KEYS=1 cargo test -p engine-bench the_document_holds_the_table_of_f
 | `combustion.combustion_efficiency` | number | | above 0, to 1 | yes; not in `TwoPlug` | Fuel burnt |
 | `combustion.leading_spark_angle_deg` | number | deg | any | yes; only in `TwoPlug` | Leading spark |
 | `combustion.leading_duration_deg` | number | deg | any | yes; only in `TwoPlug` | Leading burn |
-| `combustion.leading_efficiency_parameter` | number | | above 0 | yes; only in `TwoPlug` | Wiebe efficiency |
-| `combustion.leading_form_factor` | number | | 0 or more | yes; only in `TwoPlug` | Wiebe shape |
-| `combustion.leading_combustion_efficiency` | number | | above 0, to 1 | yes; only in `TwoPlug` | Fuel burnt |
+| `combustion.leading_efficiency_parameter` | number | | above 0 | yes; only in `TwoPlug` | Leading Wiebe efficiency |
+| `combustion.leading_form_factor` | number | | 0 or more | yes; only in `TwoPlug` | Leading Wiebe shape |
+| `combustion.leading_combustion_efficiency` | number | | above 0, to 1 | yes; only in `TwoPlug` | Leading fuel burnt |
 | `combustion.trailing_delay_deg` | number | deg | any | yes; only in `TwoPlug` | Trailing spark delay |
 | `combustion.trailing_duration_deg` | number | deg | any | yes; only in `TwoPlug` | Trailing burn |
-| `combustion.trailing_efficiency_parameter` | number | | above 0 | yes; only in `TwoPlug` | Wiebe efficiency |
-| `combustion.trailing_form_factor` | number | | 0 or more | yes; only in `TwoPlug` | Wiebe shape |
-| `combustion.trailing_combustion_efficiency` | number | | above 0, to 1 | yes; only in `TwoPlug` | Fuel burnt |
+| `combustion.trailing_efficiency_parameter` | number | | above 0 | yes; only in `TwoPlug` | Trailing Wiebe efficiency |
+| `combustion.trailing_form_factor` | number | | 0 or more | yes; only in `TwoPlug` | Trailing Wiebe shape |
+| `combustion.trailing_combustion_efficiency` | number | | above 0, to 1 | yes; only in `TwoPlug` | Trailing fuel burnt |
 | `combustion.trailing_share` | number | | 0 to 1 | yes; only in `TwoPlug` | Trailing plug's share, 0.5 at most |
 | `combustion.fuel_lhv` | number | J/kg | above 0 | no | Heating value |
 | `combustion.air_fuel_ratio` | number | | above 0 | no | Air to fuel by mass |
@@ -164,7 +164,7 @@ WRITE_ENGINE_KEYS=1 cargo test -p engine-bench the_document_holds_the_table_of_f
 | `exhaust.secondary` | list: table | | | no | Pipes after each collector |
 | `exhaust.crossover` | table | | | yes | Link between the banks |
 | `exhaust.crossover.type` | text | | `None`, `XPipe`, `HPipe`, `Balance180` | yes | Kind of crossover |
-| `exhaust.crossover.position` | number | m | 0 to 50 | yes; only in `XPipe`, `HPipe` | From the collector, or from the last silencer ahead |
+| `exhaust.crossover.position` | number | m | 0 to 50 | yes; only in `XPipe`, `HPipe` | Position along the pipe, from the collector or the last silencer ahead |
 | `exhaust.crossover.window_area` | number | m2 | above 0, to 0.1 | no; only in `XPipe` | Opening area |
 | `exhaust.crossover.diameter` | number | m | 0.001 to 3 | yes; only in `HPipe` | Link diameter |
 | `exhaust.crossover.after_silencers` | whole number | | 0 or more | no; only in `XPipe`, `HPipe` | Number of silencers ahead of it |

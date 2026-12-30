@@ -1001,7 +1001,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             Positive,
-            "Wiebe efficiency",
+            "Leading Wiebe efficiency",
         ),
     ),
     only(
@@ -1011,7 +1011,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             NotNegative,
-            "Wiebe shape",
+            "Leading Wiebe shape",
         ),
     ),
     only(
@@ -1021,7 +1021,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             Fraction,
-            "Fuel burnt",
+            "Leading fuel burnt",
         ),
     ),
     only(
@@ -1051,7 +1051,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             Positive,
-            "Wiebe efficiency",
+            "Trailing Wiebe efficiency",
         ),
     ),
     only(
@@ -1061,7 +1061,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             NotNegative,
-            "Wiebe shape",
+            "Trailing Wiebe shape",
         ),
     ),
     only(
@@ -1071,7 +1071,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             Fraction,
-            "Fuel burnt",
+            "Trailing fuel burnt",
         ),
     ),
     // The simulator holds the share to 0 to 0.5 itself.
@@ -1175,7 +1175,7 @@ const CROSSOVER_AND_SILENCERS: &[Field] = &[
             Float,
             Millimetre,
             ZeroUpTo(50.0),
-            "From the collector, or from the last silencer ahead",
+            "Position along the pipe, from the collector or the last silencer ahead",
         ),
     ),
     only(
