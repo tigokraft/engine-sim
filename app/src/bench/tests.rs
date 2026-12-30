@@ -213,3 +213,27 @@ fn a_failed_engine_leaves_the_one_that_runs_named() {
     window.run_steps(3);
     window.get_by_label("a.toml (shipped)");
 }
+
+/// Wrong version: the keys drive the engine while a list is open over it.
+#[test]
+fn the_pedal_stays_up_while_a_list_is_open() {
+    let folder = Folder::new();
+    let mut window = bench(&folder);
+    window
+        .get_all_by_role(Role::ComboBox)
+        .next()
+        .expect("the picker")
+        .click();
+    window.run_steps(3);
+    assert!(egui::Popup::is_any_open(&window.ctx));
+    window.key_down(Key::W);
+    window.run_steps(3);
+    assert_eq!(window.state().pedal, 0.0);
+    window.key_up(Key::W);
+    window.key_press(Key::Escape);
+    window.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&window.ctx));
+    window.key_down(Key::W);
+    window.run_steps(3);
+    assert!(window.state().pedal > 0.0);
+}

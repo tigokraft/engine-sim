@@ -355,3 +355,36 @@ fn a_copy_of_the_running_file_is_not_another_engine() {
     assert_eq!(path, folder.0.join("own").join("my_alpha.toml"));
     assert!(window.query_by_label_contains("Running:").is_none());
 }
+
+/// Wrong version: Drive sends the file without what is still being typed.
+#[test]
+fn drive_sends_what_is_still_being_typed() {
+    let folder = Folder::new();
+    folder.shipped("a.toml", "Alpha");
+    let mut window = window(folder.list(), "Alpha");
+    type_redline(&mut window, "5000");
+    click(&mut window, "Drive");
+    let commands = &window.state().commands;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(driven(&commands[0]), ("Alpha", 5000.0));
+}
+
+/// Wrong version: the tab's own list opens the file picked over unsaved
+/// changes.
+#[test]
+fn opening_another_file_over_changes_asks_first() {
+    let (folder, first, _) = two_files();
+    let mut window = window(folder.list(), "Alpha");
+    type_redline(&mut window, "5000");
+    window
+        .get_all_by_role(Role::ComboBox)
+        .next()
+        .expect("the picker")
+        .click();
+    window.run();
+    click(&mut window, "Beta (own)");
+    window.get_by_label("Alpha has unsaved changes.");
+    let (path, text) = open_file(&window);
+    assert_eq!(path, first);
+    assert!(text.contains("redline = 5000.0"), "{text}");
+}
