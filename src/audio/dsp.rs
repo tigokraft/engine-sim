@@ -4232,8 +4232,6 @@ impl EngineSynth {
             std::mem::swap(&mut self.propagation, &mut place.model);
             std::mem::swap(&mut self.config.listening, &mut place.listening);
             self.swap.retired = Some(place);
-            // What the blockers hold belongs to the old place.
-            self.dc = [DcBlocker::default(); 2];
         }
     }
 
