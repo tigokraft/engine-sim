@@ -997,9 +997,15 @@ The presets' 2 s is a proposal: one knock adds 2 degrees of retard, which is
 recovered at 1 degree a second. It is not shown that this is enough at high
 speed, and it does not settle the exhaust walls, which take about a minute.
 
-`--threads N` solves on N threads, 1 if it is not given. It changes how long a
-compile takes and nothing in the file. The solver's helper threads busy-wait, so
-ask for no more than the machine has cores to spare.
+`--threads N` is the total number of solver threads, the calling one included.
+It is 1 if it is not given. The intake and exhaust pipe networks share these
+threads. The number changes the time taken, never the file. Helper threads keep
+their cores busy even while they wait, so ask for no more than the spare cores.
+More threads can be slower than 1.
+
+More threads help with one point. For many points, run several compiles with one
+thread each, side by side. On a Ryzen 3600, 5 at once took almost the same time
+each as one alone.
 
 Hear it beside the same point solved, through the same sound chain at one gain:
 

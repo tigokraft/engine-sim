@@ -733,8 +733,12 @@ pub fn compile_file(
 /// `preset` solved at `rpm` and `throttle` and recorded as a file of one point
 /// of [`Settings::cycles`] cycles and the run-on.
 ///
-/// The solver runs on `threads` threads, at least 1. That changes how long it
-/// takes and nothing in the file, so it is not one of the [`Settings`].
+/// `threads` is the total number of solver threads, the calling one included,
+/// and at least 1. Both pipe networks share them. The number changes the time
+/// taken, never the file, so it is not one of the [`Settings`]. Helpers keep
+/// their cores busy even while they wait: ask for no more than the spare cores.
+/// More threads can be slower than 1. They help one point; for many points,
+/// several compiles of one thread each, side by side, are the better use.
 pub fn compile(
     preset: &EnginePreset,
     environment: Environment,
