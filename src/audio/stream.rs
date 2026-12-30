@@ -535,6 +535,11 @@ impl EngineAudio {
         }
     }
 
+    /// Whether the gas solver has died; the waveguide then sounds on alone.
+    pub fn solver_dead(&self) -> bool {
+        self.gas.as_ref().is_some_and(GasFeed::dead)
+    }
+
     /// The gas solver's state, if one is running.
     pub fn gas_stats(&self) -> Option<&Arc<GasStats>> {
         self.gas.as_ref().map(GasFeed::stats)

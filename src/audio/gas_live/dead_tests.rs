@@ -9,7 +9,6 @@ fn feed() -> GasFeed {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn a_solver_thread_that_panicked_is_reported_dead() {
     let mut feed = feed();
     assert!(!feed.dead(), "a running solver is alive");

@@ -32,15 +32,17 @@
 //! The simulation thread asks the scheduler for a real-time priority and carries
 //! on at normal priority if it is refused; the telemetry says which it got.
 
+use std::any::Any;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
 use crate::audio::listening::{AcousticEnvironment, Listening, ListeningPosition};
-use crate::audio::{EngineAudio, EngineControls, SnapshotSource};
+use crate::audio::{EngineAudio, EngineControls, SnapshotSource, SynthConfig};
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
 use crate::physics::engine_block::{BlockOutput, EngineBlock, PHASE_CELLS};
@@ -184,36 +186,48 @@ struct Rig {
     source: SnapshotSource,
     audio: Option<EngineAudio>,
     curve: CurveTrace,
+    /// Whether the telemetry has yet to be told this rig's name and spec.
+    unpublished: bool,
+    /// Whether this rig's dead gas solver has been reported.
+    solver_reported: bool,
+}
+
+/// What it takes to build a rig again.
+#[derive(Clone)]
+struct Choice {
+    preset: EnginePreset,
+    /// The catalogue entry it came from, or the last one chosen when `loaded`.
+    index: usize,
+    loaded: bool,
+}
+
+impl Choice {
+    /// Catalogue entry `index`, or the last one if there are fewer.
+    fn catalogue(index: usize) -> Self {
+        let catalogue = EnginePreset::catalogue();
+        let index = index.min(catalogue.len() - 1);
+        Self {
+            preset: catalogue[index].clone(),
+            index,
+            loaded: false,
+        }
+    }
 }
 
 impl Rig {
-    /// Builds a rig on catalogue entry `index`, opening an audio stream for it.
-    ///
-    /// A failure to open the device is reported and then ignored: an engine
-    /// simulator with no sound card is still a working engine simulator, and
-    /// exiting would be a worse answer than a silent one.
-    fn new(
-        index: usize,
+    /// Builds everything but the audio, which [`Self::open_audio`] adds: the
+    /// two fail apart, and only this half can be done while another engine
+    /// still holds the device.
+    fn build(
+        choice: Choice,
         environment: Environment,
         acoustic_env: &AcousticEnvironment,
-        events: &Sender<SimEvent>,
-    ) -> Self {
-        let catalogue = EnginePreset::catalogue();
-        let index = index.min(catalogue.len() - 1);
-        let preset = catalogue[index].clone();
-        Self::on(preset, index, false, environment, acoustic_env, events)
-    }
-
-    /// Builds a rig on `preset`; `index` is the catalogue entry it came from,
-    /// or the last one chosen when it was `loaded`.
-    fn on(
-        mut preset: EnginePreset,
-        index: usize,
-        loaded: bool,
-        environment: Environment,
-        acoustic_env: &AcousticEnvironment,
-        events: &Sender<SimEvent>,
-    ) -> Self {
+    ) -> (Self, SynthConfig) {
+        let Choice {
+            mut preset,
+            index,
+            loaded,
+        } = choice;
         #[cfg(test)]
         injected_fault(preset.name, "build");
 
@@ -244,20 +258,42 @@ impl Rig {
         // tuned to the rate it will actually be played at.
         let mut config = preset.synth_config(&block, 48_000.0);
         config.group_sources = true;
+
+        let rig = Self {
+            preset,
+            index,
+            loaded,
+            block,
+            driveline,
+            source,
+            audio: None,
+            curve: CurveTrace::new(),
+            unpublished: true,
+            solver_reported: false,
+        };
+        (rig, config)
+    }
+
+    /// Opens an audio stream for the rig.
+    ///
+    /// A failure to open the device is reported and then ignored: an engine
+    /// simulator with no sound card is still a working engine simulator, and
+    /// exiting would be a worse answer than a silent one.
+    fn open_audio(&mut self, config: SynthConfig, events: &Sender<SimEvent>) {
         #[cfg(test)]
-        injected_fault(preset.name, "open");
+        injected_fault(self.preset.name, "open");
 
         // The catalogue read the file without checking its source names.
-        let started = match preset.check_sources() {
-            Ok(()) => EngineAudio::start_with_gas(config, &block),
+        let started = match self.preset.check_sources() {
+            Ok(()) => EngineAudio::start_with_gas(config, &self.block),
             Err(why) => Err(anyhow::anyhow!(
                 "{}: {why}",
-                EnginePreset::catalogue_file(index)
-                    .filter(|_| !loaded)
-                    .unwrap_or(preset.name)
+                EnginePreset::catalogue_file(self.index)
+                    .filter(|_| !self.loaded)
+                    .unwrap_or(self.preset.name)
             )),
         };
-        let audio = match started {
+        self.audio = match started {
             Ok(mut audio) => {
                 let info = Box::new(audio.info().clone());
                 match audio.take_scope() {
@@ -286,16 +322,122 @@ impl Rig {
                 None
             }
         };
+    }
 
-        Self {
-            preset,
-            index,
-            loaded,
-            block,
-            driveline,
-            source,
-            audio,
-            curve: CurveTrace::new(),
+    /// What this rig was built from.
+    fn choice(&self) -> Choice {
+        Choice {
+            preset: self.preset.clone(),
+            index: self.index,
+            loaded: self.loaded,
+        }
+    }
+
+    /// Whether the gas solver has died under this rig.
+    fn solver_dead(&self) -> bool {
+        #[cfg(test)]
+        if injected_dead_solver(self.preset.name) {
+            return true;
+        }
+        self.audio.as_ref().is_some_and(EngineAudio::solver_dead)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Failures
+// ---------------------------------------------------------------------------
+
+/// What a panic said.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|why| (*why).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "the engine panicked".to_string())
+}
+
+/// Runs `work`, reporting a panic in it as a failed engine.
+fn guarded<T>(events: &Sender<SimEvent>, work: impl FnOnce() -> T) -> Option<T> {
+    // What `work` borrows is either thrown away after a panic or, like the
+    // telemetry, written over whole.
+    match panic::catch_unwind(AssertUnwindSafe(work)) {
+        Ok(done) => Some(done),
+        Err(payload) => {
+            let why = panic_message(payload.as_ref());
+            let _ = events.send(SimEvent::EngineFailed(why));
+            None
+        }
+    }
+}
+
+/// Closes the rig's audio. A stream that panics on the way out is reported and
+/// left behind.
+fn discard(rig: &mut Rig, events: &Sender<SimEvent>) {
+    let name = rig.preset.name;
+    let audio = rig.audio.take();
+    guarded(events, move || {
+        #[cfg(test)]
+        injected_fault(name, "discard");
+        #[cfg(not(test))]
+        let _ = name;
+        drop(audio);
+    });
+}
+
+/// The first of `choices` that can be built and have its audio opened.
+fn first_working(
+    choices: impl IntoIterator<Item = Choice>,
+    environment: Environment,
+    acoustic_env: &AcousticEnvironment,
+    events: &Sender<SimEvent>,
+) -> Option<Rig> {
+    choices.into_iter().find_map(|choice| {
+        let (mut rig, config) = guarded(events, || Rig::build(choice, environment, acoustic_env))?;
+        guarded(events, || rig.open_audio(config, events))?;
+        Some(rig)
+    })
+}
+
+/// Puts `choice` in the rig's place, and says whether it did.
+///
+/// An engine that cannot be built leaves the running one untouched. One whose
+/// audio cannot be opened finds the old audio already gone, so the engine before
+/// is built again where it was, else the first of the catalogue.
+fn switch(
+    rig: &mut Rig,
+    choice: Choice,
+    environment: Environment,
+    acoustic_env: &AcousticEnvironment,
+    events: &Sender<SimEvent>,
+) -> bool {
+    let Some((mut next, config)) =
+        guarded(events, || Rig::build(choice, environment, acoustic_env))
+    else {
+        return false;
+    };
+    let before = rig.choice();
+    let before_env = rig.preset.listening.environment.clone();
+    // Dropped before the new one is opened, so the old device is released before
+    // another is asked for — some backends will not open a second stream
+    // otherwise.
+    discard(rig, events);
+    if guarded(events, || next.open_audio(config, events)).is_some() {
+        *rig = next;
+        return true;
+    }
+    let choices = [before, Choice::catalogue(0)];
+    if let Some(restored) = first_working(choices, environment, &before_env, events) {
+        *rig = restored;
+    }
+    false
+}
+
+/// Applies what the listener has asked for to a rig that may be new.
+fn settle(rig: &mut Rig, muted: bool, gas_wanted: bool) {
+    set_exhaust(rig, gas_wanted);
+    if muted {
+        if let Some(audio) = rig.audio.as_mut() {
+            let _ = audio.pause();
         }
     }
 }
@@ -325,17 +467,67 @@ fn injected_fault(name: &str, at: &str) {
 /// Lets a test say an engine's gas solver has died, where there is no audio
 /// device to run one: one whose name holds `__dead_solver`.
 #[cfg(test)]
-#[allow(dead_code)] // piece: session, which asks it where the rig is asked
 fn injected_dead_solver(name: &str) -> bool {
     name.contains("__dead_solver")
 }
 
 /// Whether a step left the engine in a state that can be shown and run on:
 /// its speed and torque are both finite numbers.
-#[cfg_attr(not(test), allow(dead_code))] // piece: session
 fn healthy(rpm: f64, torque: f64) -> bool {
-    let _ = (rpm, torque);
-    todo!("piece: session")
+    rpm.is_finite() && torque.is_finite()
+}
+
+/// Advances the engine by `dt` and hands the audio its new state. An error when
+/// the engine is no longer [`healthy`].
+fn advance(rig: &mut Rig, dt: f64, muted: bool) -> Result<BlockOutput, String> {
+    // Read before the update: the starter can let go inside it, and that
+    // frame's torque is still the instantaneous one (see `records_torque`).
+    let cranking = rig.driveline.starter.engaged;
+    #[cfg(test)]
+    injected_fault(rig.preset.name, "step");
+    rig.driveline.update(&mut rig.block, dt);
+    let output = rig.block.update(dt, rig.driveline.rpm);
+    if !healthy(rig.driveline.rpm, rig.driveline.torque) {
+        return Err(format!(
+            "{}: speed {} rpm, torque {} N m",
+            rig.preset.name, rig.driveline.rpm, rig.driveline.torque
+        ));
+    }
+
+    let is_spark_cut = rig.driveline.manual_cut
+        || rig.block.ecu.active_cut == LimiterCut::Spark
+        || (rig.driveline.rpm >= rig.driveline.redline
+            && rig.block.ecu.limiter_cut_type == LimiterCut::Spark);
+    let controls = EngineControls {
+        throttle: rig.driveline.throttle.clamp(0.0, 1.0),
+        spark_cut: is_spark_cut,
+        exhaust_cutout: rig.driveline.exhaust_cutout,
+        anti_lag: false,
+        starter_hz: rig.driveline.starter.whine_hz(rig.driveline.rpm),
+    };
+    let snapshot = rig
+        .source
+        .sample(&rig.block, rig.driveline.rpm, dt, controls);
+
+    // While muted the stream is paused, so its callback is not running and
+    // the queue would only fill up and start reporting drops that mean
+    // nothing. The synth picks up the current state on the first callback
+    // after unmuting.
+    if !muted {
+        if let Some(audio) = rig.audio.as_mut() {
+            audio.update_gas(&rig.block, rig.driveline.rpm, controls.exhaust_cutout);
+            audio.push(snapshot);
+        }
+    }
+
+    // The torque curve is only meaningful once the phase ring holds a whole
+    // cycle. Cranking frames, including the one the starter lets go in, carry
+    // the instantaneous gas torque rather than the cycle mean: skip them.
+    if records_torque(rig.block.ring.is_primed(), cranking) {
+        rig.curve
+            .record(rig.driveline.rpm, rig.driveline.torque.max(0.0));
+    }
+    Ok(output)
 }
 
 /// Runs the engine until told to stop. Returns the closing summary.
@@ -348,7 +540,12 @@ fn simulation_thread(
     let environment = Environment::default();
     let mut acoustic_env = AcousticEnvironment::default();
 
-    let mut rig = Rig::new(0, environment, &acoustic_env, &events);
+    // Nothing to fall back on yet: a first engine that cannot be built ends the
+    // thread, and one whose audio panics runs silent.
+    let (mut rig, config) = Rig::build(Choice::catalogue(0), environment, &acoustic_env);
+    guarded(&events, || rig.open_audio(config, &events));
+    // The engine to go back to if the running one fails.
+    let mut before: Option<Choice> = None;
     let mut muted = false;
     let mut gas_wanted = true;
 
@@ -393,52 +590,36 @@ fn simulation_thread(
                     set_exhaust(&rig, gas_wanted);
                 }
                 Ok(Command::SelectPreset(index)) => {
-                    if index != rig.index {
-                        // Dropped before the new one is built, so the old device
-                        // is released before another is asked for — some
-                        // backends will not open a second stream otherwise.
-                        rig.audio = None;
-                        rig = Rig::new(index, environment, &acoustic_env, &events);
-                        set_exhaust(&rig, gas_wanted);
-                        if muted {
-                            if let Some(audio) = rig.audio.as_mut() {
-                                let _ = audio.pause();
-                            }
+                    if index != rig.index || rig.loaded {
+                        let old = rig.choice();
+                        let choice = Choice::catalogue(index);
+                        if switch(&mut rig, choice, environment, &acoustic_env, &events) {
+                            before = Some(old);
                         }
+                        settle(&mut rig, muted, gas_wanted);
                     }
                 }
                 Ok(Command::LoadEngine(engine)) => {
-                    #[cfg(test)]
-                    injected_fault(rig.preset.name, "discard");
-                    rig.audio = None;
-                    rig = Rig::on(
-                        EnginePreset::clone(&engine.0),
-                        rig.index,
-                        true,
-                        environment,
-                        &acoustic_env,
-                        &events,
-                    );
-                    set_exhaust(&rig, gas_wanted);
-                    if muted {
-                        if let Some(audio) = rig.audio.as_mut() {
-                            let _ = audio.pause();
-                        }
+                    let old = rig.choice();
+                    let choice = Choice {
+                        preset: EnginePreset::clone(&engine.0),
+                        index: rig.index,
+                        loaded: true,
+                    };
+                    if switch(&mut rig, choice, environment, &acoustic_env, &events) {
+                        before = Some(old);
                     }
+                    settle(&mut rig, muted, gas_wanted);
                 }
                 Ok(Command::SelectAcousticEnvironment(name)) => {
                     if name != acoustic_env.as_str() {
                         match AcousticEnvironment::load(&name) {
                             Ok(next) => {
-                                acoustic_env = next;
-                                rig.audio = None;
-                                rig = Rig::new(rig.index, environment, &acoustic_env, &events);
-                                set_exhaust(&rig, gas_wanted);
-                                if muted {
-                                    if let Some(audio) = rig.audio.as_mut() {
-                                        let _ = audio.pause();
-                                    }
+                                let choice = rig.choice();
+                                if switch(&mut rig, choice, environment, &next, &events) {
+                                    acoustic_env = next;
                                 }
+                                settle(&mut rig, muted, gas_wanted);
                             }
                             Err(err) => {
                                 let _ = events.send(SimEvent::AudioFailed(err.to_string()));
@@ -478,54 +659,37 @@ fn simulation_thread(
             measured_hz += (1.0 / elapsed - measured_hz) * 0.02;
         }
 
-        // Read before the update: the starter can let go inside it, and that
-        // frame's torque is still the instantaneous one (see `records_torque`).
-        let cranking = rig.driveline.starter.engaged;
-        #[cfg(test)]
-        injected_fault(rig.preset.name, "step");
-        rig.driveline.update(&mut rig.block, dt);
-        let output = rig.block.update(dt, rig.driveline.rpm);
-        frames += 1;
-
-        let is_spark_cut = rig.driveline.manual_cut
-            || rig.block.ecu.active_cut == LimiterCut::Spark
-            || (rig.driveline.rpm >= rig.driveline.redline
-                && rig.block.ecu.limiter_cut_type == LimiterCut::Spark);
-        let controls = EngineControls {
-            throttle: rig.driveline.throttle.clamp(0.0, 1.0),
-            spark_cut: is_spark_cut,
-            exhaust_cutout: rig.driveline.exhaust_cutout,
-            anti_lag: false,
-            starter_hz: rig.driveline.starter.whine_hz(rig.driveline.rpm),
-        };
-        let snapshot = rig
-            .source
-            .sample(&rig.block, rig.driveline.rpm, dt, controls);
-
-        // While muted the stream is paused, so its callback is not running and
-        // the queue would only fill up and start reporting drops that mean
-        // nothing. The synth picks up the current state on the first callback
-        // after unmuting.
-        if !muted {
-            if let Some(audio) = rig.audio.as_mut() {
-                audio.update_gas(&rig.block, rig.driveline.rpm, controls.exhaust_cutout);
-                audio.push(snapshot);
-            }
-        }
-
-        // The torque curve is only meaningful once the phase ring holds a whole
-        // cycle. Cranking frames, including the one the starter lets go in, carry
-        // the instantaneous gas torque rather than the cycle mean: skip them.
-        if records_torque(rig.block.ring.is_primed(), cranking) {
-            rig.curve
-                .record(rig.driveline.rpm, rig.driveline.torque.max(0.0));
-        }
-
-        // --- publish ----------------------------------------------------
-        if now >= next_publish {
+        let due = now >= next_publish;
+        if due {
             next_publish = now + publish_every;
-            if let Ok(mut shared) = telemetry.lock() {
+        }
+        frames += 1;
+        let stepped = panic::catch_unwind(AssertUnwindSafe(|| {
+            let output = advance(&mut rig, dt, muted)?;
+            if !rig.solver_reported && rig.solver_dead() {
+                rig.solver_reported = true;
+                let _ = events.send(SimEvent::EngineFailed(format!(
+                    "{}: the gas solver has stopped",
+                    rig.preset.name
+                )));
+            }
+            // --- publish ------------------------------------------------
+            if due {
+                let mut shared = telemetry.lock().unwrap_or_else(PoisonError::into_inner);
                 publish(&mut shared, &rig, &output, muted, realtime, measured_hz);
+                rig.unpublished = false;
+            }
+            Ok(())
+        }))
+        .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
+
+        if let Err(why) = stepped {
+            let _ = events.send(SimEvent::EngineFailed(why));
+            discard(&mut rig, &events);
+            let choices = before.take().into_iter().chain([Choice::catalogue(0)]);
+            if let Some(restored) = first_working(choices, environment, &acoustic_env, &events) {
+                rig = restored;
+                settle(&mut rig, muted, gas_wanted);
             }
         }
 
@@ -555,7 +719,7 @@ fn simulation_thread(
     if let Some(audio) = rig.audio.as_mut() {
         let _ = audio.pause();
     }
-    rig.audio = None;
+    discard(&mut rig, &events);
     let _ = events.send(SimEvent::Stopped);
 
     let seconds = started.elapsed().as_secs_f64().max(1e-9);
@@ -593,7 +757,7 @@ fn publish(
     let driveline = &rig.driveline;
     let block = &rig.block;
 
-    if shared.preset_name != rig.preset.name {
+    if rig.unpublished {
         shared.preset_name.clear();
         shared.preset_name.push_str(rig.preset.name);
         shared.preset_note.clear();

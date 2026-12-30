@@ -71,7 +71,6 @@ fn stop(session: Session) {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn the_same_name_loaded_again_refreshes_the_spec_line() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Twice"));
@@ -89,7 +88,6 @@ fn the_same_name_loaded_again_refreshes_the_spec_line() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn changing_the_place_keeps_the_loaded_engine() {
     let session = Session::start().expect("the thread starts");
     let mut edited = s65();
@@ -109,7 +107,6 @@ fn changing_the_place_keeps_the_loaded_engine() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn choosing_the_catalogue_entry_again_leaves_the_loaded_engine() {
     let session = Session::start().expect("the thread starts");
     let first = wait_for(&session, |t| !t.preset_name.is_empty()).preset_name;
@@ -123,7 +120,6 @@ fn choosing_the_catalogue_entry_again_leaves_the_loaded_engine() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn an_engine_that_panics_being_built_is_reported_and_the_old_one_stays() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Good"));
@@ -149,7 +145,6 @@ fn an_engine_that_panics_being_built_is_reported_and_the_old_one_stays() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn an_engine_that_panics_running_is_dropped_for_the_one_before() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Good"));
@@ -164,7 +159,6 @@ fn an_engine_that_panics_running_is_dropped_for_the_one_before() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn a_panic_while_an_engine_is_discarded_still_loads_the_next() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Bad __panic_discard"));
@@ -177,7 +171,6 @@ fn a_panic_while_an_engine_is_discarded_still_loads_the_next() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn an_engine_that_panics_opening_its_audio_gives_way_to_the_one_before() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Good"));
@@ -193,7 +186,6 @@ fn an_engine_that_panics_opening_its_audio_gives_way_to_the_one_before() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn a_dead_solver_is_reported_once_and_the_engine_kept() {
     let session = Session::start().expect("the thread starts");
     load(&session, named("Quiet __dead_solver"));
@@ -228,7 +220,6 @@ fn a_dead_solver_is_reported_once_and_the_engine_kept() {
 }
 
 #[test]
-#[ignore = "piece: session"]
 fn a_speed_or_torque_that_is_no_number_is_a_failure() {
     assert!(healthy(3000.0, 200.0));
     // Standing still, and braking.
