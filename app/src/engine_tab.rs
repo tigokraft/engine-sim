@@ -21,8 +21,8 @@ pub struct EngineList {
     shipped: PathBuf,
     /// The places searched, when none of them is there.
     searched: Vec<PathBuf>,
-    /// The user's own folder, where the system has one.
-    own: Option<PathBuf>,
+    /// The user's own folder, or why there is none.
+    own: Result<PathBuf, String>,
     entries: Vec<Listed>,
     /// The file last given to the engine, and the engine's name.
     loaded: Option<(PathBuf, String)>,
@@ -45,10 +45,22 @@ impl EngineList {
         } else {
             Os::Linux
         };
+        let own = files::own_dir(os, |name| std::env::var(name).ok());
+        Self::with_folders(shipped, searched, own, Path::new(source))
+    }
+
+    /// The list of `shipped` and `own`. `source` is where the program's own
+    /// engine files are kept, which no copy may be saved into.
+    fn with_folders(
+        shipped: PathBuf,
+        searched: Vec<PathBuf>,
+        own: Option<PathBuf>,
+        source: &Path,
+    ) -> Self {
         let mut list = Self {
             shipped,
             searched,
-            own: files::own_dir(os, |name| std::env::var(name).ok()),
+            own: own_folder(own, source),
             entries: Vec::new(),
             loaded: None,
             tried: None,
@@ -61,7 +73,7 @@ impl EngineList {
     /// Reads the folders again.
     fn refresh(&mut self) {
         // An empty path is no folder, so it lists nothing.
-        let own = self.own.as_deref().unwrap_or(Path::new(""));
+        let own = self.own.as_deref().unwrap_or_else(|_| Path::new(""));
         self.entries = files::list(&self.shipped, own);
     }
 
@@ -169,8 +181,12 @@ impl EngineList {
         picked
     }
 
-    /// Says where the shipped files were looked for, if they were not found.
+    /// Says why there is no folder for the user's own engines, and where the
+    /// shipped files were looked for, if they were not found.
     fn show_searched(&self, ui: &mut Ui) {
+        if let Err(why) = &self.own {
+            ui.label(why);
+        }
         if self.searched.is_empty() {
             return;
         }
@@ -179,6 +195,40 @@ impl EngineList {
             ui.label(RichText::new(path.display().to_string()).small());
         }
     }
+}
+
+/// The folder the user's own engines are saved in, or why there is none: a
+/// copy saved among the program's files would be taken for a shipped one, or
+/// write over it. A `source` folder that cannot be found protects nothing.
+fn own_folder(own: Option<PathBuf>, source: &Path) -> Result<PathBuf, String> {
+    let Some(own) = own else {
+        return Err("There is no folder for your own engines: HOME is not set".to_string());
+    };
+    match source.canonicalize() {
+        Ok(source) if resolved(&own).starts_with(&source) => Err(format!(
+            "There is no folder for your own engines: {} is inside the program's own {}",
+            own.display(),
+            source.display()
+        )),
+        _ => Ok(own),
+    }
+}
+
+/// `path` made absolute with its links resolved, as far as it exists: the own
+/// folder is often not made yet, under a folder that is a link.
+fn resolved(path: &Path) -> PathBuf {
+    let mut real = PathBuf::new();
+    for part in std::path::absolute(path).unwrap_or_default().components() {
+        if part == std::path::Component::ParentDir {
+            real.pop();
+            continue;
+        }
+        real.push(part);
+        if let Ok(target) = real.canonicalize() {
+            real = target;
+        }
+    }
+    real
 }
 
 /// What waits for the answer about unsaved changes.
@@ -288,7 +338,7 @@ impl EngineTab {
     }
 
     fn save_as(&mut self, list: &mut EngineList) -> bool {
-        let (Some(editor), Some(own)) = (&mut self.editor, &list.own) else {
+        let (Some(editor), Ok(own)) = (&mut self.editor, &list.own) else {
             return false;
         };
         let saved = editor.save_as(self.name.trim(), own, &list.shipped);
@@ -403,7 +453,7 @@ impl EngineTab {
                 .add_enabled(!shipped, Button::new("Save"))
                 .on_disabled_hover_text("A shipped file is kept as it is: use Save As")
                 .clicked();
-            save_as = copy_line(ui, &mut self.name, list.own.is_some());
+            save_as = copy_line(ui, &mut self.name, list.own.as_ref().err());
         });
         if save {
             self.save(list);
@@ -431,7 +481,7 @@ impl EngineTab {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if shipped {
-                    if copy_line(ui, &mut self.name, list.own.is_some()) {
+                    if copy_line(ui, &mut self.name, list.own.as_ref().err()) {
                         answer = Some(Answer::SaveAs);
                     }
                 } else if ui.button("Save").clicked() {
@@ -469,16 +519,13 @@ impl EngineTab {
 }
 
 /// The name for a copy and the button that saves it. Whether it was clicked.
-fn copy_line(ui: &mut Ui, name: &mut String, has_folder: bool) -> bool {
+fn copy_line(ui: &mut Ui, name: &mut String, no_folder: Option<&String>) -> bool {
+    let has_folder = no_folder.is_none();
     let field = TextEdit::singleline(name)
         .desired_width(150.0)
         .hint_text("name of the copy");
     ui.add_enabled(has_folder, field);
-    let why = if has_folder {
-        "Give the copy a name"
-    } else {
-        "There is no folder for your own engines: HOME is not set"
-    };
+    let why = no_folder.map_or("Give the copy a name", String::as_str);
     ui.add_enabled(
         has_folder && !name.trim().is_empty(),
         Button::new("Save As"),
@@ -530,3 +577,6 @@ fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
 }
+
+#[cfg(test)]
+mod tests;
