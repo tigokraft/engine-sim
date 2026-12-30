@@ -192,7 +192,6 @@ fn a_missing_engine_folder_says_where_it_looked() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn an_own_copy_says_once_where_it_came_from() {
     let line = "# Own engine saved from a.toml. [user] marks a changed value; \
                 older comments may describe the old one.";

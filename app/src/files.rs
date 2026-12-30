@@ -156,8 +156,14 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
 /// older comments may describe the old one.`, unless the file already starts
 /// `# Own engine saved from`.
 pub fn own_copy_text(text: &str, source: &str) -> String {
-    let _ = (text, source);
-    todo!("piece: files")
+    const HEADER: &str = "# Own engine saved from";
+    if text.starts_with(HEADER) {
+        return text.to_string();
+    }
+    format!(
+        "{HEADER} {source}. [user] marks a changed value; \
+         older comments may describe the old one.\n{text}"
+    )
 }
 
 /// Writes `text` to `path` whole or not at all: a temporary file beside it,
