@@ -133,7 +133,6 @@ fn a_cam_refusal_names_the_cam_table() {
 }
 
 #[test]
-#[ignore = "piece: errors-sim"]
 fn an_unknown_turbo_word_is_refused_and_not_a_panic() {
     for (from, to, path) in [
         (

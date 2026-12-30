@@ -1007,11 +1007,11 @@ pub struct BlowOffHardwareConfig {
     pub opening_span: f64,
 }
 
-fn parse_bearing(s: &str) -> BearingType {
+fn parse_bearing(s: &str) -> Result<BearingType, String> {
     match s {
-        "BallBearing" => BearingType::BallBearing,
-        "Journal" => BearingType::Journal,
-        other => panic!("unknown bearing type: {other}"),
+        "BallBearing" => Ok(BearingType::BallBearing),
+        "Journal" => Ok(BearingType::Journal),
+        other => Err(format!("unknown bearing type: {other}")),
     }
 }
 
@@ -1022,11 +1022,11 @@ fn bearing_name(bearing: BearingType) -> &'static str {
     }
 }
 
-fn parse_wastegate_fitment(s: &str) -> WastegateFitment {
+fn parse_wastegate_fitment(s: &str) -> Result<WastegateFitment, String> {
     match s {
-        "Internal" => WastegateFitment::Internal,
-        "External" => WastegateFitment::External,
-        other => panic!("unknown wastegate fitment: {other}"),
+        "Internal" => Ok(WastegateFitment::Internal),
+        "External" => Ok(WastegateFitment::External),
+        other => Err(format!("unknown wastegate fitment: {other}")),
     }
 }
 
@@ -1037,11 +1037,11 @@ fn wastegate_fitment_name(fitment: WastegateFitment) -> &'static str {
     }
 }
 
-fn parse_blow_off_fitment(s: &str) -> BlowOffFitment {
+fn parse_blow_off_fitment(s: &str) -> Result<BlowOffFitment, String> {
     match s {
-        "Atmospheric" => BlowOffFitment::Atmospheric,
-        "Recirculating" => BlowOffFitment::Recirculating,
-        other => panic!("unknown blow-off fitment: {other}"),
+        "Atmospheric" => Ok(BlowOffFitment::Atmospheric),
+        "Recirculating" => Ok(BlowOffFitment::Recirculating),
+        other => Err(format!("unknown blow-off fitment: {other}")),
     }
 }
 
@@ -1052,12 +1052,12 @@ fn blow_off_fitment_name(fitment: BlowOffFitment) -> &'static str {
     }
 }
 
-fn parse_frame(s: &str) -> FrameSize {
+fn parse_frame(s: &str) -> Result<FrameSize, String> {
     match s {
-        "Small" => FrameSize::Small,
-        "Medium" => FrameSize::Medium,
-        "Large" => FrameSize::Large,
-        other => panic!("unknown turbo frame size: {other}"),
+        "Small" => Ok(FrameSize::Small),
+        "Medium" => Ok(FrameSize::Medium),
+        "Large" => Ok(FrameSize::Large),
+        other => Err(format!("unknown turbo frame size: {other}")),
     }
 }
 
@@ -1099,16 +1099,15 @@ impl ForcedInductionHardwareConfig {
         }
     }
 
-    /// The hardware spec, and whether it fits to a second bank as well.
-    fn to_spec(&self) -> (ForcedInductionSpec, bool) {
-        let spec = ForcedInductionSpec {
-            frame: parse_frame(&self.frame),
-            inertia: self.inertia,
-            mechanical_efficiency: self.mechanical_efficiency,
-            bearing: parse_bearing(&self.bearing),
-            charge_pipe_volume: self.charge_pipe_volume,
-            wastegate: self.wastegate.as_ref().map(|wg| WastegateSpec {
-                fitment: parse_wastegate_fitment(&wg.fitment),
+    /// The hardware spec, and whether it fits to a second bank as well, or
+    /// which of the file's words is not one it knows.
+    fn to_spec(&self) -> Result<(ForcedInductionSpec, bool), ConfigError> {
+        let hardware = KeyPath::root().key("induction").key("hardware");
+        let wastegate = self.wastegate.as_ref().map(|wg| {
+            Ok::<_, ConfigError>(WastegateSpec {
+                fitment: parse_wastegate_fitment(&wg.fitment).map_err(|why| {
+                    ConfigError::at(hardware.key("wastegate").key("fitment"), why)
+                })?,
                 max_flow_area: wg.max_flow_area,
                 spring_preload: wg.spring_preload,
                 opening_span: wg.opening_span,
@@ -1118,15 +1117,29 @@ impl ForcedInductionHardwareConfig {
                     authority: bc.authority,
                     actuator_lag: bc.actuator_lag,
                 }),
-            }),
-            blow_off: self.blow_off.as_ref().map(|bov| BlowOffSpec {
-                fitment: parse_blow_off_fitment(&bov.fitment),
+            })
+        });
+        let blow_off = self.blow_off.as_ref().map(|bov| {
+            Ok::<_, ConfigError>(BlowOffSpec {
+                fitment: parse_blow_off_fitment(&bov.fitment)
+                    .map_err(|why| ConfigError::at(hardware.key("blow_off").key("fitment"), why))?,
                 max_flow_area: bov.max_flow_area,
                 spring_preload: bov.spring_preload,
                 opening_span: bov.opening_span,
-            }),
+            })
+        });
+        let spec = ForcedInductionSpec {
+            frame: parse_frame(&self.frame)
+                .map_err(|why| ConfigError::at(hardware.key("frame"), why))?,
+            inertia: self.inertia,
+            mechanical_efficiency: self.mechanical_efficiency,
+            bearing: parse_bearing(&self.bearing)
+                .map_err(|why| ConfigError::at(hardware.key("bearing"), why))?,
+            charge_pipe_volume: self.charge_pipe_volume,
+            wastegate: wastegate.transpose()?,
+            blow_off: blow_off.transpose()?,
         };
-        (spec, self.second_bank)
+        Ok((spec, self.second_bank))
     }
 }
 
@@ -2042,7 +2055,9 @@ impl EngineConfig {
                 };
                 let forced_induction = match hardware {
                     Some(hardware) => {
-                        let (spec, second_bank) = hardware.to_spec();
+                        // `from_toml` has refused an unknown word already.
+                        let (spec, second_bank) =
+                            hardware.to_spec().unwrap_or_else(|why| panic!("{why}"));
                         if second_bank {
                             vec![(spec, vec![0], false), (spec, vec![1], false)]
                         } else {
@@ -2321,6 +2336,13 @@ impl EnginePreset {
                     .to_string(),
             )
             .into());
+        }
+        if let InductionConfig::Turbocharged {
+            hardware: Some(hardware),
+            ..
+        } = &config.induction
+        {
+            hardware.to_spec()?;
         }
         let preset = config.to_preset();
         if preset.firing.is_empty() {
