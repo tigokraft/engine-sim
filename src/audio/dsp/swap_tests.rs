@@ -285,16 +285,16 @@ fn a_move_away_makes_no_step_the_places_do_not() {
     assert!(found <= 1.05 * steady, "{found} against {steady}");
 }
 
-/// A room fills up as the new place fades in.
+/// A wrong level after the move. Only towards the louder end: from it, the
+/// place left would hide the same error in the one gone to.
 #[test]
-fn a_move_across_a_garage_is_no_louder_than_its_ends() {
+fn a_move_out_of_a_garage_corner_is_no_louder_than_its_end() {
     let held = Held::at(8000.0, 1.0);
     let beside = || held.synth("garage", ListeningPosition::Beside);
-    let corner = || held.synth("garage", custom([9.8, 14.8, 1.2]));
-    let old = held.render(beside(), None);
-    let new = held.render(corner(), None);
-    let moved = held.render(beside(), Some(corner()));
-    let steady = peak(&old, STEADY.0, STEADY.1).max(peak(&new, STEADY.0, STEADY.1));
+    let corner = held.synth("garage", custom([9.8, 14.8, 1.2]));
+    let steady = peak(&held.render(beside(), None), STEADY.0, STEADY.1);
+    let moved = held.render(corner, Some(beside()));
+    // After the 15 ms of fading out.
     let found = peak(&moved, MOVE_AT * FRAMES + 720, STEADY.1);
     // 1 dB.
     assert!(
