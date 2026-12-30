@@ -200,7 +200,7 @@ impl RoomTab {
         let warning = ui.visuals().warn_fg_color;
         let error = ui.visuals().error_fg_color;
         if self.too_close {
-            let why = "Too close to a tailpipe or the intake. Stay 0.5 m away.";
+            let why = "Too close to a tailpipe or the intake. Stay 0.5\u{a0}m away.";
             ui.colored_label(error, why);
         }
         if let Some(reason) = &self.refused {

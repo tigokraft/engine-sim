@@ -197,7 +197,7 @@ fn the_places_offered_and_the_warning_follow_the_car() {
 /// from the middle of the head and not from the nearer ear.
 #[test]
 fn a_place_too_near_a_mouth_is_not_asked_for() {
-    let why = "Too close to a tailpipe or the intake. Stay 0.5 m away.";
+    let why = "Too close to a tailpipe or the intake. Stay 0.5\u{a0}m away.";
     let start = [1.9, -2.0, 0.5];
     let mut window = window();
     hear(&mut window, ListeningPosition::Beside, start);
