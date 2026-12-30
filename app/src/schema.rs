@@ -451,7 +451,7 @@ macro_rules! valve_voice {
                 Float,
                 NONE,
                 NotNegative,
-                "Times per crank turn",
+                "Times per crank turn, read with crank_order only",
             ),
         ]
     };
@@ -474,7 +474,7 @@ macro_rules! voice {
                 Float,
                 NONE,
                 NotNegative,
-                "Times per crank turn",
+                "Times per crank turn, read with crank_order only",
             ),
             req(concat!($at, ".level"), Float, NONE, NotNegative, "Loudness"),
         ]
@@ -538,7 +538,7 @@ const IDENTITY_AND_BLOCK: &[Field] = &[
         List(Some(3)),
         NONE,
         NotNegative,
-        "Friction load coefficients",
+        "Drag torque in N m: a, b, c of a + b w + c w^2, w in rad/s",
     ),
     req(
         "block.load[]",
@@ -714,14 +714,14 @@ const CYLINDER: &[Field] = &[
         Float,
         NONE,
         NotNegative,
-        "Cam ramp, 0 to 1",
+        "Cam ramp, 0 gentle to 1 fastest",
     ),
     opt(
         "cylinder.port_ramp_fraction",
         Float,
         NONE,
         NotNegative,
-        "Raw ramp fraction",
+        "Raw ramp fraction, in place of cam_aggressiveness",
     ),
     may_table("cylinder.cam_phasing", "Variable cam timing"),
     req(
@@ -729,7 +729,7 @@ const CYLINDER: &[Field] = &[
         List(Some(2)),
         Degree,
         Any,
-        "Intake range",
+        "Intake lobe centre after gas-exchange TDC, least and most",
     ),
     req(
         "cylinder.cam_phasing.intake_range_deg[]",
@@ -743,7 +743,7 @@ const CYLINDER: &[Field] = &[
         List(Some(2)),
         Degree,
         Any,
-        "Exhaust range",
+        "Exhaust lobe centre before gas-exchange TDC, least and most",
     ),
     req(
         "cylinder.cam_phasing.exhaust_range_deg[]",
@@ -778,7 +778,7 @@ const CYLINDER: &[Field] = &[
         List(None),
         NONE,
         NotNegative,
-        "Loads of the maps",
+        "Loads of the maps: charge trapped, 1 for a cylinder full at ambient",
     ),
     req(
         "cylinder.cam_phasing.load[]",
@@ -1082,7 +1082,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
             Float,
             NONE,
             ZeroUpTo(1.0),
-            "Trailing plug's share",
+            "Trailing plug's share, 0.5 at most",
         ),
     ),
     opt(
@@ -1119,7 +1119,7 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
         List(None),
         NONE,
         BANK,
-        "Bank of each cylinder",
+        "Bank of each entry of the firing order",
     ),
     req("firing.banks[]", Integer, NONE, BANK, "Bank, from 0"),
     table("exhaust", "Exhaust system"),
@@ -1175,7 +1175,7 @@ const CROSSOVER_AND_SILENCERS: &[Field] = &[
             Float,
             Millimetre,
             ZeroUpTo(50.0),
-            "Distance along",
+            "From the collector, or from the last silencer ahead",
         ),
     ),
     only(
@@ -1205,7 +1205,7 @@ const CROSSOVER_AND_SILENCERS: &[Field] = &[
             Integer,
             NONE,
             NotNegative,
-            "Silencers ahead",
+            "Number of silencers ahead of it",
         ),
     ),
     req(
@@ -1362,7 +1362,7 @@ const SILENCER_BODY: &[Field] = &[
             Float,
             NONE,
             NotNegative,
-            "Absorption",
+            "Absorption, 0 to 1",
         ),
     ),
     only(
@@ -1460,7 +1460,7 @@ const EXHAUST_END_AND_INTAKE: &[Field] = &[
         Float,
         NONE,
         Positive,
-        "Housing A/R",
+        "Housing A/R in inches, as catalogues quote it",
     ),
     req(
         "exhaust.turbine.blade_count",
@@ -1683,7 +1683,7 @@ const INDUCTION: &[Field] = &[
         Float,
         Pascal,
         NotNegative,
-        "Cracks at",
+        "Cracks at this boost",
     ),
     req(
         "induction.hardware.wastegate.opening_span",
@@ -1744,7 +1744,7 @@ const INDUCTION: &[Field] = &[
         Float,
         Pascal,
         NotNegative,
-        "Cracks at",
+        "Cracks at this drop, charge pipe to manifold",
     ),
     req(
         "induction.hardware.blow_off.opening_span",
@@ -1860,14 +1860,14 @@ const CAR: &[Field] = &[
         Float,
         NONE,
         NotNegative,
-        "Rolling",
+        "Rolling resistance coefficient",
     ),
     req(
         "driveline.road_load.drag_area",
         Float,
         SquareMetre,
         NotNegative,
-        "Drag area",
+        "Drag coefficient times frontal area",
     ),
     req(
         "driveline.road_load.wheel_radius",
