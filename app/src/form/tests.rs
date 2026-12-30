@@ -27,7 +27,6 @@ fn set(path: &str, value: &str) -> Option<Edit> {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_size_is_shown_in_millimetres_and_written_in_metres() {
     let rows = s65_rows();
     let bore = row(&rows, "cylinder.bore");
@@ -40,7 +39,6 @@ fn a_size_is_shown_in_millimetres_and_written_in_metres() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn floats_and_integers_keep_their_kind() {
     let rows = s65_rows();
     let redline = row(&rows, "block.redline");
@@ -51,7 +49,6 @@ fn floats_and_integers_keep_their_kind() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn list_elements_have_rows_of_their_own() {
     let rows = s65_rows();
     assert_eq!(row(&rows, "firing.sequence[1]").shown, "5");
@@ -64,7 +61,6 @@ fn list_elements_have_rows_of_their_own() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn what_would_change_the_shape_of_the_file_is_read_only() {
     let rows = s65_rows();
     for path in [
@@ -90,7 +86,6 @@ fn what_would_change_the_shape_of_the_file_is_read_only() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn two_errors_each_sit_on_their_own_row() {
     let report = Report {
         problems: ["cylinder.bore", "block.mass"]
@@ -126,7 +121,6 @@ fn window(paths: &[&str]) -> Harness<'static, Vec<Edit>> {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_tick_box_makes_one_edit() {
     let mut window = window(&["block.anti_lag"]);
     window
@@ -140,7 +134,6 @@ fn a_tick_box_makes_one_edit() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_typed_number_is_one_edit_when_the_field_is_left() {
     let mut window = window(&["block.redline"]);
     window
@@ -163,7 +156,6 @@ fn a_typed_number_is_one_edit_when_the_field_is_left() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_choice_is_one_edit() {
     let mut window = window(&["block.limiter_mode"]);
     window
@@ -179,7 +171,6 @@ fn a_choice_is_one_edit() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_number_with_an_exponent_is_read_only() {
     // Millimetres are made by moving the point, which an exponent does not
     // allow: "9.2e-2 mm" would be a thousandth of the bore, and 95 typed
@@ -196,7 +187,6 @@ fn a_number_with_an_exponent_is_read_only() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn quotes_and_backslashes_are_written_escaped() {
     let note = row(&s65_rows(), "identity.note");
     // Unescaped, the quotes end the string and `\n` and `\t` become a line
