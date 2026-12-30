@@ -449,8 +449,8 @@ engagement = 1.0
 ## 4. Files beside the engine
 
 Surfaces, environments, renders and materials are found by name: first in the folder you run
-from, then among the shipped ones. A path ending in `.toml` works too. These files refuse a
-key they do not know.
+from, then among the shipped ones. A path ending in `.toml` works too. Surface, environment
+and render files refuse a key they do not know. Material files skip it without a message.
 
 ### Surface Files
 
