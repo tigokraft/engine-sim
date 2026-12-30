@@ -178,7 +178,10 @@ impl RoomTab {
                 }
             }
         });
-        ui.separator();
+        let inside = !heard.cabin && heard.car.is_some_and(|car| car.contains(self.point(heard)));
+        if self.too_close || self.refused.is_some() || inside {
+            ui.separator();
+        }
         let warning = ui.visuals().warn_fg_color;
         let error = ui.visuals().error_fg_color;
         if self.too_close {
@@ -188,8 +191,7 @@ impl RoomTab {
         if let Some(reason) = &self.refused {
             ui.colored_label(error, reason);
         }
-        let point = self.point(heard);
-        if !heard.cabin && heard.car.is_some_and(|car| car.contains(point)) {
+        if inside {
             ui.colored_label(warning, "The car is not modelled from inside.");
         }
     }
