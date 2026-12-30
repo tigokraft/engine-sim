@@ -64,6 +64,9 @@ pub struct Bench {
     screenshot: bool,
     /// Set when the picture could not be saved; read after the window closes.
     failure: Arc<Mutex<Option<String>>>,
+    /// Every command given to the session.
+    #[cfg(test)]
+    sent: Vec<Command>,
 }
 
 impl Bench {
@@ -97,6 +100,8 @@ impl Bench {
             shot,
             screenshot,
             failure,
+            #[cfg(test)]
+            sent: Vec::new(),
         }
     }
 
@@ -110,6 +115,8 @@ impl Bench {
             self.told.engine_changed();
             self.engine_error = None;
         }
+        #[cfg(test)]
+        self.sent.push(command.clone());
         // Fails only once the simulation thread has gone, which is at shutdown.
         let _ = self.session.commands().send(command);
     }
@@ -158,6 +165,11 @@ impl Bench {
         self.engine_error = Some(format!("engine failed: {reason}"));
         self.engines.engine_failed();
         self.told.engine_changed();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> &[Command] {
+        &self.sent
     }
 
     #[cfg(test)]
@@ -314,6 +326,7 @@ impl eframe::App for Bench {
         });
         if tab != self.tab {
             self.engine_tab.commit();
+            self.room_tab.commit(&self.telemetry, &mut commands);
             self.tab = tab;
         }
 

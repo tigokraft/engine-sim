@@ -307,3 +307,60 @@ fn a_refusal_shows_over_the_bench_tab_and_leaves_the_sound() {
     window.run_steps(3);
     assert!(window.query_by_label(why).is_none());
 }
+
+/// Wrong version: a value still in its field is dropped with the tab.
+#[test]
+fn a_value_still_being_typed_is_sent_when_the_tab_is_left() {
+    let options = Options {
+        screenshot: None,
+        after: 4.0,
+        throttle: None,
+        tab: Tab::Room,
+    };
+    let session = Session::start().expect("a session");
+    let mut window = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, bench: &mut Bench| {
+                let mut frame = eframe::Frame::_new_kittest();
+                eframe::App::ui(bench, ui, &mut frame);
+            },
+            Bench::new(session, options, Default::default()),
+        );
+    wait(&mut window, |bench| bench.telemetry().heard.is_some());
+    let [_, y, z] = window
+        .state()
+        .telemetry()
+        .heard
+        .as_ref()
+        .expect("heard")
+        .point;
+    window
+        .get_by_role_and_label(Role::TextInput, "X, right")
+        .focus();
+    window.run_steps(3);
+    window.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    window.event(Event::Text("2.337".to_string()));
+    window.run_steps(3);
+    // A click as a hand makes one, down in one frame and up in the next.
+    let other = window.get_by_label("Bench").rect().center();
+    window.event(Event::PointerMoved(other));
+    for pressed in [true, false] {
+        window.event(Event::PointerButton {
+            pos: other,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        window.run_steps(1);
+    }
+    window.run_steps(3);
+    let moves: Vec<_> = window
+        .state()
+        .sent()
+        .iter()
+        .filter(|command| matches!(command, Command::SetListeningPosition(_)))
+        .collect();
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert_eq!(moved_to(moves[0]), [2.337, y, z]);
+}

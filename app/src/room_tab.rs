@@ -43,6 +43,17 @@ struct Field {
     typing: bool,
 }
 
+impl Field {
+    /// The number typed over what the field showed, if it is one.
+    fn typed(&self) -> Option<f32> {
+        if self.text == self.shown {
+            return None;
+        }
+        let value = self.text.trim().replace(',', ".").parse::<f32>().ok()?;
+        value.is_finite().then_some(value)
+    }
+}
+
 /// What the tab keeps between frames.
 #[derive(Default)]
 pub struct RoomTab {
@@ -222,20 +233,41 @@ impl RoomTab {
                 ui.end_row();
                 field.typing = response.has_focus();
                 let left = response.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape));
-                if left && field.text != field.shown {
-                    let value = field.text.trim().replace(',', ".").parse::<f32>();
-                    if let Ok(value) = value {
-                        if value.is_finite() {
-                            typed = Some((axis, value));
-                        }
-                    }
+                if let Some(value) = field.typed().filter(|_| left) {
+                    typed = Some((axis, value));
                 }
             }
         });
         if let Some((axis, value)) = typed {
-            let mut point = point;
+            self.ask_typed(axis, value, telemetry, commands);
+        }
+    }
+
+    /// Asks for the place with one coordinate as typed.
+    fn ask_typed(
+        &mut self,
+        axis: usize,
+        value: f32,
+        telemetry: &Telemetry,
+        commands: &mut Vec<Command>,
+    ) {
+        if let Some(heard) = telemetry.heard.as_ref() {
+            let mut point = self.point(heard);
             point[axis] = value;
             self.ask(point, telemetry, commands);
+        }
+    }
+
+    /// Sends what is still being typed, for when the tab is left: its fields
+    /// are not drawn again to see that they were.
+    pub fn commit(&mut self, telemetry: &Telemetry, commands: &mut Vec<Command>) {
+        for axis in 0..3 {
+            let field = &mut self.fields[axis];
+            if std::mem::take(&mut field.typing) {
+                if let Some(value) = field.typed() {
+                    self.ask_typed(axis, value, telemetry, commands);
+                }
+            }
         }
     }
 
