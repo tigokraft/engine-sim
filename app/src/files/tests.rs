@@ -196,3 +196,82 @@ fn an_own_copy_says_once_where_it_came_from() {
     assert_eq!(copy, format!("{line}\n# BMW\nx = 1\n"));
     assert_eq!(own_copy_text(&copy, "b.toml"), copy);
 }
+
+#[test]
+#[ignore = "piece: files"]
+fn a_link_into_shipped_is_refused() {
+    let dir = scratch("link-in");
+    let shipped = dir.join("shipped");
+    let own = dir.join("own");
+    fs::create_dir(&shipped).expect("a folder");
+    fs::create_dir(&own).expect("a folder");
+    fs::write(shipped.join("a.toml"), "old").expect("a file");
+    let link = own.join("a.toml");
+    std::os::unix::fs::symlink(shipped.join("a.toml"), &link).expect("a link");
+    assert_eq!(
+        save(&link, "new", Some("old"), &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert!(fs::symlink_metadata(&link).expect("the link").is_symlink());
+    assert_eq!(
+        fs::read_to_string(shipped.join("a.toml")).expect("a file"),
+        "old"
+    );
+}
+
+#[test]
+#[ignore = "piece: files"]
+fn a_linked_own_file_is_written_through_the_link() {
+    let dir = scratch("link-own");
+    let real = dir.join("real");
+    let own = dir.join("own");
+    fs::create_dir(&real).expect("a folder");
+    fs::create_dir(&own).expect("a folder");
+    fs::write(real.join("b.toml"), "old").expect("a file");
+    let link = own.join("b.toml");
+    std::os::unix::fs::symlink(real.join("b.toml"), &link).expect("a link");
+    assert_eq!(save(&link, "new", Some("old"), &dir.join("none")), Ok(()));
+    assert_eq!(
+        fs::read_to_string(real.join("b.toml")).expect("a file"),
+        "new"
+    );
+    assert!(fs::symlink_metadata(&link).expect("the link").is_symlink());
+}
+
+#[test]
+#[ignore = "piece: files"]
+fn a_missing_folder_cannot_hide_a_link_into_shipped() {
+    let dir = scratch("link-behind");
+    let shipped = dir.join("shipped");
+    let own = dir.join("own");
+    fs::create_dir(&shipped).expect("a folder");
+    fs::create_dir(&own).expect("a folder");
+    fs::write(shipped.join("a.toml"), "old").expect("a file");
+    std::os::unix::fs::symlink(&shipped, own.join("link")).expect("a link");
+    let through = own.join("missing/../link");
+    assert_eq!(
+        save(&through.join("a.toml"), "new", Some("old"), &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert_eq!(
+        save(&through.join("b.toml"), "new", None, &shipped),
+        Err(SaveError::Shipped)
+    );
+    assert_eq!(
+        fs::read_to_string(shipped.join("a.toml")).expect("a file"),
+        "old"
+    );
+    assert!(!shipped.join("b.toml").exists());
+    assert!(!own.join("missing").exists());
+}
+
+#[test]
+#[ignore = "piece: files"]
+fn an_own_copy_ends_its_line_as_the_file_does() {
+    let line = "# Own engine saved from a.toml. [user] marks a changed value; \
+                older comments may describe the old one.";
+    assert_eq!(
+        own_copy_text("x = 1\r\n", "a.toml"),
+        format!("{line}\r\nx = 1\r\n")
+    );
+}
