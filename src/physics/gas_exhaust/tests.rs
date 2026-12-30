@@ -313,7 +313,7 @@ mod engine {
             exhaust.next_sample(&mut vec![0.0; exhaust.mouths()])
         };
         assert_eq!(first(false), Ok(()));
-        assert!(first(true).is_err());
+        assert_eq!(first(true), Err(DuctError::Stopped));
     }
 
     #[test]
