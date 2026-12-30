@@ -18,6 +18,7 @@ pub const LISTENER: Color32 = Color32::from_rgb(230, 70, 60);
 pub const MOUTH: Color32 = Color32::from_rgb(240, 160, 50);
 pub const BLOCK: Color32 = Color32::from_gray(150);
 pub const WALL: Color32 = Color32::from_rgb(120, 170, 230);
+const CANVAS_FILL: Color32 = Color32::from_gray(22);
 const BODY: Color32 = Color32::from_gray(110);
 const GROUND: Color32 = Color32::from_rgb(130, 105, 70);
 
@@ -162,20 +163,16 @@ fn inside(value: f32, axis: usize, room: Option<([f32; 3], [f32; 3])>) -> f32 {
 /// Draws the scene into `rect`, the listener last so that nothing hides it.
 pub fn paint(ui: &Ui, rect: Rect, view: &View, heard: &Heard, listener: [f32; 3]) {
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, Color32::from_gray(22));
+    painter.rect_filled(rect, 4.0, CANVAS_FILL);
     let text = |at: Pos2, align: Align2, words: &str, color: Color32| {
         painter.text(at, align, words, FontId::proportional(12.0), color);
     };
-    let caption = match view.plane {
-        Plane::Top => "Seen from above. The front of the car is up.",
-        Plane::Side => "Seen from the right side. The front of the car is right.",
-    };
-    text(
-        rect.left_top() + Vec2::new(8.0, 6.0),
-        Align2::LEFT_TOP,
-        caption,
-        Color32::from_gray(170),
-    );
+    if let Some(car) = &heard.car {
+        paint_car(&painter, view, car);
+    }
+    if let Some(room) = heard.room {
+        paint_walls(&painter, rect, view, room);
+    }
     if view.plane == Plane::Side {
         let road = view.to_screen([0.0; 3]).y;
         painter.hline(rect.x_range(), road, Stroke::new(1.0, GROUND));
@@ -186,12 +183,20 @@ pub fn paint(ui: &Ui, rect: Rect, view: &View, heard: &Heard, listener: [f32; 3]
             GROUND,
         );
     }
-    if let Some(car) = &heard.car {
-        paint_car(&painter, view, car);
-    }
-    if let Some(room) = heard.room {
-        paint_walls(&painter, rect, view, room);
-    }
+    // Over the lines, on its own ground, so that a wall does not cross it out.
+    let caption = match view.plane {
+        Plane::Top => "Seen from above. The front of the car is up.",
+        Plane::Side => "Seen from the right side. The front of the car is right.",
+    };
+    let words = painter.layout_no_wrap(
+        caption.to_string(),
+        FontId::proportional(12.0),
+        Color32::from_gray(170),
+    );
+    let corner = rect.left_top() + Vec2::new(8.0, 6.0);
+    let under = Rect::from_min_size(corner, words.size()).expand(3.0);
+    painter.rect_filled(under, 2.0, CANVAS_FILL);
+    painter.galley(corner, words, Color32::from_gray(170));
     let block = view.to_screen(heard.block);
     painter.rect_filled(Rect::from_center_size(block, Vec2::splat(10.0)), 1.0, BLOCK);
     for &mouth in &heard.mouths {
