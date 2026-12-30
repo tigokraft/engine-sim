@@ -16,6 +16,7 @@ use rust_engine_sim::ui::spectrum::SpectrumAnalyzer;
 use rust_engine_sim::ui::telemetry::{AudioHealth, Command, SimEvent, Telemetry};
 
 use crate::engine_tab::{EngineList, EngineTab};
+use crate::room_tab::RoomTab;
 use crate::{controls, graphs, tach, throttle, Options};
 
 /// Redraw interval, so the engine is read about 30 times a second.
@@ -34,6 +35,8 @@ struct Shot {
 pub enum Tab {
     Bench,
     Engine,
+    /// No button leads here yet: `--tab room` does.
+    Room,
 }
 
 /// The window. Owns the running session; closing the window stops it.
@@ -42,6 +45,7 @@ pub struct Bench {
     engines: EngineList,
     tab: Tab,
     engine_tab: EngineTab,
+    room_tab: RoomTab,
     environments: Vec<String>,
     telemetry: Telemetry,
     audio_status: String,
@@ -81,6 +85,7 @@ impl Bench {
             engines: EngineList::new(),
             tab: options.tab,
             engine_tab: EngineTab::default(),
+            room_tab: RoomTab::default(),
             environments,
             telemetry: Telemetry::default(),
             audio_status: "audio: starting".to_string(),
@@ -299,9 +304,11 @@ impl eframe::App for Bench {
             .show(ui, |ui| readouts(ui, telemetry, &mut commands));
         let analyzer = &self.analyzer;
         let engine_tab = &mut self.engine_tab;
+        let room_tab = &self.room_tab;
         let screenshot = self.screenshot;
         egui::CentralPanel::default().show(ui, |ui| match tab {
             Tab::Bench => centre(ui, telemetry, analyzer),
+            Tab::Room => room_tab.show(ui, telemetry.heard.as_ref()),
             Tab::Engine => {
                 let running = &telemetry.preset_name;
                 engine_tab.show(ui, engines, running, screenshot, &mut commands);

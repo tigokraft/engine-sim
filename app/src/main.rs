@@ -4,6 +4,7 @@ mod bench;
 mod controls;
 mod engine_tab;
 mod graphs;
+mod room_tab;
 mod tach;
 mod throttle;
 
@@ -55,7 +56,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Options>
                 options.tab = match next_value(&mut args, &flag)?.as_str() {
                     "bench" => bench::Tab::Bench,
                     "engine" => bench::Tab::Engine,
-                    other => bail!("--tab takes bench or engine, not {other}"),
+                    "room" => bench::Tab::Room,
+                    other => bail!("--tab takes bench, engine or room, not {other}"),
                 };
             }
             other => bail!("unknown argument {other}"),
