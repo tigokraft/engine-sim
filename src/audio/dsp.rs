@@ -102,7 +102,8 @@ use crate::audio::impacts::{
 use crate::audio::intake_voice::IntakeNetwork;
 use crate::audio::listening::Listening;
 use crate::audio::propagation::{
-    Aperture, AperturePositions, PropagationModel, PropagationSource, SourceOverride,
+    distance, Aperture, AperturePositions, PropagationModel, PropagationSource, SourceOverride,
+    SPEED_OF_SOUND_AIR,
 };
 use crate::audio::structure::{shaking_drive, StructuralPath, StructuralSpec};
 use crate::audio::wall_noise;
@@ -3556,6 +3557,129 @@ pub struct EngineSynth {
     low_band: LowBand,
     /// Ramps 0 to 1 on the first samples so opening the stream is silent.
     fade_in: Smoothed,
+    /// The listener's move from one place to another, while it lasts.
+    swap: Swap,
+}
+
+/// Where the engine is heard from: every path from its sources to the ears, and
+/// the choice they were worked out for.
+///
+/// The rest of a synth knows nothing of the listener, so this alone is what a
+/// move replaces, and the engine runs on.
+#[derive(Clone, Debug)]
+pub(crate) struct Place {
+    model: PropagationModel,
+    listening: Listening,
+}
+
+impl Place {
+    /// How many sources it carries to the ears. It only fits a synth with as
+    /// many.
+    pub(crate) fn source_count(&self) -> usize {
+        self.model.sources.len()
+    }
+
+    /// Where it puts the ears.
+    pub(crate) fn vantage(&self) -> Vantage {
+        Vantage::of(&self.model, &self.listening)
+    }
+}
+
+/// What the ramps between two places depend on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Vantage {
+    /// From an ear to the nearest tailpipe or intake mouth [m].
+    nearest_mouth: f32,
+    /// From an ear to the farthest source [m].
+    farthest_source: f32,
+    /// Whether the ears are inside the car.
+    cabin: bool,
+}
+
+impl Vantage {
+    fn of(model: &PropagationModel, listening: &Listening) -> Self {
+        let (left, right) = model.listener.ears();
+        let mut vantage = Self {
+            nearest_mouth: f32::INFINITY,
+            farthest_source: 0.0,
+            cabin: listening.environment.is_cabin(),
+        };
+        for source in &model.sources {
+            let at = source.path.aperture.position;
+            let (l, r) = (distance(at, left), distance(at, right));
+            vantage.farthest_source = vantage.farthest_source.max(l.max(r));
+            if is_mouth(&source.name) {
+                vantage.nearest_mouth = vantage.nearest_mouth.min(l.min(r));
+            }
+        }
+        vantage
+    }
+}
+
+/// Whether the source of this name is an opening the engine breathes through.
+fn is_mouth(name: &str) -> bool {
+    name.starts_with("tailpipe_") || name.starts_with("intake_")
+}
+
+/// How a move between two places is kept from being heard as a click or a jump
+/// [samples].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Ramps {
+    /// Fading the old place out.
+    out: usize,
+    /// Silent: the new place's delay lines start empty, and the sound of its
+    /// farthest source would otherwise arrive as a step.
+    hold: usize,
+    /// Fading the new place in.
+    back: usize,
+}
+
+impl Ramps {
+    /// The old place's fade-out [s].
+    const OUT: f32 = 0.015;
+    /// The new place's fade-in [s].
+    const BACK: f32 = 0.030;
+    /// The same into a place that may be much louder [s]: long enough to take
+    /// the headphones off.
+    const BACK_LOUDER: f32 = 0.5;
+
+    pub(crate) fn between(from: Vantage, to: Vantage, sample_rate: f32) -> Self {
+        // Out of the car, nothing stands in the sound's way any more, however
+        // far the mouths are.
+        let louder = to.nearest_mouth < 0.5 * from.nearest_mouth || (from.cabin && !to.cabin);
+        let back = if louder {
+            Self::BACK_LOUDER
+        } else {
+            Self::BACK
+        };
+        Self {
+            out: (Self::OUT * sample_rate) as usize,
+            hold: (to.farthest_source / SPEED_OF_SOUND_AIR * sample_rate).ceil() as usize,
+            back: (back * sample_rate) as usize,
+        }
+    }
+}
+
+/// A move of the listener as it stands.
+///
+/// Nothing here is built or freed while the engine sounds: a place arrives
+/// boxed, trades its contents with the one in force, and the box waits in
+/// `retired` to be taken away.
+#[derive(Clone, Debug, Default)]
+struct Swap {
+    incoming: Option<Box<Place>>,
+    retired: Option<Box<Place>>,
+    ramps: Ramps,
+    /// Samples since the move began.
+    at: usize,
+    running: bool,
+    /// Whether any sample has been rendered.
+    started: bool,
+}
+
+/// A raised cosine from 0 to 1 over `0..=1`.
+fn raised_cosine(x: f32) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * x).cos()
 }
 
 /// The linear networks a coupled engine supplies the sound of instead.
@@ -4107,10 +4231,98 @@ impl EngineSynth {
             head_pass: vec![Crossover::above(fs, crossover); config.cylinders.len()],
             low_band: LowBand::new(fs, crossover, &banks),
             fade_in: Smoothed::new(0.0, fs, 0.015),
+            swap: Swap::default(),
             config,
         };
         synth.fade_in.set_target(1.0);
         synth
+    }
+
+    /// The place this synth is heard from, to be swapped into another synth of
+    /// the same engine with [`Self::request_swap`].
+    pub(crate) fn into_place(self) -> Box<Place> {
+        Box::new(Place {
+            model: self.propagation,
+            listening: self.config.listening,
+        })
+    }
+
+    /// Where the place in force puts the ears.
+    pub(crate) fn vantage(&self) -> Vantage {
+        Vantage::of(&self.propagation, &self.config.listening)
+    }
+
+    /// Moves the listener to `place` over `ramps`: at once before the first
+    /// sample, when there is nothing to fade. Handed back while another move
+    /// runs or its old place has not been taken with [`Self::take_retired`].
+    ///
+    /// `place` must have as many sources as this synth
+    /// ([`Place::source_count`]); that is for the thread that built it to check.
+    pub(crate) fn request_swap(
+        &mut self,
+        place: Box<Place>,
+        ramps: Ramps,
+    ) -> Result<(), Box<Place>> {
+        if self.swapping() || self.swap.retired.is_some() {
+            return Err(place);
+        }
+        self.swap.incoming = Some(place);
+        if self.swap.started {
+            self.swap.ramps = ramps;
+            self.swap.at = 0;
+            self.swap.running = true;
+        } else {
+            self.exchange_place();
+        }
+        Ok(())
+    }
+
+    /// Whether a move is still being faded.
+    pub(crate) fn swapping(&self) -> bool {
+        self.swap.running
+    }
+
+    /// The place last left, to be freed off the audio thread.
+    pub(crate) fn take_retired(&mut self) -> Option<Box<Place>> {
+        self.swap.retired.take()
+    }
+
+    fn exchange_place(&mut self) {
+        if let Some(mut place) = self.swap.incoming.take() {
+            std::mem::swap(&mut self.propagation, &mut place.model);
+            std::mem::swap(&mut self.config.listening, &mut place.listening);
+            self.swap.retired = Some(place);
+            // What the blockers hold belongs to the old place.
+            self.dc = [DcBlocker::default(); 2];
+        }
+    }
+
+    /// The output's gain this sample, exchanging the places in the silence.
+    /// Called before the sample's propagation.
+    #[inline(always)]
+    fn swap_gain(&mut self) -> f32 {
+        self.swap.started = true;
+        if !self.swap.running {
+            return 1.0;
+        }
+        let Ramps { out, hold, back } = self.swap.ramps;
+        let at = self.swap.at;
+        self.swap.at += 1;
+        if at < out {
+            return 1.0 - raised_cosine((at + 1) as f32 / out as f32);
+        }
+        if at == out {
+            self.exchange_place();
+        }
+        let faded = at - out;
+        if faded < hold {
+            0.0
+        } else if faded - hold < back {
+            raised_cosine((faded - hold) as f32 / back as f32)
+        } else {
+            self.swap.running = false;
+            1.0
+        }
     }
 
     /// The plumbing this synth was built with.
@@ -5127,6 +5339,7 @@ impl EngineSynth {
                 *slot = wall;
             }
         }
+        let swap_gain = self.swap_gain();
         let (left, right) = if capture_stems {
             self.propagation
                 .step_sources(&self.source_inputs, Some(&mut self.stem_frame))
@@ -5139,7 +5352,8 @@ impl EngineSynth {
         for (i, sample) in out.iter_mut().enumerate() {
             // The blowdown train carries a standing offset, and a DC offset
             // costs headroom in the clipper without being audible at all.
-            *sample = self.clipper[i].process(self.dc[i].process(*sample) * gain);
+            // A move's gain comes last, so that its silence is exact.
+            *sample = self.clipper[i].process(self.dc[i].process(*sample) * gain) * swap_gain;
         }
         ((out[0], out[1]), (left, right))
     }
@@ -5503,6 +5717,9 @@ impl EngineSynth {
             .for_each(|s| *s = 0.0);
     }
 }
+
+#[cfg(test)]
+mod swap_tests;
 
 #[cfg(test)]
 mod tests;
