@@ -47,9 +47,11 @@ which numbers come from a source and which are estimated. To write your own, fol
 
 engine-sim is a work in progress. The app switches to a simpler exhaust model when the
 computer cannot keep up with the exact one, which on a Ryzen 5 3600 is nearly always, so a
-rendered file is the better way to judge how an engine sounds. The app lists 17 of the 20
-engines, and the BMW S65 and the two LS7 engines can only be used from the command line.
-It cannot edit engines yet, but an editor is being built.
+rendered file is the better way to judge how an engine sounds.
+
+The Engine tab in the app shows every value of the engine you are running. You can change
+them, undo, save the result as your own engine and drive it. The engines that come with
+the project are never overwritten. Drawing the exhaust and the room in 3D is not there yet.
 
 Contributors start with [AGENTS.md](AGENTS.md). Tests run with `cargo test --workspace`
 and take a while.
