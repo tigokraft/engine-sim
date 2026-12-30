@@ -51,7 +51,6 @@ fn floats_and_integers_keep_their_kind() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn list_elements_have_rows_of_their_own() {
     let rows = s65_rows();
     assert_eq!(row(&rows, "firing.sequence[1]").shown, "5");
@@ -90,7 +89,6 @@ fn what_would_change_the_shape_of_the_file_is_read_only() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn two_errors_each_sit_on_their_own_row() {
     let report = Report {
         problems: ["cylinder.bore", "block.mass"]

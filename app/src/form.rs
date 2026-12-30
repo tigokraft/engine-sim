@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 
 use eframe::egui;
-use rust_engine_sim::bench::path::Path;
+use rust_engine_sim::bench::path::{Path, Seg};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use crate::check::Report;
 use crate::doc::Edit;
-use crate::schema::Kind;
+use crate::schema::{self, Field, Kind, EXCEPTIONS, FIELDS};
+use crate::units;
 
 /// How a row is changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +50,158 @@ pub type Drafts = BTreeMap<String, String>;
 /// with an exponent) the row shows the literal as written, with `places` 0, no
 /// unit, and is read-only.
 pub fn rows(text: &str, report: &Report) -> Vec<Row> {
-    let _ = (text, report);
-    todo!("piece: form")
+    let Ok(file) = text.parse::<DocumentMut>() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let top = Place {
+        path: Path::root(),
+        order: Vec::new(),
+        inline: false,
+    };
+    walk_table(file.as_table(), &top, report, &mut found);
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    found.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Where the walk through a file has come to.
+struct Place {
+    path: Path,
+    /// What the rows are sorted by, one pair for each step of `path`: a key's
+    /// place in the field table and then in the file, an element's index.
+    order: Vec<(usize, usize)>,
+    /// Inside an inline table, which the document refuses to edit.
+    inline: bool,
+}
+
+impl Place {
+    fn key(&self, name: &str, in_file: usize) -> Self {
+        let path = self.path.key(name);
+        let pattern = path.pattern();
+        let in_fields = FIELDS
+            .iter()
+            .position(|field| covers(&pattern, field.pattern))
+            .unwrap_or(usize::MAX);
+        let mut order = self.order.clone();
+        order.push((in_fields, in_file));
+        Self {
+            path,
+            order,
+            inline: self.inline,
+        }
+    }
+
+    fn index(&self, i: usize) -> Self {
+        let mut order = self.order.clone();
+        order.push((i, 0));
+        Self {
+            path: self.path.index(i),
+            order,
+            inline: self.inline,
+        }
+    }
+}
+
+/// Whether `pattern` is `top` or something under it.
+fn covers(top: &str, pattern: &str) -> bool {
+    pattern
+        .strip_prefix(top)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+type Found = Vec<(Vec<(usize, usize)>, Row)>;
+
+fn walk_table(table: &dyn TableLike, at: &Place, report: &Report, found: &mut Found) {
+    let sibling = |key: &str| table.get(key)?.as_str().map(str::to_string);
+    for (n, (name, item)) in table.iter().enumerate() {
+        let place = at.key(name, n);
+        match item {
+            Item::Table(inner) => walk_table(inner, &place, report, found),
+            Item::ArrayOfTables(list) => {
+                for (i, inner) in list.iter().enumerate() {
+                    walk_table(inner, &place.index(i), report, found);
+                }
+            }
+            Item::Value(value) => walk_value(value, &place, &sibling, report, found),
+            Item::None => {}
+        }
+    }
+}
+
+/// `sibling` gives the text of another key of the table holding `value`.
+fn walk_value(
+    value: &Value,
+    at: &Place,
+    sibling: &dyn Fn(&str) -> Option<String>,
+    report: &Report,
+    found: &mut Found,
+) {
+    match value {
+        Value::Array(list) => {
+            for (i, element) in list.iter().enumerate() {
+                walk_value(element, &at.index(i), sibling, report, found);
+            }
+        }
+        Value::InlineTable(table) => {
+            let place = Place {
+                path: at.path.clone(),
+                order: at.order.clone(),
+                inline: true,
+            };
+            walk_table(table, &place, report, found);
+        }
+        _ => {
+            let field = schema::field(&at.path, sibling);
+            found.push((at.order.clone(), row(value, at, field, report)));
+        }
+    }
+}
+
+/// The row of one value that is neither a list nor a table.
+fn row(value: &Value, at: &Place, field: Option<&Field>, report: &Report) -> Row {
+    let kind = field.map(|field| field.kind);
+    let unit = field.map_or(schema::Unit::None, |field| field.unit);
+    let (mut unit, mut places) = (unit.label(), unit.places());
+
+    let pattern = at.path.pattern();
+    let type_key = matches!(at.path.segments().last(), Some(Seg::Key(key)) if key == "type");
+    let mut widget = match kind {
+        _ if at.inline || type_key => Widget::ReadOnly,
+        _ if EXCEPTIONS.iter().any(|top| covers(top, &pattern)) => Widget::ReadOnly,
+        Some(Kind::Float | Kind::Integer) => Widget::Number,
+        Some(Kind::Bool) => Widget::Checkbox,
+        Some(Kind::Text) => Widget::Text,
+        Some(Kind::Choice(choices)) => Widget::Choice(choices),
+        Some(Kind::List(_) | Kind::Table) | None => Widget::ReadOnly,
+    };
+
+    let literal = value.clone().decorated("", "").to_string();
+    let shown = match value {
+        Value::String(text) if widget != Widget::Number => text.value().clone(),
+        Value::Boolean(on) => on.value().to_string(),
+        Value::Datetime(_) => literal,
+        _ => units::shift(&literal, places).unwrap_or_else(|| {
+            (unit, places, widget) = ("", 0, Widget::ReadOnly);
+            literal
+        }),
+    };
+
+    let problems: Vec<&str> = report
+        .problems
+        .iter()
+        .filter(|problem| problem.path.as_ref() == Some(&at.path))
+        .map(|problem| problem.message.as_str())
+        .collect();
+
+    Row {
+        path: at.path.clone(),
+        widget,
+        kind,
+        unit,
+        places,
+        shown,
+        error: (!problems.is_empty()).then(|| problems.join("\n")),
+    }
 }
 
 /// The edit that `input`, typed or picked in `row`, asks for. `None` where
