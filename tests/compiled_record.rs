@@ -43,6 +43,8 @@ fn settling_lasts_its_seconds_and_at_least_its_cycles() {
         ..COARSE
     };
     assert_eq!(settings.settling(1000.0), 20);
+    // 68.2 cycles: the last is run whole.
+    assert_eq!(settings.settling(4090.0), 69);
     assert_eq!(settings.settling(8400.0), 140);
 }
 
