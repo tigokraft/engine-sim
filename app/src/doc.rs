@@ -16,7 +16,8 @@
 //! - an element of a one-line array marks the whole array, once, with the
 //!   whole array as `<old>`;
 //! - an element of an array over several lines puts `# [user]` after the
-//!   opening `[` (`# [user] X` where the line had `# X`);
+//!   opening `[` (`# [user] X` where the line had `# X`), and after the inner
+//!   one where the first element opens such an array on the same line;
 //! - nothing under `[identity]` is marked;
 //! - an inline table is refused.
 
@@ -280,6 +281,14 @@ fn mark_bracket(list: &mut Array) {
         .and_then(|s| s.as_str())
         .unwrap_or("")
         .to_string();
+    // An array opened on the same line takes the mark inside itself: in front
+    // of it, the mark would part the two brackets.
+    if !prefix.contains('\n') && first.is_array() && literal(first).contains('\n') {
+        if let Some(inner) = first.as_array_mut() {
+            mark_bracket(inner);
+        }
+        return;
+    }
     let prefix = match prefix.split_once('\n') {
         Some((line, rest)) => {
             let (gap, comment) = match line.find('#') {

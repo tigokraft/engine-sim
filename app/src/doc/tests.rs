@@ -271,7 +271,6 @@ fn a_comment_of_another_shape_is_kept_whole_and_comes_back() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn an_inner_array_on_the_brackets_line_takes_the_mark() {
     let mut doc = open("tips = [[\n    0.35,\n    -2.2,\n]]\n");
     doc.apply(&[set("tips[0][0]", "0.4")]).expect("applies");
