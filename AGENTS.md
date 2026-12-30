@@ -63,10 +63,10 @@ Co-Authored-By: Some Model <noreply@example.com>
 
 ## Finishing a stage (mandatory, applies to every model and every tool)
 
-A stage in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) is a
-contract, not a suggestion. It is finished when **every commit in its Commits
-list exists and every bullet in its Tests section is a real test that runs**.
-Not when the new module compiles.
+A stage is the task's brief, or its item in [docs/ROADMAP.md](docs/ROADMAP.md)
+when there is no brief. It is a contract, not a suggestion. It is finished when
+**every commit in its Commits list exists and every bullet in its Tests section
+is a real test that runs**. Not when the new module compiles.
 
 - **Tick the list.** Before saying a stage is done, read its Commits list and
   its Tests list back and check each line against `git log` and the test names.
