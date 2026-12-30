@@ -199,3 +199,26 @@ fn quotes_and_backslashes_are_written_escaped() {
         toml::from_str(&format!("note = {value}\n")).unwrap_or_else(|e| panic!("{value}: {e}"));
     assert_eq!(back["note"].as_str(), Some(typed));
 }
+
+/// The `identity.note` row of a file that has `literal` for it.
+fn note_row(literal: &str) -> Row {
+    let text = format!("[identity]\nnote = {literal}\n");
+    row(&rows(&text, &check(&text)), "identity.note")
+}
+
+#[test]
+#[ignore = "piece: fixes"]
+fn a_string_over_two_lines_is_read_only() {
+    let note = note_row("\"\"\"a\nb\"\"\"");
+    assert_eq!(
+        (note.widget, note.shown.as_str()),
+        (Widget::ReadOnly, "a\nb")
+    );
+    assert_eq!(commit(&note, "c"), None);
+}
+
+#[test]
+#[ignore = "piece: fixes"]
+fn an_escaped_break_in_a_one_line_string_stays_editable() {
+    assert_eq!(note_row(r#""a\nb""#).widget, Widget::Text);
+}
