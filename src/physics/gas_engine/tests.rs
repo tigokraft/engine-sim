@@ -563,6 +563,27 @@ fn the_noise_is_heard_only_when_asked_for_and_threads_change_nothing() {
     assert!(quiet != mouths(true, 1));
 }
 
+/// The two networks have one set of helpers between them.
+#[test]
+fn an_engine_runs_on_the_threads_asked_for_in_all() {
+    let block = warmed(&s65(), 6000.0);
+    let grid = Grid {
+        cell_length: 0.08,
+        cfl: 0.8,
+    };
+    let running = |threads: usize| {
+        let mut engine = GasEngine::new(&block, RATE, grid).unwrap();
+        engine.set_rpm(6000.0);
+        engine.set_threads(threads);
+        let (intake, exhaust) = engine.mouths();
+        let (mut intake, mut exhaust) = (vec![0.0; intake], vec![0.0; exhaust]);
+        engine.next_sample(&mut intake, &mut exhaust).unwrap();
+        engine.threads()
+    };
+    assert_eq!(running(3), 3);
+    assert_eq!(running(1), 1);
+}
+
 /// A sine given over uneven steps comes out as itself, late by the delay the
 /// mouth flows have.
 #[test]
