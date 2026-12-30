@@ -114,6 +114,9 @@ pub enum SimEvent {
     AudioFailed(String),
     /// An engine could not be built or run, and why.
     EngineFailed(String),
+    /// The gas solver of the running engine has stopped, and why. The engine
+    /// runs on, heard through the waveguide.
+    SolverStopped(String),
     /// A listening position or surroundings were refused, and why. What was
     /// heard before is still heard.
     ListeningRefused(String),
