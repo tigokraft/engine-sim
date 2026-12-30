@@ -120,15 +120,35 @@ fn list_folder(dir: &Path, shipped: bool) -> Vec<Listed> {
 /// digits of any alphabet in lower case, every run of anything else one `_`,
 /// none at either end; `engine` if nothing is left.
 pub fn slug(name: &str) -> String {
-    let _ = name;
-    todo!("piece: files")
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if words.is_empty() {
+        "engine".to_string()
+    } else {
+        words.join("_")
+    }
 }
 
 /// `<slug>.toml` in `dir`, or `<slug>-2.toml` and so on: the first name no
 /// file there has in any case of letters.
 pub fn free_path(dir: &Path, name: &str) -> PathBuf {
-    let _ = (dir, name);
-    todo!("piece: files")
+    let taken: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let stem = slug(name);
+    let mut file = format!("{stem}.toml");
+    let mut number = 1;
+    while taken.contains(&file) {
+        number += 1;
+        file = format!("{stem}-{number}.toml");
+    }
+    dir.join(file)
 }
 
 /// `text` as the user's own copy of the file named `source`: its first line

@@ -51,7 +51,6 @@ fn a_mac_keeps_them_in_application_support() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_name_cannot_leave_the_folder() {
     for (name, file) in [
         ("BMW S65", "bmw_s65"),
@@ -66,7 +65,6 @@ fn a_name_cannot_leave_the_folder() {
 }
 
 #[test]
-#[ignore = "piece: files"]
 fn a_name_taken_in_another_case_is_not_reused() {
     let dir = scratch("clash");
     assert_eq!(free_path(&dir, "My V8"), dir.join("my_v8.toml"));
