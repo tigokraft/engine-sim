@@ -66,5 +66,5 @@ Contributors start with [AGENTS.md](AGENTS.md). Tests run with `cargo test --wor
 and take a while.
 
 You may use, change and share engine-sim for free for anything that is not commercial. To
-sell it, or to use it in a product or a company, [contact me](https://github.com/tigokraft)
-first. The full terms are in [LICENSE](LICENSE), the PolyForm Noncommercial License 1.0.0.
+sell it, or to use it in a product or a company, write to
+[reach@exxo.world](mailto:reach@exxo.world) first. The full terms are in [LICENSE](LICENSE), the PolyForm Noncommercial License 1.0.0.
