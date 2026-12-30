@@ -203,7 +203,8 @@ struct Rig {
     curve: CurveTrace,
     /// Crank angle turned at steady full load up to the last frame [deg].
     full_load_deg: f64,
-    /// Whether the telemetry has yet to be told this rig's name and spec.
+    /// Whether the telemetry has yet to be told this rig's name and spec, or
+    /// where it is now heard from.
     unpublished: bool,
     /// Whether this rig's dead gas solver has been reported.
     solver_reported: bool,
@@ -433,6 +434,26 @@ impl Rig {
         check_place(&self.config, &self.mouths, &place).map(|()| place)
     }
 
+    /// Moves the listener to `place`, which must have been checked. The engine
+    /// runs on, and on an error is heard from where it was.
+    fn listen_from(&mut self, place: Listening) -> Result<(), String> {
+        if place == self.preset.listening {
+            return Ok(());
+        }
+        #[cfg(test)]
+        injected_fault(self.preset.name, "place");
+        let mut config = self.config.clone();
+        config.listening = place.clone();
+        // Built while the old place still sounds.
+        if let Some(audio) = self.audio.as_mut() {
+            audio.listen_from(&config)?;
+        }
+        self.config = config;
+        self.preset.listening = place;
+        self.unpublished = true;
+        Ok(())
+    }
+
     /// Whether the gas solver has died under this rig.
     fn solver_dead(&self) -> bool {
         #[cfg(test)]
@@ -466,6 +487,21 @@ fn guarded<T>(events: &Sender<SimEvent>, work: impl FnOnce() -> T) -> Option<T> 
             let why = panic_message(payload.as_ref());
             let _ = events.send(SimEvent::EngineFailed(why));
             None
+        }
+    }
+}
+
+/// Runs `work`, which moves the listener, and says whether it did. A refusal or
+/// a panic is reported and leaves the old place, which nothing touches before
+/// the new one is whole.
+fn moved(events: &Sender<SimEvent>, work: impl FnOnce() -> Result<(), String>) -> bool {
+    let done = panic::catch_unwind(AssertUnwindSafe(work))
+        .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
+    match done {
+        Ok(()) => true,
+        Err(why) => {
+            let _ = events.send(SimEvent::ListeningRefused(why));
+            false
         }
     }
 }
@@ -659,6 +695,10 @@ fn advance(rig: &mut Rig, dt: f64, muted: bool) -> Result<BlockOutput, String> {
         .source
         .sample(&rig.block, rig.driveline.rpm, dt, controls);
 
+    if let Some(audio) = rig.audio.as_mut() {
+        audio.service_places();
+    }
+
     // While muted the stream is paused, so its callback is not running and
     // the queue would only fill up and start reporting drops that mean
     // nothing. The synth picks up the current state on the first callback
@@ -795,11 +835,11 @@ fn simulation_thread(
                         surroundings: scene.surroundings.clone(),
                         wish,
                     };
-                    match rig.place_asked_for(&next) {
-                        Ok(_) => scene = next,
-                        Err(why) => {
-                            let _ = events.send(SimEvent::ListeningRefused(why));
-                        }
+                    if moved(&events, || {
+                        let place = rig.place_asked_for(&next)?;
+                        rig.listen_from(place)
+                    }) {
+                        scene = next;
                     }
                 }
                 Ok(Command::SetDynoMode(mode)) => rig.driveline.dyno_mode = mode,
@@ -954,7 +994,6 @@ fn publish(
         shared.preset_note.clear();
         shared.preset_note.push_str(rig.preset.note);
         shared.preset_spec = rig.preset.spec();
-        // piece: P1b
         shared.heard = Some(heard(rig));
     }
     shared.induction = rig.preset.induction.label();

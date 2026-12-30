@@ -3,6 +3,7 @@
 use super::load_tests::{failure, load, named, s65, stop, wait_for};
 use super::*;
 use crate::audio::SourceOverride;
+use crate::bench::DynoMode;
 use crate::ui::telemetry::Loaded;
 
 fn loaded(name: &'static str, change: impl FnOnce(&mut EnginePreset)) -> Loaded {
@@ -151,4 +152,140 @@ fn the_mouths_are_the_ones_that_sound() {
     moved.sources.insert("tailpipe_1".to_string(), put);
     let mouths = heard(&rig(moved)).mouths;
     assert_eq!(mouths[..2], [[-0.45, -2.3, 0.35], [1.0, -1.5, 0.25]]);
+}
+
+/// Lets the events of what has been done so far go by.
+fn forget_events(session: &Session) {
+    while session.events().try_recv().is_ok() {}
+}
+
+/// The reason of the next `ListeningRefused`; fails after 60 s, or on an event
+/// that says the audio or the engine was touched.
+fn refusal(session: &Session) -> String {
+    match session.events().recv_timeout(Duration::from_secs(60)) {
+        Ok(SimEvent::ListeningRefused(why)) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// Warms an engine up on the dyno with its trims moved, has `command` sent, and
+/// checks once `arrived` that it is the same engine that runs on.
+fn keeps_running(command: Command, arrived: impl Fn(&Telemetry) -> bool) {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Kept"));
+    let cold = wait_for(&session, |t| t.preset_name == "Kept").coolant_k;
+    for before in [
+        Command::SetThrottle(1.0),
+        Command::SetDynoMode(DynoMode::RpmHold { target_rpm: 3000.0 }),
+        Command::TrimSpark(2.0),
+        Command::TrimAfr(0.4),
+    ] {
+        let _ = session.commands().send(before);
+    }
+    let before = wait_for(&session, |t| {
+        t.rpm > 2500.0 && t.coolant_k > cold + 0.2 && !t.curve.is_empty() && t.spark_trim != 0.0
+    });
+    assert_ne!(before.afr_trim, 0.0);
+    assert!(!arrived(&before), "there already");
+    forget_events(&session);
+
+    let _ = session.commands().send(command);
+    let after = wait_for(&session, arrived);
+    assert_eq!(after.preset_name, "Kept");
+    assert!(after.rpm > 2000.0, "{} rpm", after.rpm);
+    assert!(after.coolant_k >= before.coolant_k, "{} K", after.coolant_k);
+    assert!(after.curve.len() >= before.curve.len(), "a new curve");
+    assert_eq!(after.spark_trim, before.spark_trim);
+    assert_eq!(after.afr_trim, before.afr_trim);
+    assert_eq!(after.dyno_mode, before.dyno_mode);
+    assert_eq!(after.throttle_target, 1.0);
+    // An audio opened again says so, whether it opens or not.
+    let event = session.events().try_recv();
+    assert!(event.is_err(), "{event:?}");
+    stop(session);
+}
+
+#[test]
+fn a_move_leaves_the_engine_running() {
+    let there = ListeningPosition::Trackside;
+    keeps_running(Command::SetListeningPosition(Some(there)), |t| {
+        position(t) == there
+    });
+}
+
+/// The S65's tailpipes are at (+-0.45, -2.3, 0.35) and the ears 0.18 m apart.
+#[test]
+fn a_place_that_cannot_be_had_is_refused_and_the_old_one_kept() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Good"));
+    wait_for(&session, |t| t.preset_name == "Good");
+    go_to(&session, "garage");
+    listen(&session, Some(ListeningPosition::Trackside));
+    let there = wait_for(&session, |t| position(t) == ListeningPosition::Trackside).heard;
+    forget_events(&session);
+
+    // Through the wall at 10 m, and 0.31 m behind a tailpipe.
+    for (point, mark) in [([20.0, 0.0, 1.2], 0.1), ([0.45, -2.6, 0.35], 0.2)] {
+        listen(&session, Some(ListeningPosition::Custom(point)));
+        let why = refusal(&session);
+        assert!(!why.is_empty());
+        assert_eq!(after_all(&session, mark).heard, there, "{point:?}");
+    }
+
+    // 0.61 m behind it, and over the engine, nearer than that to the intake.
+    for place in [
+        ListeningPosition::Custom([0.45, -2.9, 0.35]),
+        ListeningPosition::EngineBay,
+    ] {
+        listen(&session, Some(place));
+        wait_for(&session, |t| position(t) == place);
+    }
+    let event = session.events().try_recv();
+    assert!(event.is_err(), "{event:?}");
+
+    // What was refused was not kept for the next engine either.
+    listen(&session, Some(ListeningPosition::Custom([20.0, 0.0, 1.2])));
+    refusal(&session);
+    load(&session, named("Next"));
+    let next = wait_for(&session, |t| t.preset_name == "Next");
+    assert_eq!(position(&next), ListeningPosition::EngineBay);
+    stop(session);
+}
+
+/// Published with a new engine only, the point would stay where it was.
+#[test]
+fn the_telemetry_follows_the_listener() {
+    let session = Session::start().expect("the thread starts");
+    let beside = wait_for(&session, |t| t.heard.is_some()).heard.unwrap();
+    assert_eq!(beside.position, ListeningPosition::Beside);
+
+    let point = [2.9, 1.5, 1.2];
+    listen(&session, Some(ListeningPosition::Custom(point)));
+    let moved = after_all(&session, 0.5).heard.unwrap();
+    assert_eq!(moved.point, point);
+    assert_eq!(moved.position, ListeningPosition::Custom(point));
+    assert_eq!(moved.mouths, beside.mouths);
+
+    listen(&session, None);
+    assert_eq!(after_all(&session, 0.25).heard, Some(beside));
+    stop(session);
+}
+
+/// The builder of a place panics on what it was not told of.
+#[test]
+fn a_panic_while_a_place_is_built_leaves_the_old_one() {
+    let session = Session::start().expect("the thread starts");
+    load(&session, named("Kept __panic_place"));
+    wait_for(&session, |t| t.preset_name == "Kept __panic_place");
+    after_all(&session, 0.5);
+    forget_events(&session);
+
+    listen(&session, Some(ListeningPosition::Trackside));
+    assert!(refusal(&session).contains("injected place fault"));
+    let _ = session.commands().send(Command::ToggleCut);
+    let after = wait_for(&session, |t| t.manual_cut);
+    assert_eq!(after.preset_name, "Kept __panic_place");
+    assert_eq!(after.throttle_target, 0.5);
+    assert_eq!(position(&after), ListeningPosition::Beside);
+    stop(session);
 }
