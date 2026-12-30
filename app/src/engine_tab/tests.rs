@@ -399,3 +399,25 @@ fn a_tab_first_opened_takes_the_file_last_loaded() {
     let window = window(list, "Alpha");
     assert_eq!(open_file(&window).0, second);
 }
+
+/// Wrong version: any number in brackets at the end of a name is taken for a
+/// copy's, so a model's own is cut from it.
+#[test]
+fn a_number_that_is_part_of_a_name_stays() {
+    let folder = Folder::new();
+    let cup = folder.shipped("c.toml", "Porsche 911 GT3 Cup (992)");
+    let year = folder.own("y.toml", "X (2008)");
+    let mut window = window(folder.list(), "none");
+    assert_eq!(proposed(&mut window, &cup), "My Porsche 911 GT3 Cup (992)");
+    assert_eq!(proposed(&mut window, &year), "X (2008) (2)");
+
+    folder.own("m.toml", "My Porsche 911 GT3 Cup (992)");
+    assert_eq!(
+        proposed(&mut window, &cup),
+        "My Porsche 911 GT3 Cup (992) (2)"
+    );
+    // Beside the engine it was copied from, a number is a copy's.
+    folder.own("x.toml", "X");
+    let second = folder.own("x-2.toml", "X (2)");
+    assert_eq!(proposed(&mut window, &second), "X (3)");
+}

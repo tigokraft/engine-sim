@@ -188,13 +188,15 @@ impl EngineList {
     /// A name for a copy of the engine called `name` that no listed engine
     /// has: `My <name>` for a shipped one, then with ` (2)`, ` (3)` and on.
     fn copy_name(&self, name: &str, shipped: bool) -> String {
-        let stem = unnumbered(name);
-        let base = if shipped {
-            format!("My {stem}")
-        } else {
-            stem.to_string()
-        };
         let taken = |name: &str| self.entries.iter().any(|entry| entry.name == name);
+        // What a shipped engine has in brackets is part of its name, and an
+        // own one's number is a copy's only beside the engine it copies.
+        let base = if shipped {
+            format!("My {name}")
+        } else {
+            let copied = unnumbered(name).filter(|stem| taken(stem));
+            copied.unwrap_or(name).to_string()
+        };
         let mut name = base.clone();
         let mut number = 1;
         while taken(&name) {
@@ -269,12 +271,13 @@ impl EngineList {
     }
 }
 
-/// `name` without a ` (n)` at its end, such as a copy is given.
-fn unnumbered(name: &str) -> &str {
+/// `name` without the ` (n)` at its end, such as a copy is given; `None`
+/// where it has none.
+fn unnumbered(name: &str) -> Option<&str> {
     name.strip_suffix(')')
         .and_then(|rest| rest.rsplit_once(" ("))
         .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or(name, |(stem, _)| stem)
+        .map(|(stem, _)| stem)
 }
 
 /// The folder the user's own engines are saved in, or why there is none: a
