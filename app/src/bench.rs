@@ -264,6 +264,24 @@ impl eframe::App for Bench {
     }
 }
 
+/// What the bench's keys ask of the engine this frame.
+#[derive(Debug, Default, PartialEq)]
+struct Keys {
+    /// Whether W or the up arrow holds the pedal down.
+    pedal: bool,
+    /// Those of [`controls::pressed`].
+    commands: Vec<Command>,
+    /// Engines to step along the list: -1 for `[`, 1 for `]`.
+    step: isize,
+}
+
+/// Reads the bench's keys. All of them, the pedal's too, stand down while the
+/// engine list is open or text is being typed.
+#[cfg_attr(not(test), expect(dead_code))]
+fn keys(_input: &egui::InputState, _picker_open: bool, _typing: bool) -> Keys {
+    todo!()
+}
+
 /// Gap between the panes of the centre area [pt].
 const GAP: f32 = 6.0;
 
@@ -410,3 +428,6 @@ fn save(image: &ColorImage, path: &Path) -> anyhow::Result<()> {
         .save_with_format(path, image::ImageFormat::Png)
         .with_context(|| format!("could not write {}", path.display()))
 }
+
+#[cfg(test)]
+mod tests;
