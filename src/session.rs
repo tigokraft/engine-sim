@@ -191,6 +191,8 @@ struct Rig {
     source: SnapshotSource,
     audio: Option<EngineAudio>,
     curve: CurveTrace,
+    /// Crank angle turned at steady full load up to the last frame [deg].
+    full_load_deg: f64,
     /// Whether the telemetry has yet to be told this rig's name and spec.
     unpublished: bool,
     /// Whether this rig's dead gas solver has been reported.
@@ -273,6 +275,7 @@ impl Rig {
             source,
             audio: None,
             curve: CurveTrace::new(),
+            full_load_deg: 0.0,
             unpublished: true,
             solver_reported: false,
         };
@@ -447,10 +450,40 @@ fn settle(rig: &mut Rig, muted: bool, gas_wanted: bool) {
     }
 }
 
-/// Whether this frame belongs on the live torque curve: the phase ring must
-/// hold a whole cycle, and the starter must be off (see the caller).
-fn records_torque(primed: bool, starter_engaged: bool) -> bool {
-    primed && !starter_engaged
+/// Pedal travel from which the throttle counts as wide open [-]. The applied
+/// throttle only approaches the pedal, so it never has to reach 1 exactly.
+const FULL_THROTTLE: f64 = 0.99;
+
+/// How far the crank must turn at full load before a point is recorded [deg]:
+/// one four-stroke cycle, since the torque is a mean over the last one.
+const SETTLE_DEG: f64 = 720.0;
+
+/// Whether the engine made its full torque this frame: the phase ring holds a
+/// whole cycle, the starter is off (see the caller), the throttle is wide open
+/// and nothing cuts the engine, neither the driver nor a limiter.
+fn at_full_load(
+    primed: bool,
+    starter_engaged: bool,
+    driveline: &Driveline,
+    active_cut: LimiterCut,
+) -> bool {
+    primed
+        && !starter_engaged
+        && driveline.throttle >= FULL_THROTTLE
+        && !driveline.cutting()
+        && active_cut == LimiterCut::None
+}
+
+/// Counts a frame that turned the crank by `turned_deg` into `held_deg`, and
+/// says whether it belongs on the live torque curve: full load has then held
+/// for [`SETTLE_DEG`]. A frame short of full load starts the count again.
+fn records_torque(held_deg: &mut f64, full_load: bool, turned_deg: f64) -> bool {
+    *held_deg = if full_load {
+        *held_deg + turned_deg
+    } else {
+        0.0
+    };
+    *held_deg >= SETTLE_DEG
 }
 
 /// Tells the rig's gas solver whether it is wanted.
@@ -526,10 +559,19 @@ fn advance(rig: &mut Rig, dt: f64, muted: bool) -> Result<BlockOutput, String> {
         }
     }
 
-    // The torque curve is only meaningful once the phase ring holds a whole
-    // cycle. Cranking frames, including the one the starter lets go in, carry
-    // the instantaneous gas torque rather than the cycle mean: skip them.
-    if records_torque(rig.block.ring.is_primed(), cranking) {
+    // The torque curve is a full-throttle curve, like a dyno's: part throttle,
+    // a cut or a coast-down would drag it towards nothing. Cranking frames,
+    // including the one the starter lets go in, carry the instantaneous gas
+    // torque rather than the cycle mean.
+    let full_load = at_full_load(
+        rig.block.ring.is_primed(),
+        cranking,
+        &rig.driveline,
+        rig.block.ecu.active_cut,
+    );
+    // Degrees per second are six times the speed in rev/min.
+    let turned_deg = rig.driveline.rpm * 6.0 * dt;
+    if records_torque(&mut rig.full_load_deg, full_load, turned_deg) {
         rig.curve
             .record(rig.driveline.rpm, rig.driveline.torque.max(0.0));
     }
@@ -977,6 +1019,7 @@ mod load_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench::DynoMode;
 
     /// Reads the telemetry until `done` accepts it, or panics after `limit`.
     fn wait_for(session: &Session, done: impl Fn(&Telemetry) -> bool) -> Telemetry {
@@ -992,54 +1035,129 @@ mod tests {
         }
     }
 
-    /// Cranking frames never reach the torque curve, nor unprimed ones.
+    /// Only steady full load belongs on the curve: not part throttle, not a
+    /// cut, and not before a whole cycle of it.
     #[test]
-    fn torque_is_recorded_only_when_primed_and_not_cranking() {
-        assert!(records_torque(true, false));
-        assert!(!records_torque(false, false));
-        assert!(!records_torque(true, true));
-        assert!(!records_torque(false, true));
+    fn torque_is_recorded_only_after_a_cycle_at_full_throttle() {
+        let preset = EnginePreset::turbo_inline_six();
+        let mut driveline = Driveline::new(&preset);
+        driveline.rpm = 3000.0;
+        let full = |d: &Driveline, cut| at_full_load(true, false, d, cut);
+
+        for part in [0.0, 0.4, 0.98] {
+            driveline.throttle = part;
+            assert!(!full(&driveline, LimiterCut::None), "throttle {part}");
+        }
+        driveline.throttle = 0.995;
+        assert!(full(&driveline, LimiterCut::None));
+        assert!(!at_full_load(false, false, &driveline, LimiterCut::None));
+        assert!(!at_full_load(true, true, &driveline, LimiterCut::None));
+        assert!(!full(&driveline, LimiterCut::Spark));
+        assert!(!full(&driveline, LimiterCut::Fuel));
+        driveline.manual_cut = true;
+        assert!(!full(&driveline, LimiterCut::None), "the driver's cut");
+        driveline.manual_cut = false;
+        driveline.rpm = preset.redline;
+        assert!(!full(&driveline, LimiterCut::None), "on the limiter");
+
+        let mut held = 0.0;
+        assert!(!records_torque(&mut held, true, 719.0));
+        assert!(records_torque(&mut held, true, 1.0));
+        assert!(!records_torque(&mut held, false, 10.0));
+        assert!(
+            !records_torque(&mut held, true, 719.0),
+            "the count did not start again"
+        );
     }
 
-    /// The frame the starter lets go in is not recorded. Its torque is still
-    /// the instantaneous gas torque, about half the cycle mean on this preset
-    /// (166 N m against 331 N m at 2307 rpm), so it would put a false low point
-    /// on the curve.
+    /// A rig with no audio, started as the dashboard starts it and idling.
+    fn running_rig() -> Rig {
+        let (mut rig, _) = Rig::build(
+            Choice::catalogue(0),
+            Environment::default(),
+            &AcousticEnvironment::default(),
+        );
+        for _ in 0..(480 * 5) {
+            advance(&mut rig, 1.0 / SIM_HZ, true).expect("the engine runs");
+        }
+        assert!(!rig.driveline.starter.engaged, "still cranking");
+        assert!(rig.block.ring.is_primed());
+        assert!(rig.driveline.rpm > 500.0, "{} rpm", rig.driveline.rpm);
+        rig
+    }
+
+    /// The pedal being down is not enough: the throttle has to have followed.
     #[test]
-    fn the_frame_the_starter_releases_in_is_not_recorded() {
+    fn a_throttle_still_opening_records_nothing() {
+        let mut rig = running_rig();
+        rig.driveline.throttle_target = 1.0;
+        let mut frames = 0;
+        loop {
+            advance(&mut rig, 1.0 / SIM_HZ, true).expect("the engine runs");
+            if rig.driveline.throttle >= FULL_THROTTLE {
+                break;
+            }
+            assert_eq!(rig.curve.len(), 0, "at {}", rig.driveline.throttle);
+            frames += 1;
+        }
+        assert!(frames > 100, "the throttle opened in {frames} frames");
+    }
+
+    /// The coast-down after a pull leaves the curve as the pull drew it.
+    #[test]
+    fn the_coast_after_a_pull_leaves_the_curve_alone() {
+        let mut rig = running_rig();
+        rig.driveline.rpm = rig.driveline.redline - 600.0;
+        rig.driveline.dyno_mode = DynoMode::SweepPull {
+            start_rpm: rig.driveline.rpm,
+            rate_rpm_s: 1500.0,
+        };
+        let mut frames = 0;
+        while matches!(rig.driveline.dyno_mode, DynoMode::SweepPull { .. }) {
+            advance(&mut rig, 1.0 / SIM_HZ, true).expect("the engine runs");
+            frames += 1;
+            assert!(frames < 4800, "the pull never ended");
+        }
+        let pulled: Vec<_> = rig.curve.points().copied().collect();
+        assert!(!pulled.is_empty(), "the pull drew nothing");
+
+        for _ in 0..960 {
+            advance(&mut rig, 1.0 / SIM_HZ, true).expect("the engine runs");
+        }
+        let coasted: Vec<_> = rig.curve.points().copied().collect();
+        assert_eq!(coasted, pulled);
+    }
+
+    /// The frame the starter lets go in is not full load, even with the
+    /// throttle open. Its torque is still the instantaneous gas torque, about
+    /// half the cycle mean on this preset (166 N m against 331 N m at 2307
+    /// rpm), so it would put a false low point on the curve.
+    #[test]
+    fn the_frame_the_starter_releases_in_is_not_full_load() {
         let preset = EnginePreset::turbo_inline_six();
         let mut block = preset.block(Environment::default());
         block.cold_start();
         let mut driveline = Driveline::cranking(&preset, &mut block);
 
         let dt = 1.0 / 480.0;
-        let mut recorded = 0;
         let mut releases = 0;
         for _ in 0..(480 * 5) {
-            // Mirrors the order in `simulation_thread`.
+            // Mirrors the order in `advance`.
             let cranking = driveline.starter.engaged;
             driveline.update(&mut block, dt);
             block.update(dt, driveline.rpm);
-            let release = cranking && !driveline.starter.engaged;
-            let primed = block.ring.is_primed();
-            if release {
+            if cranking && !driveline.starter.engaged {
                 releases += 1;
-                assert!(
-                    primed,
-                    "the release frame should be one the old rule would record"
-                );
-                assert!(
-                    !records_torque(primed, cranking),
-                    "the frame the starter lets go in was recorded at {:.0} rpm",
-                    driveline.rpm
-                );
-            }
-            if records_torque(primed, cranking) {
-                recorded += 1;
+                let primed = block.ring.is_primed();
+                assert!(primed, "an unprimed frame would be left out anyway");
+                let mut open = driveline.clone();
+                open.throttle = 1.0;
+                let cut = block.ecu.active_cut;
+                assert!(at_full_load(primed, false, &open, cut));
+                assert!(!at_full_load(primed, cranking, &open, cut));
             }
         }
         assert_eq!(releases, 1, "the starter should release once");
-        assert!(recorded > 0, "nothing was ever recorded");
     }
 
     /// An exact pedal position is clamped into travel, not passed through.
