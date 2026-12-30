@@ -25,7 +25,6 @@ fn wrong_at(text: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "piece: check"]
 fn every_shipped_engine_passes_with_nothing_to_say() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../engines");
     let mut seen = 0;
@@ -41,7 +40,6 @@ fn every_shipped_engine_passes_with_nothing_to_say() {
 }
 
 #[test]
-#[ignore = "piece: check"]
 fn a_value_out_of_range_is_refused_on_its_field() {
     let negative = edited("bore = 0.092", "bore = -0.09");
     assert_eq!(wrong_at(&negative), ["cylinder.bore"]);
@@ -54,14 +52,12 @@ fn a_value_out_of_range_is_refused_on_its_field() {
 }
 
 #[test]
-#[ignore = "piece: check"]
 fn every_wrong_key_is_reported_at_once_each_at_its_own_path() {
     let two = edited("bore = 0.092", "bore = -0.09").replacen("mass = 202.0", "", 1);
     assert_eq!(wrong_at(&two), ["block.mass", "cylinder.bore"]);
 }
 
 #[test]
-#[ignore = "piece: check"]
 fn a_wrong_type_or_missing_key_in_a_tagged_table_is_found_at_the_key() {
     let word = edited("spark_angle_deg = 338.0", "spark_angle_deg = \"early\"");
     assert_eq!(wrong_at(&word), ["combustion.spark_angle_deg"]);
@@ -77,7 +73,6 @@ fn a_wrong_type_or_missing_key_in_a_tagged_table_is_found_at_the_key() {
 }
 
 #[test]
-#[ignore = "piece: check"]
 fn a_key_the_simulator_never_reads_warns_and_still_runs() {
     let report = check(&edited("[cylinder]\n", "[cylinder]\nboar = 1\n"));
     assert_eq!(report.problems, []);
@@ -86,7 +81,6 @@ fn a_key_the_simulator_never_reads_warns_and_still_runs() {
 }
 
 #[test]
-#[ignore = "piece: check"]
 fn a_refusal_between_parts_keeps_the_simulators_path() {
     let closed = edited("outlet_diameter = 0.063", "outlet_diameter = 1e-9");
     assert_eq!(wrong_at(&closed), ["exhaust.collector.outlet_diameter"]);
