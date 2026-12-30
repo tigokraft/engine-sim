@@ -145,3 +145,14 @@ fn a_failed_save_as_changes_nothing() {
     editor.undo();
     assert_eq!(redline(&editor), 8400.0);
 }
+
+#[test]
+#[ignore = "piece: editor"]
+fn a_name_with_a_quote_and_a_backslash_is_saved_as_it_is() {
+    let (shipped, own) = folders("quoted");
+    let mut editor = Editor::open(&shipped.join("bmw_s65.toml"), &shipped).expect("opens");
+    let name = r#"My "S65" C:\new"#;
+    let saved = editor.save_as(name, &own, &shipped).expect("saves");
+    let again = Editor::open(&saved, &shipped).expect("opens");
+    assert_eq!(again.drive().expect("it drives").0.name, name);
+}
