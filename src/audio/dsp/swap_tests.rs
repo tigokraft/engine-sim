@@ -11,6 +11,7 @@ use super::*;
 use crate::analysis::render::{PHYSICS_HZ, PRIME_STEPS};
 use crate::analysis::script::{RenderScript, Segment};
 use crate::audio::listening::ListeningPosition;
+use crate::audio::stream::place_queues;
 use crate::audio::SnapshotSource;
 use crate::bench::{Driveline, EnginePreset};
 use crate::environment::Environment;
@@ -383,4 +384,87 @@ fn a_place_sent_during_a_move_waits_for_it() {
     assert_eq!(synth.config().listening.environment.as_str(), "garage");
     let left = synth.take_retired().expect("the second place left");
     assert_eq!(left.listening.position, ListeningPosition::Trackside);
+}
+
+/// Three places sent on while one is on its way or being moved to: whichever
+/// had to wait, the newest is the one that counts.
+#[test]
+fn the_last_of_the_places_sent_is_the_one_in_force() {
+    let held = Held::idling();
+    let config_at = |environment: &str, position| {
+        let mut config = held.config.clone();
+        config.listening = Listening {
+            position,
+            environment: environment.parse().unwrap(),
+        };
+        config
+    };
+    let trackside = config_at("asphalt", ListeningPosition::Trackside);
+    let chase = config_at("asphalt", ListeningPosition::Chase);
+    let garage = config_at("garage", ListeningPosition::Beside);
+    let tailpipe = config_at("asphalt", ListeningPosition::Tailpipe);
+
+    // Muted, the callback does not run at all while the places are sent;
+    // playing, a move is in its fade.
+    for muted in [false, true] {
+        let mut synth = held.synth("asphalt", ListeningPosition::Beside);
+        let (mut sender, mut receiver) = place_queues(&synth);
+        let mut out = vec![0.0; FRAMES * 2];
+        synth.set_snapshot(&held.snapshot);
+        synth.render(&mut out, 2);
+
+        let mut calls = 0;
+        let mut callback = |synth: &mut EngineSynth| {
+            calls += allocator_calls(|| {
+                receiver.service(synth);
+                synth.render(&mut out, 2);
+            });
+        };
+        sender.send(&trackside).unwrap();
+        if !muted {
+            callback(&mut synth);
+            assert!(synth.swapping());
+        }
+        for config in [&chase, &tailpipe, &garage] {
+            sender.send(config).unwrap();
+            sender.service();
+        }
+        // Half a second for each move that may be a slow one.
+        for _ in 0..200 {
+            callback(&mut synth);
+            sender.service();
+        }
+        assert!(!synth.swapping());
+        assert_eq!(synth.config().listening, garage.listening, "muted {muted}");
+        assert_eq!(calls, 0, "muted {muted}: the callback used the allocator");
+    }
+}
+
+/// The session's configuration says 48 kHz whatever the device runs at: a
+/// place built for that would put every delay and filter out.
+#[test]
+fn a_place_is_built_at_the_streams_rate() {
+    let held = Held::at(3000.0, 0.6);
+    let mut garage = held.config.clone();
+    garage.listening.environment = "garage".parse().unwrap();
+    let at_44100 = |config: &SynthConfig| {
+        let mut config = config.clone();
+        config.sample_rate = 44_100.0;
+        EngineSynth::new(config)
+    };
+    let mut built = at_44100(&garage);
+    let mut moved = at_44100(&held.config);
+    let (mut sender, mut receiver) = place_queues(&moved);
+    sender.send(&garage).unwrap();
+    receiver.service(&mut moved);
+
+    let (mut a, mut b) = (vec![0.0; FRAMES * 2], vec![0.0; FRAMES * 2]);
+    for buffer in 0..40 {
+        for (synth, out) in [(&mut built, &mut a), (&mut moved, &mut b)] {
+            synth.set_snapshot(&held.snapshot);
+            synth.render(out, 2);
+        }
+        assert_eq!(a, b, "buffer {buffer}");
+    }
+    assert!(peak(&a, 0, FRAMES) > 1e-4, "nothing was heard");
 }
