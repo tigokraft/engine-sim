@@ -512,7 +512,6 @@ fn walk(value: &Value, path: &Path, sibling: Option<&toml::Table>, seen: &mut BT
 }
 
 #[test]
-#[ignore = "piece: fields"]
 fn the_table_and_the_files_types_name_the_same_keys() {
     // The environment's loaded file has optional parts of its own.
     let mut filled = everything();
@@ -548,7 +547,6 @@ fn known_keys(error: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "piece: fields"]
 fn every_key_the_cam_tables_accept_has_an_entry() {
     let refusal = |text: &str, switch: bool| {
         if switch {
@@ -601,7 +599,6 @@ fn entry(pattern: &str) -> &'static Field {
 }
 
 #[test]
-#[ignore = "piece: fields"]
 fn sizes_are_shown_in_the_units_a_drawing_uses() {
     for (pattern, label, places) in [
         ("cylinder.bore", "mm", 3),
@@ -657,7 +654,6 @@ fn last_key(pattern: &str) -> &str {
 }
 
 #[test]
-#[ignore = "piece: fields"]
 fn every_size_is_bounded() {
     for field in FIELDS {
         let size = matches!(
@@ -791,7 +787,6 @@ fn leave_out(file: &Value, value: &Value, path: &Path, seen: &mut BTreeSet<usize
 }
 
 #[test]
-#[ignore = "piece: fields"]
 fn a_key_is_required_exactly_when_the_simulator_will_not_load_without_it() {
     let mut seen = BTreeSet::new();
     for file in files() {

@@ -132,7 +132,1799 @@ pub const EXCEPTIONS: [&str; 5] = [
 /// Every key, in the order the forms show them.
 pub const FIELDS: &[Field] = TABLE;
 
-const TABLE: &[Field] = &[];
+const TABLE: &[Field] = &join::<{ total(PARTS) }>(PARTS);
+
+/// The number of entries in `parts`.
+const fn total(parts: &[&[Field]]) -> usize {
+    let (mut i, mut n) = (0, 0);
+    while i < parts.len() {
+        n += parts[i].len();
+        i += 1;
+    }
+    n
+}
+
+/// `parts` one after another; `N` is their [`total`].
+const fn join<const N: usize>(parts: &[&[Field]]) -> [Field; N] {
+    let mut all = [parts[0][0]; N];
+    let (mut i, mut n) = (0, 0);
+    while i < parts.len() {
+        let mut j = 0;
+        while j < parts[i].len() {
+            all[n] = parts[i][j];
+            j += 1;
+            n += 1;
+        }
+        i += 1;
+    }
+    all
+}
+
+/// A key that must be there.
+const fn req(
+    pattern: &'static str,
+    kind: Kind,
+    unit: Unit,
+    range: Range,
+    help: &'static str,
+) -> Field {
+    Field {
+        pattern,
+        kind,
+        unit,
+        required: true,
+        range,
+        when: None,
+        help,
+    }
+}
+
+/// A key that may be left out.
+const fn opt(
+    pattern: &'static str,
+    kind: Kind,
+    unit: Unit,
+    range: Range,
+    help: &'static str,
+) -> Field {
+    Field {
+        required: false,
+        ..req(pattern, kind, unit, range, help)
+    }
+}
+
+/// `field`, of the variants `values` only.
+const fn only(values: &'static [&'static str], field: Field) -> Field {
+    Field {
+        when: Some(("type", values)),
+        ..field
+    }
+}
+
+/// A table that must be there.
+const fn table(pattern: &'static str, help: &'static str) -> Field {
+    req(pattern, Kind::Table, Unit::None, Range::Any, help)
+}
+
+/// A table that may be left out.
+const fn may_table(pattern: &'static str, help: &'static str) -> Field {
+    opt(pattern, Kind::Table, Unit::None, Range::Any, help)
+}
+
+use Kind::{Bool, Choice, Float, Integer, List, Text};
+use Range::{Above, Any, Fraction, NotNegative, Positive, UpTo, ZeroUpTo};
+use Unit::{
+    CubicCentimetre, Degree, DegreePerSecond, Hertz, JoulePerKilogram, Kelvin, Kilogram,
+    KilogramSquareMetre, Metre, Millimetre, NewtonMetre, Pascal, Rpm, Second, SquareMetre,
+    SquareMillimetre,
+};
+
+const NONE: Unit = Unit::None;
+
+/// A pipe's cells are its length over the cell size, and its audio delay lines
+/// are as long as its sizes say, neither with a cap. So whatever sets a length
+/// (a length, a diameter, a radius, a volume or area of a side branch) is held
+/// to 100 in the file's units, far beyond any car.
+const SIZE: Range = UpTo(100.0);
+
+/// A count the solver or the voices repeat something for, held so that a typed
+/// slip cannot ask for millions.
+const COUNT: Range = UpTo(100.0);
+
+/// The simulator refuses a wall this thick or thicker.
+const WALL: Range = UpTo(0.05);
+
+/// A cylinder's number or bank is a byte in the file's type.
+const BYTE: f64 = 255.0;
+
+const SECTION_TYPES: &[&str] = &["Straight", "Cone", "Bend"];
+const TIMINGS: &[&str] = &["per_cylinder", "crank_order"];
+
+/// The keys of the sections listed under `$at`.
+macro_rules! sections {
+    ($at:literal) => {
+        &[
+            req(
+                concat!($at, "[].type"),
+                Choice(SECTION_TYPES),
+                NONE,
+                Any,
+                "Shape of the section",
+            ),
+            only(
+                &["Straight", "Cone"],
+                req(concat!($at, "[].length"), Float, Millimetre, SIZE, "Length"),
+            ),
+            only(
+                &["Straight", "Bend"],
+                req(
+                    concat!($at, "[].diameter"),
+                    Float,
+                    Millimetre,
+                    SIZE,
+                    "Inner diameter",
+                ),
+            ),
+            only(
+                &["Cone"],
+                req(
+                    concat!($at, "[].diameter_in"),
+                    Float,
+                    Millimetre,
+                    SIZE,
+                    "Inlet diameter",
+                ),
+            ),
+            only(
+                &["Cone"],
+                req(
+                    concat!($at, "[].diameter_out"),
+                    Float,
+                    Millimetre,
+                    SIZE,
+                    "Outlet diameter",
+                ),
+            ),
+            only(
+                &["Bend"],
+                req(
+                    concat!($at, "[].radius"),
+                    Float,
+                    Millimetre,
+                    SIZE,
+                    "Centreline radius",
+                ),
+            ),
+            only(
+                &["Bend"],
+                req(
+                    concat!($at, "[].angle_deg"),
+                    Float,
+                    Degree,
+                    Any,
+                    "Angle turned",
+                ),
+            ),
+            only(
+                &["Bend"],
+                opt(
+                    concat!($at, "[].plane_deg"),
+                    Float,
+                    Degree,
+                    Any,
+                    "Plane of the bend",
+                ),
+            ),
+        ]
+    };
+}
+
+/// The keys of the pipe at `$at`, up to its sections.
+macro_rules! pipe_start {
+    ($at:literal) => {
+        &[
+            opt(
+                concat!($at, ".length"),
+                Float,
+                Millimetre,
+                SIZE,
+                "Length of a straight tube",
+            ),
+            opt(
+                concat!($at, ".diameter"),
+                Float,
+                Millimetre,
+                SIZE,
+                "Diameter of a straight tube",
+            ),
+            req(
+                concat!($at, ".temperature"),
+                Float,
+                Kelvin,
+                Positive,
+                "Wall temperature",
+            ),
+            opt(
+                concat!($at, ".sections"),
+                List(None),
+                NONE,
+                Any,
+                "Sections, from the inlet",
+            ),
+        ]
+    };
+}
+
+/// The wall of the pipe or part at `$at`.
+macro_rules! wall {
+    ($at:literal) => {
+        &[
+            opt(
+                concat!($at, ".wall_thickness"),
+                Float,
+                Millimetre,
+                WALL,
+                "Wall thickness",
+            ),
+            opt(
+                concat!($at, ".wall_material"),
+                Text,
+                NONE,
+                Any,
+                "Name of the wall's metal",
+            ),
+        ]
+    };
+}
+
+/// A tube inside a shared muffler.
+macro_rules! tube {
+    ($at:literal, $help:literal) => {
+        &[
+            only(&["SharedMuffler"], table($at, $help)),
+            req(
+                concat!($at, ".length"),
+                Float,
+                Millimetre,
+                SIZE,
+                "Tube length",
+            ),
+            req(
+                concat!($at, ".diameter"),
+                Float,
+                Millimetre,
+                SIZE,
+                "Tube diameter",
+            ),
+            opt(
+                concat!($at, ".packing_thickness"),
+                Float,
+                Millimetre,
+                NotNegative,
+                "Packing round the tube",
+            ),
+        ]
+    };
+}
+
+/// A voice of the valve gear.
+macro_rules! valve_voice {
+    ($at:literal, $help:literal) => {
+        &[
+            may_table($at, $help),
+            req(
+                concat!($at, ".timing"),
+                Choice(TIMINGS),
+                NONE,
+                Any,
+                "What it repeats with",
+            ),
+            req(
+                concat!($at, ".order"),
+                Float,
+                NONE,
+                NotNegative,
+                "Times per crank turn",
+            ),
+        ]
+    };
+}
+
+/// A voice of an impact or a whine.
+macro_rules! voice {
+    ($at:literal, $help:literal) => {
+        &[
+            may_table($at, $help),
+            req(
+                concat!($at, ".timing"),
+                Choice(TIMINGS),
+                NONE,
+                Any,
+                "What it repeats with",
+            ),
+            req(
+                concat!($at, ".order"),
+                Float,
+                NONE,
+                NotNegative,
+                "Times per crank turn",
+            ),
+            req(concat!($at, ".level"), Float, NONE, NotNegative, "Loudness"),
+        ]
+    };
+}
+
+/// A high-speed cam lobe.
+macro_rules! lobe {
+    ($at:literal, $help:literal) => {
+        &[
+            may_table($at, $help),
+            req(
+                concat!($at, ".open_deg"),
+                Float,
+                Degree,
+                Any,
+                "Opening angle",
+            ),
+            req(
+                concat!($at, ".duration_deg"),
+                Float,
+                Degree,
+                Any,
+                "Opening to closing",
+            ),
+            req(
+                concat!($at, ".lift"),
+                Float,
+                Millimetre,
+                Positive,
+                "Peak lift",
+            ),
+        ]
+    };
+}
+
+const IDENTITY_AND_BLOCK: &[Field] = &[
+    table("identity", "Name and description"),
+    req("identity.name", Text, NONE, Any, "Engine name"),
+    req("identity.note", Text, NONE, Any, "Description"),
+    table("block", "Block and control unit"),
+    req("block.mass", Float, Kilogram, Positive, "Engine mass"),
+    req(
+        "block.bore_spacing",
+        Float,
+        Millimetre,
+        Positive,
+        "Between bore centres",
+    ),
+    req(
+        "block.inertia",
+        Float,
+        KilogramSquareMetre,
+        Positive,
+        "Rotating inertia",
+    ),
+    req("block.redline", Float, Rpm, Positive, "Limiter speed"),
+    req("block.idle", Float, Rpm, Positive, "Idle speed"),
+    req(
+        "block.load",
+        List(Some(3)),
+        NONE,
+        NotNegative,
+        "Friction load coefficients",
+    ),
+    req(
+        "block.load[]",
+        Float,
+        NONE,
+        NotNegative,
+        "Friction load coefficient",
+    ),
+    opt("block.anti_lag", Bool, NONE, Any, "Anti-lag fitted"),
+    opt(
+        "block.limiter_mode",
+        Choice(&["HardCut", "SoftCut", "RotatingStutter"]),
+        NONE,
+        Any,
+        "How the limiter cuts",
+    ),
+    opt(
+        "block.limiter_cut",
+        Choice(&["None", "Fuel", "Spark"]),
+        NONE,
+        Any,
+        "What it cuts",
+    ),
+    opt("block.rotary", Bool, NONE, Any, "A Wankel"),
+    opt("block.float_rpm", Float, Rpm, Positive, "Valve float speed"),
+    may_table("block.governor", "Idle valve"),
+    opt(
+        "block.governor.actuator_lag",
+        Float,
+        Second,
+        NotNegative,
+        "Idle valve lag",
+    ),
+    opt(
+        "block.governor.authority",
+        Float,
+        NONE,
+        NotNegative,
+        "Idle valve travel limit",
+    ),
+];
+
+const CYLINDER: &[Field] = &[
+    table("cylinder", "One cylinder and its valves"),
+    req("cylinder.bore", Float, Millimetre, Positive, "Bore"),
+    req("cylinder.stroke", Float, Millimetre, Positive, "Stroke"),
+    req(
+        "cylinder.rod_length",
+        Float,
+        Millimetre,
+        SIZE,
+        "Connecting rod length",
+    ),
+    req(
+        "cylinder.compression_ratio",
+        Float,
+        NONE,
+        Above(1.0),
+        "Compression ratio",
+    ),
+    req(
+        "cylinder.intake_open_deg",
+        Float,
+        Degree,
+        Any,
+        "Intake opens",
+    ),
+    req(
+        "cylinder.intake_duration_deg",
+        Float,
+        Degree,
+        Any,
+        "Intake open for",
+    ),
+    req(
+        "cylinder.intake_lift",
+        Float,
+        Millimetre,
+        Positive,
+        "Intake valve lift",
+    ),
+    req(
+        "cylinder.intake_diameter",
+        Float,
+        Millimetre,
+        SIZE,
+        "Intake valve diameter",
+    ),
+    opt(
+        "cylinder.intake_valves",
+        Integer,
+        NONE,
+        COUNT,
+        "Intake valves",
+    ),
+    opt(
+        "cylinder.intake_discharge_coeff",
+        Float,
+        NONE,
+        Fraction,
+        "Intake discharge",
+    ),
+    req(
+        "cylinder.exhaust_open_deg",
+        Float,
+        Degree,
+        Any,
+        "Exhaust opens",
+    ),
+    req(
+        "cylinder.exhaust_duration_deg",
+        Float,
+        Degree,
+        Any,
+        "Exhaust open for",
+    ),
+    req(
+        "cylinder.exhaust_lift",
+        Float,
+        Millimetre,
+        Positive,
+        "Exhaust valve lift",
+    ),
+    req(
+        "cylinder.exhaust_diameter",
+        Float,
+        Millimetre,
+        SIZE,
+        "Exhaust valve diameter",
+    ),
+    opt(
+        "cylinder.exhaust_valves",
+        Integer,
+        NONE,
+        COUNT,
+        "Exhaust valves",
+    ),
+    opt(
+        "cylinder.exhaust_discharge_coeff",
+        Float,
+        NONE,
+        Fraction,
+        "Exhaust discharge",
+    ),
+    opt(
+        "cylinder.reciprocating_mass",
+        Float,
+        Kilogram,
+        Positive,
+        "Reciprocating mass",
+    ),
+    opt(
+        "cylinder.float_rpm",
+        Float,
+        Rpm,
+        Positive,
+        "Valve float speed",
+    ),
+    opt(
+        "cylinder.cam_aggressiveness",
+        Float,
+        NONE,
+        NotNegative,
+        "Cam ramp, 0 to 1",
+    ),
+    opt(
+        "cylinder.port_ramp_fraction",
+        Float,
+        NONE,
+        NotNegative,
+        "Raw ramp fraction",
+    ),
+    may_table("cylinder.cam_phasing", "Variable cam timing"),
+    req(
+        "cylinder.cam_phasing.intake_range_deg",
+        List(Some(2)),
+        Degree,
+        Any,
+        "Intake range",
+    ),
+    req(
+        "cylinder.cam_phasing.intake_range_deg[]",
+        Float,
+        Degree,
+        Any,
+        "Intake limit",
+    ),
+    req(
+        "cylinder.cam_phasing.exhaust_range_deg",
+        List(Some(2)),
+        Degree,
+        Any,
+        "Exhaust range",
+    ),
+    req(
+        "cylinder.cam_phasing.exhaust_range_deg[]",
+        Float,
+        Degree,
+        Any,
+        "Exhaust limit",
+    ),
+    req(
+        "cylinder.cam_phasing.slew_deg_per_s",
+        Float,
+        DegreePerSecond,
+        Positive,
+        "Phaser speed",
+    ),
+    req(
+        "cylinder.cam_phasing.rpm",
+        List(None),
+        Rpm,
+        NotNegative,
+        "Speeds of the maps",
+    ),
+    req(
+        "cylinder.cam_phasing.rpm[]",
+        Float,
+        Rpm,
+        NotNegative,
+        "Speed",
+    ),
+    req(
+        "cylinder.cam_phasing.load",
+        List(None),
+        NONE,
+        NotNegative,
+        "Loads of the maps",
+    ),
+    req(
+        "cylinder.cam_phasing.load[]",
+        Float,
+        NONE,
+        NotNegative,
+        "Load",
+    ),
+    may_table("cylinder.cam_switch", "Two-profile cam switching"),
+    req(
+        "cylinder.cam_switch.engage_rpm",
+        Float,
+        Rpm,
+        Positive,
+        "High lobes above",
+    ),
+    req(
+        "cylinder.cam_switch.release_rpm",
+        Float,
+        Rpm,
+        Positive,
+        "Low lobes below",
+    ),
+];
+
+const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
+    may_table("piston_rings", "Crevices and ring pack"),
+    // All may be nothing: a piston with no crevice and rings that seal.
+    req(
+        "piston_rings.top_land_height",
+        Float,
+        Millimetre,
+        NotNegative,
+        "Crown to top ring",
+    ),
+    req(
+        "piston_rings.land_clearance",
+        Float,
+        Millimetre,
+        NotNegative,
+        "Land to liner",
+    ),
+    req(
+        "piston_rings.top_gap",
+        Float,
+        Millimetre,
+        NotNegative,
+        "Top ring end gap",
+    ),
+    req(
+        "piston_rings.second_gap",
+        Float,
+        Millimetre,
+        NotNegative,
+        "Second ring end gap",
+    ),
+    req(
+        "piston_rings.second_land_height",
+        Float,
+        Millimetre,
+        NotNegative,
+        "Between rings",
+    ),
+    req(
+        "piston_rings.groove_volume",
+        Float,
+        CubicCentimetre,
+        NotNegative,
+        "Groove volume",
+    ),
+    req(
+        "piston_rings.gap_discharge_coefficient",
+        Float,
+        NONE,
+        Fraction,
+        "Gap discharge",
+    ),
+    table("combustion", "How the charge burns"),
+    req(
+        "combustion.type",
+        Choice(&["Spark", "Compression", "TwoPlug"]),
+        NONE,
+        Any,
+        "Kind of combustion",
+    ),
+    only(
+        &["Spark"],
+        req(
+            "combustion.spark_angle_deg",
+            Float,
+            Degree,
+            Any,
+            "Spark angle",
+        ),
+    ),
+    only(
+        &["Spark"],
+        req(
+            "combustion.duration_deg",
+            Float,
+            Degree,
+            Any,
+            "Burn duration",
+        ),
+    ),
+    only(
+        &["Compression"],
+        req(
+            "combustion.injection_angle_deg",
+            Float,
+            Degree,
+            Any,
+            "Injection starts",
+        ),
+    ),
+    only(
+        &["Compression"],
+        req(
+            "combustion.injection_duration_deg",
+            Float,
+            Degree,
+            Any,
+            "Injection duration",
+        ),
+    ),
+    only(
+        &["Compression"],
+        req(
+            "combustion.premixed_duration_deg",
+            Float,
+            Degree,
+            Any,
+            "Premixed burn",
+        ),
+    ),
+    only(
+        &["Compression"],
+        req(
+            "combustion.diffusion_duration_deg",
+            Float,
+            Degree,
+            Any,
+            "Diffusion burn",
+        ),
+    ),
+    only(
+        &["Compression"],
+        req(
+            "combustion.premixed_form_factor",
+            Float,
+            NONE,
+            NotNegative,
+            "Premixed shape",
+        ),
+    ),
+    only(
+        &["Compression"],
+        req(
+            "combustion.diffusion_form_factor",
+            Float,
+            NONE,
+            NotNegative,
+            "Diffusion shape",
+        ),
+    ),
+    only(
+        &["Spark", "Compression"],
+        req(
+            "combustion.efficiency_parameter",
+            Float,
+            NONE,
+            Positive,
+            "Wiebe efficiency",
+        ),
+    ),
+    only(
+        &["Spark"],
+        req(
+            "combustion.form_factor",
+            Float,
+            NONE,
+            NotNegative,
+            "Wiebe shape",
+        ),
+    ),
+    only(
+        &["Spark", "Compression"],
+        req(
+            "combustion.combustion_efficiency",
+            Float,
+            NONE,
+            Fraction,
+            "Fuel burnt",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.leading_spark_angle_deg",
+            Float,
+            Degree,
+            Any,
+            "Leading spark",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.leading_duration_deg",
+            Float,
+            Degree,
+            Any,
+            "Leading burn",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.leading_efficiency_parameter",
+            Float,
+            NONE,
+            Positive,
+            "Wiebe efficiency",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.leading_form_factor",
+            Float,
+            NONE,
+            NotNegative,
+            "Wiebe shape",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.leading_combustion_efficiency",
+            Float,
+            NONE,
+            Fraction,
+            "Fuel burnt",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.trailing_delay_deg",
+            Float,
+            Degree,
+            Any,
+            "Trailing spark delay",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.trailing_duration_deg",
+            Float,
+            Degree,
+            Any,
+            "Trailing burn",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.trailing_efficiency_parameter",
+            Float,
+            NONE,
+            Positive,
+            "Wiebe efficiency",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.trailing_form_factor",
+            Float,
+            NONE,
+            NotNegative,
+            "Wiebe shape",
+        ),
+    ),
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.trailing_combustion_efficiency",
+            Float,
+            NONE,
+            Fraction,
+            "Fuel burnt",
+        ),
+    ),
+    // The simulator holds the share to 0 to 0.5 itself.
+    only(
+        &["TwoPlug"],
+        req(
+            "combustion.trailing_share",
+            Float,
+            NONE,
+            ZeroUpTo(1.0),
+            "Trailing plug's share",
+        ),
+    ),
+    opt(
+        "combustion.fuel_lhv",
+        Float,
+        JoulePerKilogram,
+        Positive,
+        "Heating value",
+    ),
+    opt(
+        "combustion.air_fuel_ratio",
+        Float,
+        NONE,
+        Positive,
+        "Air to fuel by mass",
+    ),
+    table("firing", "Firing order"),
+    req(
+        "firing.sequence",
+        List(None),
+        NONE,
+        UpTo(BYTE),
+        "Cylinders in firing order",
+    ),
+    req(
+        "firing.sequence[]",
+        Integer,
+        NONE,
+        UpTo(BYTE),
+        "Cylinder number",
+    ),
+    req(
+        "firing.banks",
+        List(None),
+        NONE,
+        ZeroUpTo(BYTE),
+        "Bank of each cylinder",
+    ),
+    req(
+        "firing.banks[]",
+        Integer,
+        NONE,
+        ZeroUpTo(BYTE),
+        "Bank, from 0",
+    ),
+    table("exhaust", "Exhaust system"),
+    req("exhaust.primaries", List(None), NONE, Any, "Primary pipes"),
+];
+
+const COLLECTOR: &[Field] = &[
+    table("exhaust.collector", "Collector"),
+    req(
+        "exhaust.collector.inlets",
+        Integer,
+        NONE,
+        COUNT,
+        "Pipes collected",
+    ),
+    req(
+        "exhaust.collector.outlet_diameter",
+        Float,
+        Millimetre,
+        SIZE,
+        "Outlet diameter",
+    ),
+    req(
+        "exhaust.collector.taper_length",
+        Float,
+        Millimetre,
+        SIZE,
+        "Taper length",
+    ),
+];
+
+const SECONDARY: &[Field] = &[opt(
+    "exhaust.secondary",
+    List(None),
+    NONE,
+    Any,
+    "Pipes after each collector",
+)];
+
+const CROSSOVER_AND_SILENCERS: &[Field] = &[
+    table("exhaust.crossover", "Link between the banks"),
+    req(
+        "exhaust.crossover.type",
+        Choice(&["None", "XPipe", "HPipe", "Balance180"]),
+        NONE,
+        Any,
+        "Kind of crossover",
+    ),
+    only(
+        &["XPipe", "HPipe"],
+        req(
+            "exhaust.crossover.position",
+            Float,
+            Millimetre,
+            ZeroUpTo(100.0),
+            "Distance along",
+        ),
+    ),
+    only(
+        &["XPipe"],
+        opt(
+            "exhaust.crossover.window_area",
+            Float,
+            SquareMillimetre,
+            SIZE,
+            "Opening area",
+        ),
+    ),
+    only(
+        &["HPipe"],
+        req(
+            "exhaust.crossover.diameter",
+            Float,
+            Millimetre,
+            SIZE,
+            "Link diameter",
+        ),
+    ),
+    only(
+        &["XPipe", "HPipe"],
+        opt(
+            "exhaust.crossover.after_silencers",
+            Integer,
+            NONE,
+            NotNegative,
+            "Silencers ahead",
+        ),
+    ),
+    req(
+        "exhaust.silencers",
+        List(None),
+        NONE,
+        Any,
+        "Silencers, from the engine",
+    ),
+    req(
+        "exhaust.silencers[].type",
+        Choice(&[
+            "Straight",
+            "Pipe",
+            "Helmholtz",
+            "ExpansionChamber",
+            "Absorptive",
+            "QuarterWaveStub",
+            "Catalyst",
+            "SharedMuffler",
+        ]),
+        NONE,
+        Any,
+        "Kind of silencer",
+    ),
+    only(
+        &["Pipe"],
+        req(
+            "exhaust.silencers[].sections",
+            List(None),
+            NONE,
+            Any,
+            "Sections, from the inlet",
+        ),
+    ),
+];
+
+const SILENCER_BODY: &[Field] = &[
+    only(
+        &["Helmholtz"],
+        req(
+            "exhaust.silencers[].chamber_volume",
+            Float,
+            CubicCentimetre,
+            SIZE,
+            "Cavity",
+        ),
+    ),
+    only(
+        &["Helmholtz"],
+        req(
+            "exhaust.silencers[].neck_diameter",
+            Float,
+            Millimetre,
+            SIZE,
+            "Neck diameter",
+        ),
+    ),
+    only(
+        &["Helmholtz"],
+        req(
+            "exhaust.silencers[].neck_length",
+            Float,
+            Millimetre,
+            SIZE,
+            "Neck length",
+        ),
+    ),
+    only(
+        &["Helmholtz"],
+        req("exhaust.silencers[].q", Float, NONE, Positive, "Sharpness"),
+    ),
+    only(
+        &["Helmholtz"],
+        req(
+            "exhaust.silencers[].resonant_mix",
+            Float,
+            NONE,
+            NotNegative,
+            "Share resonated",
+        ),
+    ),
+    only(
+        &["SharedMuffler"],
+        req(
+            "exhaust.silencers[].volume",
+            Float,
+            CubicCentimetre,
+            Positive,
+            "Shell volume",
+        ),
+    ),
+    only(
+        &[
+            "ExpansionChamber",
+            "Absorptive",
+            "QuarterWaveStub",
+            "Catalyst",
+            "SharedMuffler",
+        ],
+        req(
+            "exhaust.silencers[].length",
+            Float,
+            Millimetre,
+            SIZE,
+            "Length",
+        ),
+    ),
+    only(
+        &["ExpansionChamber"],
+        req(
+            "exhaust.silencers[].area_ratio",
+            Float,
+            NONE,
+            Positive,
+            "Chamber to pipe area",
+        ),
+    ),
+    only(
+        &["ExpansionChamber"],
+        req(
+            "exhaust.silencers[].stages",
+            Integer,
+            NONE,
+            COUNT,
+            "Chambers in a row",
+        ),
+    ),
+    only(
+        &["Absorptive", "QuarterWaveStub", "Catalyst"],
+        req(
+            "exhaust.silencers[].diameter",
+            Float,
+            Millimetre,
+            SIZE,
+            "Diameter",
+        ),
+    ),
+    only(
+        &["Absorptive"],
+        req(
+            "exhaust.silencers[].packing_thickness",
+            Float,
+            Millimetre,
+            NotNegative,
+            "Packing",
+        ),
+    ),
+    // The simulator holds it to 0 to 1 itself.
+    only(
+        &["Absorptive"],
+        req(
+            "exhaust.silencers[].packing_absorption",
+            Float,
+            NONE,
+            NotNegative,
+            "Absorption",
+        ),
+    ),
+    only(
+        &["Catalyst"],
+        req(
+            "exhaust.silencers[].cells_per_square_inch",
+            Float,
+            NONE,
+            Positive,
+            "Cell density",
+        ),
+    ),
+    only(
+        &["Catalyst"],
+        req(
+            "exhaust.silencers[].open_area_ratio",
+            Float,
+            NONE,
+            Fraction,
+            "Open share of face",
+        ),
+    ),
+    only(
+        &["SharedMuffler"],
+        req(
+            "exhaust.silencers[].outlets",
+            Integer,
+            NONE,
+            COUNT,
+            "Ways out",
+        ),
+    ),
+];
+
+const SILENCER_WALL: &[Field] = &[
+    only(
+        &[
+            "Pipe",
+            "Helmholtz",
+            "ExpansionChamber",
+            "Absorptive",
+            "QuarterWaveStub",
+            "Catalyst",
+            "SharedMuffler",
+        ],
+        opt(
+            "exhaust.silencers[].wall_thickness",
+            Float,
+            Millimetre,
+            WALL,
+            "Wall thickness",
+        ),
+    ),
+    only(
+        &[
+            "Pipe",
+            "Helmholtz",
+            "ExpansionChamber",
+            "Absorptive",
+            "QuarterWaveStub",
+            "Catalyst",
+            "SharedMuffler",
+        ],
+        opt(
+            "exhaust.silencers[].wall_material",
+            Text,
+            NONE,
+            Any,
+            "Name of the wall's metal",
+        ),
+    ),
+];
+
+const TAILPIPE: &[Field] = &[table("exhaust.tailpipe", "Tailpipe")];
+
+const EXHAUST_END_AND_INTAKE: &[Field] = &[
+    opt(
+        "exhaust.tailpipe_flanged",
+        Bool,
+        NONE,
+        Any,
+        "Flanged outlet",
+    ),
+    opt("exhaust.cutout", Bool, NONE, Any, "Cutout fitted"),
+    opt(
+        "exhaust.mode",
+        Choice(&["muffled", "straight_pipe", "open_headers"]),
+        NONE,
+        Any,
+        "Exhaust mode",
+    ),
+    may_table("exhaust.turbine", "Turbine housing"),
+    req(
+        "exhaust.turbine.housing_ar",
+        Float,
+        NONE,
+        Positive,
+        "Housing A/R",
+    ),
+    req(
+        "exhaust.turbine.blade_count",
+        Integer,
+        NONE,
+        COUNT,
+        "Turbine blades",
+    ),
+    opt(
+        "exhaust.turbine.twin_scroll",
+        Bool,
+        NONE,
+        Any,
+        "Two volutes",
+    ),
+    table("intake", "Intake system; its pipes take no sections"),
+    req("intake.runners", List(None), NONE, Any, "Runners"),
+];
+
+const PLENUM_AND_THROTTLE: &[Field] = &[
+    // Nothing where each cylinder breathes through its own body.
+    req(
+        "intake.plenum_volume",
+        Float,
+        CubicCentimetre,
+        NotNegative,
+        "Plenum volume",
+    ),
+    table("intake.throttle", "Throttle"),
+    req(
+        "intake.throttle.type",
+        Choice(&["Single", "IndividualBodies"]),
+        NONE,
+        Any,
+        "Kind of throttle",
+    ),
+    req(
+        "intake.throttle.bore",
+        Float,
+        Millimetre,
+        Positive,
+        "Throttle bore",
+    ),
+];
+
+const AIRBOX: &[Field] = &[may_table("intake.airbox", "Airbox")];
+const SNORKEL: &[Field] = &[may_table("intake.snorkel", "Snorkel")];
+const FILTER_BOX: &[Field] = &[may_table("intake.filter_box", "Filter box")];
+const TUBE: &[Field] = &[may_table("intake.tube", "Tube from the filter box")];
+
+const INDUCTION: &[Field] = &[
+    opt(
+        "intake.trumpet_flanged",
+        Bool,
+        NONE,
+        Any,
+        "Flanged trumpets",
+    ),
+    table("induction", "Aspiration"),
+    req(
+        "induction.type",
+        Choice(&[
+            "NaturallyAspirated",
+            "Turbocharged",
+            "RootsSupercharged",
+            "CentrifugalSupercharged",
+        ]),
+        NONE,
+        Any,
+        "Kind of induction",
+    ),
+    only(
+        &["RootsSupercharged"],
+        req(
+            "induction.belt_ratio",
+            Float,
+            NONE,
+            Positive,
+            "Blower to crank speed",
+        ),
+    ),
+    only(
+        &["RootsSupercharged"],
+        req("induction.lobes", Integer, NONE, COUNT, "Rotor lobes"),
+    ),
+    only(
+        &["CentrifugalSupercharged"],
+        req(
+            "induction.gear_ratio",
+            Float,
+            NONE,
+            Positive,
+            "Impeller to crank speed",
+        ),
+    ),
+    only(
+        &["CentrifugalSupercharged"],
+        req(
+            "induction.order",
+            Float,
+            NONE,
+            NotNegative,
+            "Whine per crank turn",
+        ),
+    ),
+    only(
+        &[
+            "Turbocharged",
+            "RootsSupercharged",
+            "CentrifugalSupercharged",
+        ],
+        req("induction.level", Float, NONE, NotNegative, "Loudness"),
+    ),
+    only(
+        &["Turbocharged", "CentrifugalSupercharged"],
+        may_table("induction.blow_off", "Blow-off sound"),
+    ),
+    req(
+        "induction.blow_off.center_hz",
+        Float,
+        Hertz,
+        Positive,
+        "Pitch",
+    ),
+    req(
+        "induction.blow_off.level",
+        Float,
+        NONE,
+        NotNegative,
+        "Loudness",
+    ),
+    only(
+        &["Turbocharged"],
+        may_table("induction.wastegate", "Wastegate sound"),
+    ),
+    req(
+        "induction.wastegate.flutter_hz",
+        Float,
+        Hertz,
+        NotNegative,
+        "Flutter rate",
+    ),
+    req(
+        "induction.wastegate.rattle_hz",
+        Float,
+        Hertz,
+        NotNegative,
+        "Rattle pitch",
+    ),
+    req(
+        "induction.wastegate.level",
+        Float,
+        NONE,
+        NotNegative,
+        "Loudness",
+    ),
+    only(
+        &["Turbocharged"],
+        may_table("induction.hardware", "Turbocharger"),
+    ),
+    req(
+        "induction.hardware.frame",
+        Choice(&["Small", "Medium", "Large"]),
+        NONE,
+        Any,
+        "Frame",
+    ),
+    req(
+        "induction.hardware.inertia",
+        Float,
+        KilogramSquareMetre,
+        Positive,
+        "Shaft inertia",
+    ),
+    req(
+        "induction.hardware.mechanical_efficiency",
+        Float,
+        NONE,
+        Fraction,
+        "Shaft efficiency",
+    ),
+    req(
+        "induction.hardware.bearing",
+        Choice(&["Journal", "BallBearing"]),
+        NONE,
+        Any,
+        "Bearing",
+    ),
+    req(
+        "induction.hardware.charge_pipe_volume",
+        Float,
+        CubicCentimetre,
+        Positive,
+        "Charge pipe volume",
+    ),
+    opt(
+        "induction.hardware.second_bank",
+        Bool,
+        NONE,
+        Any,
+        "One turbo per bank",
+    ),
+    may_table("induction.hardware.wastegate", "Wastegate"),
+    req(
+        "induction.hardware.wastegate.fitment",
+        Choice(&["Internal", "External"]),
+        NONE,
+        Any,
+        "Fitment",
+    ),
+    req(
+        "induction.hardware.wastegate.max_flow_area",
+        Float,
+        SquareMillimetre,
+        Positive,
+        "Open area",
+    ),
+    req(
+        "induction.hardware.wastegate.spring_preload",
+        Float,
+        Pascal,
+        NotNegative,
+        "Cracks at",
+    ),
+    req(
+        "induction.hardware.wastegate.opening_span",
+        Float,
+        Pascal,
+        Positive,
+        "Opens fully over",
+    ),
+    may_table(
+        "induction.hardware.wastegate.boost_controller",
+        "Boost controller",
+    ),
+    req(
+        "induction.hardware.wastegate.boost_controller.target_pressure_ratio",
+        Float,
+        NONE,
+        Positive,
+        "Target pressure ratio",
+    ),
+    req(
+        "induction.hardware.wastegate.boost_controller.gain",
+        Float,
+        Pascal,
+        NotNegative,
+        "Gain per unit of ratio error",
+    ),
+    req(
+        "induction.hardware.wastegate.boost_controller.authority",
+        Float,
+        Pascal,
+        NotNegative,
+        "Largest threshold reduction",
+    ),
+    req(
+        "induction.hardware.wastegate.boost_controller.actuator_lag",
+        Float,
+        Second,
+        NotNegative,
+        "Actuator lag",
+    ),
+    may_table("induction.hardware.blow_off", "Blow-off valve"),
+    req(
+        "induction.hardware.blow_off.fitment",
+        Choice(&["Atmospheric", "Recirculating"]),
+        NONE,
+        Any,
+        "Fitment",
+    ),
+    req(
+        "induction.hardware.blow_off.max_flow_area",
+        Float,
+        SquareMillimetre,
+        Positive,
+        "Open area",
+    ),
+    req(
+        "induction.hardware.blow_off.spring_preload",
+        Float,
+        Pascal,
+        NotNegative,
+        "Cracks at",
+    ),
+    req(
+        "induction.hardware.blow_off.opening_span",
+        Float,
+        Pascal,
+        Positive,
+        "Opens fully over",
+    ),
+    may_table("mechanical", "Mechanical noise"),
+    opt(
+        "mechanical.float_rpm",
+        Float,
+        Rpm,
+        Positive,
+        "Valve float speed",
+    ),
+];
+
+const CAR: &[Field] = &[
+    table("acoustics", "Where the sound comes out"),
+    req(
+        "acoustics.tailpipes",
+        List(None),
+        Metre,
+        Any,
+        "Tailpipe ends",
+    ),
+    req(
+        "acoustics.tailpipes[]",
+        List(Some(3)),
+        Metre,
+        Any,
+        "Place of a tailpipe end",
+    ),
+    req("acoustics.tailpipes[][]", Float, Metre, Any, "Coordinate"),
+    req(
+        "acoustics.intake",
+        List(Some(3)),
+        Metre,
+        Any,
+        "Place of the intake",
+    ),
+    req("acoustics.intake[]", Float, Metre, Any, "Coordinate"),
+    req(
+        "acoustics.block",
+        List(Some(3)),
+        Metre,
+        Any,
+        "Place of the block",
+    ),
+    req("acoustics.block[]", Float, Metre, Any, "Coordinate"),
+    may_table("body", "Outline of the car"),
+    opt("body.length", Float, Metre, SIZE, "Length"),
+    opt("body.width", Float, Metre, Positive, "Width"),
+    opt("body.height", Float, Metre, Positive, "Height"),
+    opt(
+        "body.ground_clearance",
+        Float,
+        Metre,
+        NotNegative,
+        "Underside above road",
+    ),
+    opt(
+        "body.bonnet_height",
+        Float,
+        Metre,
+        Positive,
+        "Bonnet height",
+    ),
+    opt(
+        "body.boot_height",
+        Float,
+        Metre,
+        Positive,
+        "Boot lid height",
+    ),
+    opt("body.cabin_front", Float, Metre, Any, "Front of the cabin"),
+    opt("body.cabin_rear", Float, Metre, Any, "Rear of the cabin"),
+    opt("body.cabin_width", Float, Metre, Positive, "Cabin width"),
+    may_table("driveline", "Gearbox, road load and clutch"),
+    table("driveline.gearbox", "Gearbox"),
+    req(
+        "driveline.gearbox.ratios",
+        List(None),
+        NONE,
+        Positive,
+        "Gear ratios",
+    ),
+    req(
+        "driveline.gearbox.ratios[]",
+        Float,
+        NONE,
+        Positive,
+        "Gear ratio",
+    ),
+    req(
+        "driveline.gearbox.final_drive",
+        Float,
+        NONE,
+        Positive,
+        "Final drive",
+    ),
+    table("driveline.road_load", "Road load"),
+    req(
+        "driveline.road_load.vehicle_mass",
+        Float,
+        Kilogram,
+        Positive,
+        "Car mass",
+    ),
+    req(
+        "driveline.road_load.rolling_resistance",
+        Float,
+        NONE,
+        NotNegative,
+        "Rolling",
+    ),
+    req(
+        "driveline.road_load.drag_area",
+        Float,
+        SquareMetre,
+        NotNegative,
+        "Drag area",
+    ),
+    req(
+        "driveline.road_load.wheel_radius",
+        Float,
+        Millimetre,
+        Positive,
+        "Wheel radius",
+    ),
+    req(
+        "driveline.road_load.grade",
+        Float,
+        NONE,
+        Any,
+        "Road grade in radians",
+    ),
+    table("driveline.clutch", "Clutch"),
+    req(
+        "driveline.clutch.torque_capacity",
+        Float,
+        NewtonMetre,
+        NotNegative,
+        "Capacity",
+    ),
+    // The simulator holds it to 0 to 1 itself.
+    req(
+        "driveline.clutch.engagement",
+        Float,
+        NONE,
+        NotNegative,
+        "Pedal, 0 to 1",
+    ),
+];
+
+/// Every key, a struct of the file after the other.
+const PARTS: &[&[Field]] = &[
+    IDENTITY_AND_BLOCK,
+    CYLINDER,
+    lobe!("cylinder.cam_switch.intake_high", "Intake high lobe"),
+    lobe!("cylinder.cam_switch.exhaust_high", "Exhaust high lobe"),
+    PISTON_RINGS_TO_EXHAUST,
+    pipe_start!("exhaust.primaries[]"),
+    sections!("exhaust.primaries[].sections"),
+    wall!("exhaust.primaries[]"),
+    COLLECTOR,
+    wall!("exhaust.collector"),
+    SECONDARY,
+    pipe_start!("exhaust.secondary[]"),
+    sections!("exhaust.secondary[].sections"),
+    wall!("exhaust.secondary[]"),
+    CROSSOVER_AND_SILENCERS,
+    sections!("exhaust.silencers[].sections"),
+    SILENCER_BODY,
+    tube!("exhaust.silencers[].inlet", "Inlet tube"),
+    tube!("exhaust.silencers[].outlet", "Outlet tube"),
+    SILENCER_WALL,
+    TAILPIPE,
+    pipe_start!("exhaust.tailpipe"),
+    sections!("exhaust.tailpipe.sections"),
+    wall!("exhaust.tailpipe"),
+    EXHAUST_END_AND_INTAKE,
+    pipe_start!("intake.runners[]"),
+    sections!("intake.runners[].sections"),
+    wall!("intake.runners[]"),
+    PLENUM_AND_THROTTLE,
+    AIRBOX,
+    pipe_start!("intake.airbox"),
+    sections!("intake.airbox.sections"),
+    wall!("intake.airbox"),
+    SNORKEL,
+    pipe_start!("intake.snorkel"),
+    sections!("intake.snorkel.sections"),
+    wall!("intake.snorkel"),
+    FILTER_BOX,
+    pipe_start!("intake.filter_box"),
+    sections!("intake.filter_box.sections"),
+    wall!("intake.filter_box"),
+    TUBE,
+    pipe_start!("intake.tube"),
+    sections!("intake.tube.sections"),
+    wall!("intake.tube"),
+    INDUCTION,
+    valve_voice!("mechanical.intake_valve", "Intake valve seating"),
+    valve_voice!("mechanical.exhaust_valve", "Exhaust valve seating"),
+    voice!("mechanical.piston_slap", "Piston slap"),
+    voice!("mechanical.injector", "Injectors"),
+    voice!("mechanical.timing_chain", "Timing chain"),
+    voice!("mechanical.gear_whine", "Gear whine"),
+    voice!("mechanical.accessory", "Accessory drive"),
+    CAR,
+];
 
 /// The entry for `path`. `sibling` gives the text of another key of the same
 /// table, for entries that belong only to one `type`.
