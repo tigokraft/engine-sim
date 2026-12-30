@@ -99,6 +99,8 @@ pub enum Range {
     /// From zero to at most this: a position along a pipe, which may be at
     /// its start and is a length the solver allocates for.
     ZeroUpTo(f64),
+    /// From the first to the second, both allowed.
+    Between(f64, f64),
 }
 
 /// One key of a file.

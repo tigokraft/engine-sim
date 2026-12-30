@@ -276,6 +276,28 @@ mod engine {
         assert!(mass > 0.0 && ratio > 1.5, "volume ratio {ratio:.2}");
     }
 
+    /// A pipe of a micrometre asks for steps so short that a sample would never
+    /// come. On a thread, so that a missing cap fails and does not hang.
+    #[test]
+    #[ignore = "piece: limits"]
+    fn a_sample_that_takes_too_many_substeps_is_an_error() {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut preset = EnginePreset::inline_four();
+            preset.exhaust.tailpipe.length = 1e-6;
+            let mut block = preset.block(Environment::default());
+            block.prime_ring(3_000.0);
+            let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
+            exhaust.set_cycle_hz(3_000.0 / 120.0);
+            let mut flow = vec![0.0; exhaust.mouths()];
+            done.send(exhaust.next_sample(&mut flow))
+        });
+        let result = result
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the sample ends");
+        assert_eq!(result, Err(DuctError::TooManySubsteps));
+    }
+
     #[test]
     fn output_does_not_depend_on_the_thread_count() {
         let block = warmed(3_000.0);

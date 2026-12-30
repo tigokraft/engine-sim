@@ -221,6 +221,7 @@ impl Found {
             Range::NotNegative => (x >= 0.0, "0 or more".to_string()),
             Range::Fraction => (x > 0.0 && x <= 1.0, "above 0, at most 1".to_string()),
             Range::UpTo(high) => (x > 0.0 && x <= high, format!("above 0, at most {high}")),
+            Range::Between(..) => todo!("piece: limits"),
             Range::ZeroUpTo(high) => (x >= 0.0 && x <= high, format!("from 0 to {high}")),
         };
         if !(x.is_finite() && holds) {
