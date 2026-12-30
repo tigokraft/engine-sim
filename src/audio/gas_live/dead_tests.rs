@@ -35,7 +35,7 @@ fn a_solver_that_cannot_step_its_exhaust_is_dead_and_let_go() {
     let (done, ended) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut preset = EnginePreset::inline_four();
-        preset.exhaust.tailpipe.length = 1e-6;
+        preset.exhaust.tailpipe.length = 1e-7;
         let mut block = preset.block(Environment::default());
         block.prime_ring(3_000.0);
         let (mut feed, _tap) = start(&block, 48_000.0, &LiveOptions::default()).expect("a solver");

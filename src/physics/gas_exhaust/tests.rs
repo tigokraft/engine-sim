@@ -276,7 +276,7 @@ mod engine {
         assert!(mass > 0.0 && ratio > 1.5, "volume ratio {ratio:.2}");
     }
 
-    /// A pipe of a micrometre asks for steps so short that a sample would never
+    /// A pipe of a tenth of a micrometre asks for steps so short that a sample would never
     /// come. The first is there after a few steps, with the filter still empty.
     /// On a thread, so that a missing cap fails and does not hang.
     #[test]
@@ -284,7 +284,7 @@ mod engine {
         let (done, result) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut preset = EnginePreset::inline_four();
-            preset.exhaust.tailpipe.length = 1e-6;
+            preset.exhaust.tailpipe.length = 1e-7;
             let mut block = preset.block(Environment::default());
             block.prime_ring(3_000.0);
             let mut exhaust = GasExhaust::new(&block, RATE, coarse(), false);
