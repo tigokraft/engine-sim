@@ -167,6 +167,25 @@ impl EngineList {
         Command::LoadEngine(engine)
     }
 
+    /// A name for a copy of the engine called `name` that no listed engine
+    /// has: `My <name>` for a shipped one, then with ` (2)`, ` (3)` and on.
+    fn copy_name(&self, name: &str, shipped: bool) -> String {
+        let stem = unnumbered(name);
+        let base = if shipped {
+            format!("My {stem}")
+        } else {
+            stem.to_string()
+        };
+        let taken = |name: &str| self.entries.iter().any(|entry| entry.name == name);
+        let mut name = base.clone();
+        let mut number = 1;
+        while taken(&name) {
+            number += 1;
+            name = format!("{base} ({number})");
+        }
+        name
+    }
+
     /// The bench's picker, showing the running engine. Returns the file picked.
     pub fn bench_picker(&mut self, ui: &mut Ui, running: &str) -> Option<PathBuf> {
         let current = self.running(running).map(Path::to_path_buf);
@@ -232,6 +251,14 @@ impl EngineList {
     }
 }
 
+/// `name` without a ` (n)` at its end, such as a copy is given.
+fn unnumbered(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(stem, _)| stem)
+}
+
 /// The folder the user's own engines are saved in, or why there is none: a
 /// copy saved among the program's files would be taken for a shipped one, or
 /// write over it. A `source` folder that cannot be found protects nothing.
@@ -289,6 +316,8 @@ pub struct EngineTab {
     rows_of: Option<String>,
     /// The name typed for a copy.
     name: String,
+    /// The name put there, to tell whether anything was typed over it.
+    proposed: String,
     /// What the last action has to say, if it failed.
     message: Option<String>,
     asking: Option<Next>,
@@ -333,10 +362,17 @@ impl EngineTab {
                 self.editor = Some(editor);
                 self.message = None;
                 self.remake_rows();
-                self.name = format!("My {}", self.engine_name());
+                self.propose_name(list);
             }
             Err(why) => self.message = Some(why),
         }
+    }
+
+    /// Puts a name for a copy of the open file in the field.
+    fn propose_name(&mut self, list: &EngineList) {
+        let shipped = self.editor.as_ref().is_some_and(|e| e.shipped);
+        self.proposed = list.copy_name(&self.engine_name(), shipped);
+        self.name.clone_from(&self.proposed);
     }
 
     /// The engine's name in the open file, else the file's.
@@ -377,7 +413,12 @@ impl EngineTab {
             return false;
         };
         let saved = editor.save_as(self.name.trim(), own, &list.shipped);
-        self.saved(saved.map(|_| ()), list)
+        let done = self.saved(saved.map(|_| ()), list);
+        if done {
+            self.remake_rows();
+            self.propose_name(list);
+        }
+        done
     }
 
     /// Reports a save. Whether it was one.

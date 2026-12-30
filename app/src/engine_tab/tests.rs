@@ -188,3 +188,53 @@ fn the_engine_running_at_startup_is_not_loaded_again() {
     list.running_at_start(&first);
     assert!(list.load(&first).expect("a file").is_none());
 }
+
+/// The name the tab proposes for a copy of the file at `path`.
+fn proposed(window: &mut Shown, path: &Path) -> String {
+    let state = window.state_mut();
+    state.list.refresh();
+    state.tab.open(path, &state.list);
+    window.run();
+    window.state().tab.name.clone()
+}
+
+/// Wrong version: every file is proposed as `My <name>`, a second copy
+/// stacks a number on the first one's, or any digits at the end are cut.
+#[test]
+fn a_copy_is_proposed_under_a_name_that_is_free() {
+    let folder = Folder::new();
+    let shipped = folder.shipped("x.toml", "X");
+    let porsche = folder.shipped("p.toml", "911");
+    let bracket = folder.shipped("v.toml", "Alpha (V8)");
+    let mut window = window(folder.list(), "none");
+    assert_eq!(proposed(&mut window, &shipped), "My X");
+    assert_eq!(proposed(&mut window, &porsche), "My 911");
+    assert_eq!(proposed(&mut window, &bracket), "My Alpha (V8)");
+
+    let own = folder.own("x.toml", "My X");
+    assert_eq!(proposed(&mut window, &shipped), "My X (2)");
+    assert_eq!(proposed(&mut window, &own), "My X (2)");
+}
+
+#[test]
+fn a_second_save_as_does_not_stack_numbers() {
+    let folder = Folder::new();
+    let own = folder.own("x.toml", "X");
+    let mut window = window(folder.list(), "none");
+    assert_eq!(proposed(&mut window, &own), "X (2)");
+    click(&mut window, "Save As");
+    assert_eq!(window.state().tab.name, "X (3)");
+    click(&mut window, "Save As");
+    assert_eq!(window.state().tab.name, "X (4)");
+    let names: Vec<&str> = window
+        .state()
+        .list
+        .entries
+        .iter()
+        .map(|e| &*e.name)
+        .collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for name in ["X", "X (2)", "X (3)"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+}
