@@ -1,10 +1,14 @@
 # Working agreement
 
-Rust real-time engine simulator: a 0D thermodynamic solver whose output is
-synthesised into audio. `src/physics` solves the cycle, `src/audio` turns it into
+Rust real-time engine simulator: it solves the cylinders for pressure and
+temperature and the gas in the intake and exhaust pipes, and turns the result into
+sound. `src/physics` solves the cycle, `src/audio` turns it into
 sound, `src/ui` draws it, `src/bench` holds the engine catalogue.
 
 What is still wanted and what is known to be missing is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+Before touching `src/audio`, diagnose by rendering and measuring, never by reading
+the code alone (KB: `convention-sound-work-diagnose-by-rendering-never-by-reading`).
 
 ## Aim and rules
 
