@@ -464,11 +464,37 @@ fn column<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R
 fn name_column(ui: &mut egui::Ui, row: &Row, columns: Columns) -> egui::Id {
     let width = columns.label_end - ui.cursor().left();
     column(ui, width, |ui| {
-        let label = Label::new(&row.name.label)
-            .truncate()
-            .show_tooltip_when_elided(false);
-        ui.add(label).on_hover_text(explained(row)).id
+        let full = &row.name.label;
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text = shortened(full, |text| {
+            let line =
+                ui.painter()
+                    .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE);
+            line.size().x <= width
+        });
+        let label = Label::new(text).truncate().show_tooltip_when_elided(false);
+        let id = ui.add(label).on_hover_text(explained(row)).id;
+        // A screen reader has no column to fit the name into.
+        ui.ctx()
+            .accesskit_node_builder(id, |node| node.set_value(full.as_str()));
+        id
     })
+}
+
+/// `label`, or as much of its end as `fits`: the tables it starts with are
+/// shared by the rows around it, its end is what tells them apart.
+fn shortened(label: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(label) {
+        return label.to_string();
+    }
+    let mut short = label.to_string();
+    for (at, comma) in label.match_indices(", ") {
+        short = format!("\u{2026}{}", &label[at + comma.len()..]);
+        if fits(&short) {
+            break;
+        }
+    }
+    short
 }
 
 /// The schema's whole text for the row, and its key in the file.

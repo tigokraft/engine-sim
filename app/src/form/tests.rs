@@ -384,3 +384,20 @@ fn a_problem_line_names_the_value_and_its_key() {
     );
     window.get_by_role_and_label(Role::Label, "whole file: too tight");
 }
+
+/// Wrong version: a long name is cut at its end, so that the rows of one
+/// table all read the same.
+#[test]
+fn a_long_name_is_shortened_from_its_start() {
+    let fits = |text: &str| text.chars().count() <= 24;
+    assert_eq!(shortened("Clutch, capacity", fits), "Clutch, capacity");
+    assert_eq!(
+        shortened("Turbocharger, wastegate, open area", fits),
+        "\u{2026}wastegate, open area"
+    );
+    // Nothing shorter is left; the column cuts its end.
+    assert_eq!(
+        shortened("Turbocharger, gain per unit of ratio error", fits),
+        "\u{2026}gain per unit of ratio error"
+    );
+}
