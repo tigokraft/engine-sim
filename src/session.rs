@@ -474,16 +474,18 @@ fn at_full_load(
         && active_cut == LimiterCut::None
 }
 
-/// Counts a frame that turned the crank by `turned_deg` into `held_deg`, and
-/// says whether it belongs on the live torque curve: full load has then held
-/// for [`SETTLE_DEG`]. A frame short of full load starts the count again.
+/// Says whether this frame belongs on the live torque curve, then counts the
+/// `turned_deg` it turns the crank into `held_deg`. Its torque was read before
+/// the turn, so full load must have held for [`SETTLE_DEG`] before this frame.
+/// A frame short of full load starts the count again.
 fn records_torque(held_deg: &mut f64, full_load: bool, turned_deg: f64) -> bool {
+    let settled = full_load && *held_deg >= SETTLE_DEG;
     *held_deg = if full_load {
         *held_deg + turned_deg
     } else {
         0.0
     };
-    *held_deg >= SETTLE_DEG
+    settled
 }
 
 /// Tells the rig's gas solver whether it is wanted.
@@ -1062,12 +1064,17 @@ mod tests {
 
         let mut held = 0.0;
         assert!(!records_torque(&mut held, true, 719.0));
-        assert!(records_torque(&mut held, true, 1.0));
+        assert!(!records_torque(&mut held, true, 1.0));
+        assert!(
+            records_torque(&mut held, true, 1.0),
+            "a whole cycle lies behind this frame"
+        );
         assert!(!records_torque(&mut held, false, 10.0));
         assert!(
-            !records_torque(&mut held, true, 719.0),
+            !records_torque(&mut held, true, 720.0),
             "the count did not start again"
         );
+        assert!(records_torque(&mut held, true, 1.0));
     }
 
     /// A rig with no audio, started as the dashboard starts it and idling.
