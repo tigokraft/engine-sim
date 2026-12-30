@@ -717,13 +717,7 @@ fn loads(file: &Value) -> Result<(), toml::de::Error> {
 
 /// Takes each key under `value` out of `file` once for its entry, and holds
 /// `required` against whether the file then still loads.
-fn leave_out(
-    file: &Value,
-    value: &Value,
-    path: &Path,
-    sibling: Option<&toml::Table>,
-    seen: &mut BTreeSet<usize>,
-) {
+fn leave_out(file: &Value, value: &Value, path: &Path, seen: &mut BTreeSet<usize>) {
     if excepted(&path.pattern()) {
         return;
     }
@@ -749,12 +743,12 @@ fn leave_out(
                         );
                     }
                 }
-                leave_out(file, inner, &path, Some(table), seen);
+                leave_out(file, inner, &path, seen);
             }
         }
         Value::Array(list) => {
             for (i, inner) in list.iter().enumerate() {
-                leave_out(file, inner, &path.index(i), sibling, seen);
+                leave_out(file, inner, &path.index(i), seen);
             }
         }
         _ => {}
@@ -768,7 +762,7 @@ fn a_key_is_required_exactly_when_the_simulator_will_not_load_without_it() {
     for file in files() {
         let value = Value::try_from(&file).expect("it serializes");
         loads(&value).expect("the whole file loads");
-        leave_out(&value, &value, &Path::root(), None, &mut seen);
+        leave_out(&value, &value, &Path::root(), &mut seen);
     }
     for (i, entry) in FIELDS.iter().enumerate() {
         assert!(
