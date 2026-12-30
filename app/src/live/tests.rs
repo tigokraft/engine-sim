@@ -27,7 +27,6 @@ fn only_unsaved_changes_in_a_real_window_ask() {
 }
 
 #[test]
-#[ignore = "piece: window"]
 fn a_released_pedal_is_told_to_an_engine_that_may_have_kept_its_own() {
     let mut pedal = Pedal::default();
     assert_eq!(pedal.next(0.7), Some(Command::SetThrottle(0.7)));
