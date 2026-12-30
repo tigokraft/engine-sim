@@ -662,7 +662,6 @@ fn upper(range: Range) -> Option<f64> {
 }
 
 #[test]
-#[ignore = "piece: limits"]
 fn every_size_is_bounded() {
     let capped = |field: &Field| upper(field.range).is_some_and(|most| most <= 100.0);
     for field in FIELDS {

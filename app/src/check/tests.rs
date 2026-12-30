@@ -145,7 +145,6 @@ fn takes(range: Range, x: f64) -> bool {
 }
 
 #[test]
-#[ignore = "piece: limits"]
 fn a_range_between_two_values_takes_both_and_nothing_outside() {
     let range = Range::Between(2.0, 5.0);
     for x in [2.0, 3.5, 5.0] {
@@ -179,7 +178,6 @@ fn engine_of(bore: f64, stroke: f64, valve: f64) -> String {
 
 /// Ranges drawn round car engines alone would refuse one of these.
 #[test]
-#[ignore = "piece: limits"]
 fn a_model_engine_and_a_ship_diesel_pass() {
     for (bore, stroke, valve) in [(0.006, 0.0057, 0.002), (0.96, 3.5, 0.4)] {
         let report = check(&engine_of(bore, stroke, valve));
@@ -190,7 +188,6 @@ fn a_model_engine_and_a_ship_diesel_pass() {
 
 /// Every one of these once hung or killed the simulator.
 #[test]
-#[ignore = "piece: limits"]
 fn a_value_that_would_hang_the_simulator_is_refused_at_its_own_key() {
     let silencers = &fixture("silencers.toml");
     for (text, from, to, key) in [
@@ -252,7 +249,6 @@ fn a_value_that_would_hang_the_simulator_is_refused_at_its_own_key() {
 }
 
 #[test]
-#[ignore = "piece: limits"]
 fn a_wall_as_thick_as_the_simulator_refuses_is_refused_at_its_key() {
     let wall = |t| {
         check(&edited(
@@ -268,7 +264,6 @@ fn a_wall_as_thick_as_the_simulator_refuses_is_refused_at_its_key() {
 }
 
 #[test]
-#[ignore = "piece: limits"]
 fn packing_may_be_absent_and_as_deep_as_half_a_metre() {
     let silencers = fixture("silencers.toml");
     let packed = |t| {
@@ -284,7 +279,6 @@ fn packing_may_be_absent_and_as_deep_as_half_a_metre() {
 }
 
 #[test]
-#[ignore = "piece: limits"]
 fn the_solvers_fixtures_pass() {
     let mut seen = 0;
     for entry in std::fs::read_dir(FIXTURES).expect("the fixtures") {

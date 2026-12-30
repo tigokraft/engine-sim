@@ -217,11 +217,13 @@ impl Found {
         let (holds, bounds) = match range {
             Range::Any => (true, "finite".to_string()),
             Range::Positive => (x > 0.0, "above 0".to_string()),
-            Range::Above(low) => (x > low, format!("above {low}")),
+            Range::Above(low, high) => {
+                (x > low && x <= high, format!("above {low}, at most {high}"))
+            }
             Range::NotNegative => (x >= 0.0, "0 or more".to_string()),
             Range::Fraction => (x > 0.0 && x <= 1.0, "above 0, at most 1".to_string()),
             Range::UpTo(high) => (x > 0.0 && x <= high, format!("above 0, at most {high}")),
-            Range::Between(..) => todo!("piece: limits"),
+            Range::Between(low, high) => (x >= low && x <= high, format!("from {low} to {high}")),
             Range::ZeroUpTo(high) => (x >= 0.0 && x <= high, format!("from 0 to {high}")),
         };
         if !(x.is_finite() && holds) {

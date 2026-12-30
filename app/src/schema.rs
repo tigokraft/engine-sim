@@ -88,8 +88,9 @@ pub enum Range {
     Any,
     /// Above zero.
     Positive,
-    /// Above this, for a ratio that means nothing at or below it.
-    Above(f64),
+    /// Above the first, for a ratio that means nothing at or below it, and at
+    /// most the second.
+    Above(f64, f64),
     NotNegative,
     /// Above zero and at most one.
     Fraction,
@@ -214,7 +215,7 @@ const fn may_table(pattern: &'static str, help: &'static str) -> Field {
 }
 
 use Kind::{Bool, Choice, Float, Integer, List, Text};
-use Range::{Above, Any, Fraction, NotNegative, Positive, UpTo, ZeroUpTo};
+use Range::{Above, Any, Between, Fraction, NotNegative, Positive, UpTo, ZeroUpTo};
 use Unit::{
     CubicCentimetre, Degree, DegreePerSecond, Hertz, JoulePerKilogram, Kelvin, Kilogram,
     KilogramSquareMetre, Metre, Millimetre, NewtonMetre, Pascal, Rpm, Second, SquareMetre,
@@ -223,20 +224,38 @@ use Unit::{
 
 const NONE: Unit = Unit::None;
 
-/// A pipe's cells are its length over the cell size, and its audio delay lines
-/// are as long as its sizes say, neither with a cap. So whatever sets a length
-/// (a length, a diameter, a radius, a volume or area of a side branch) is held
-/// to 100 in the file's units, far beyond any car.
+/// A size no pipe's length follows from, in metres: far beyond any engine.
 const SIZE: Range = UpTo(100.0);
+
+/// A pipe's length: from a model engine's stub to one run of a ship's exhaust.
+/// A pipe's cells are its length over the cell size, and its audio delay lines
+/// are as long as its sizes say, neither with a cap. It is solved in two cells
+/// at least, so a very short one asks for very short steps.
+const LENGTH: Range = Between(0.001, 50.0);
+
+/// A pipe's or valve's diameter: from a model engine's to a ship's.
+const DIAMETER: Range = Between(0.001, 3.0);
+
+/// A chamber's volume. A small one empties in a very short step.
+const VOLUME: Range = Between(1e-6, 100.0);
+
+/// Packing is solved in rings of 20 mm, so its depth sets how many there are.
+const PACKING: Range = ZeroUpTo(0.5);
+
+/// Metres from the middle of the car. The listener hears at most 40 m away.
+const PLACE: Range = Between(-20.0, 20.0);
 
 /// A count the solver or the voices repeat something for, held so that a typed
 /// slip cannot ask for millions.
 const COUNT: Range = UpTo(100.0);
 
-/// The simulator refuses a wall this thick or thicker.
-const WALL: Range = UpTo(0.05);
+/// The simulator refuses a wall of 0.05 m or more.
+const WALL: Range = UpTo(0.049);
 
-/// A cylinder's number or bank is a byte in the file's type.
+/// The banks the simulator has exhausts for, numbered from 0.
+const BANK: Range = ZeroUpTo(3.0);
+
+/// A cylinder's number is a byte in the file's type.
 const BYTE: f64 = 255.0;
 
 const SECTION_TYPES: &[&str] = &["Straight", "Cone", "Bend"];
@@ -255,7 +274,13 @@ macro_rules! sections {
             ),
             only(
                 &["Straight", "Cone"],
-                req(concat!($at, "[].length"), Float, Millimetre, SIZE, "Length"),
+                req(
+                    concat!($at, "[].length"),
+                    Float,
+                    Millimetre,
+                    LENGTH,
+                    "Length",
+                ),
             ),
             only(
                 &["Straight", "Bend"],
@@ -263,7 +288,7 @@ macro_rules! sections {
                     concat!($at, "[].diameter"),
                     Float,
                     Millimetre,
-                    SIZE,
+                    DIAMETER,
                     "Inner diameter",
                 ),
             ),
@@ -273,7 +298,7 @@ macro_rules! sections {
                     concat!($at, "[].diameter_in"),
                     Float,
                     Millimetre,
-                    SIZE,
+                    DIAMETER,
                     "Inlet diameter",
                 ),
             ),
@@ -283,7 +308,7 @@ macro_rules! sections {
                     concat!($at, "[].diameter_out"),
                     Float,
                     Millimetre,
-                    SIZE,
+                    DIAMETER,
                     "Outlet diameter",
                 ),
             ),
@@ -293,7 +318,7 @@ macro_rules! sections {
                     concat!($at, "[].radius"),
                     Float,
                     Millimetre,
-                    SIZE,
+                    UpTo(10.0),
                     "Centreline radius",
                 ),
             ),
@@ -303,7 +328,7 @@ macro_rules! sections {
                     concat!($at, "[].angle_deg"),
                     Float,
                     Degree,
-                    Any,
+                    ZeroUpTo(180.0),
                     "Angle turned",
                 ),
             ),
@@ -329,21 +354,21 @@ macro_rules! pipe_start {
                 concat!($at, ".length"),
                 Float,
                 Millimetre,
-                SIZE,
+                LENGTH,
                 "Length of a straight tube",
             ),
             opt(
                 concat!($at, ".diameter"),
                 Float,
                 Millimetre,
-                SIZE,
+                DIAMETER,
                 "Diameter of a straight tube",
             ),
             req(
                 concat!($at, ".temperature"),
                 Float,
                 Kelvin,
-                Positive,
+                Between(200.0, 2000.0),
                 "Wall temperature",
             ),
             opt(
@@ -388,21 +413,21 @@ macro_rules! tube {
                 concat!($at, ".length"),
                 Float,
                 Millimetre,
-                SIZE,
+                LENGTH,
                 "Tube length",
             ),
             req(
                 concat!($at, ".diameter"),
                 Float,
                 Millimetre,
-                SIZE,
+                DIAMETER,
                 "Tube diameter",
             ),
             opt(
                 concat!($at, ".packing_thickness"),
                 Float,
                 Millimetre,
-                NotNegative,
+                PACKING,
                 "Packing round the tube",
             ),
         ]
@@ -506,7 +531,7 @@ const IDENTITY_AND_BLOCK: &[Field] = &[
         Positive,
         "Rotating inertia",
     ),
-    req("block.redline", Float, Rpm, Positive, "Limiter speed"),
+    req("block.redline", Float, Rpm, UpTo(60_000.0), "Limiter speed"),
     req("block.idle", Float, Rpm, Positive, "Idle speed"),
     req(
         "block.load",
@@ -558,8 +583,20 @@ const IDENTITY_AND_BLOCK: &[Field] = &[
 
 const CYLINDER: &[Field] = &[
     table("cylinder", "One cylinder and its valves"),
-    req("cylinder.bore", Float, Millimetre, Positive, "Bore"),
-    req("cylinder.stroke", Float, Millimetre, Positive, "Stroke"),
+    req(
+        "cylinder.bore",
+        Float,
+        Millimetre,
+        Between(0.005, 1.2),
+        "Bore",
+    ),
+    req(
+        "cylinder.stroke",
+        Float,
+        Millimetre,
+        Between(0.004, 5.0),
+        "Stroke",
+    ),
     req(
         "cylinder.rod_length",
         Float,
@@ -571,7 +608,7 @@ const CYLINDER: &[Field] = &[
         "cylinder.compression_ratio",
         Float,
         NONE,
-        Above(1.0),
+        Above(1.0, 100.0),
         "Compression ratio",
     ),
     req(
@@ -599,7 +636,7 @@ const CYLINDER: &[Field] = &[
         "cylinder.intake_diameter",
         Float,
         Millimetre,
-        SIZE,
+        DIAMETER,
         "Intake valve diameter",
     ),
     opt(
@@ -641,7 +678,7 @@ const CYLINDER: &[Field] = &[
         "cylinder.exhaust_diameter",
         Float,
         Millimetre,
-        SIZE,
+        DIAMETER,
         "Exhaust valve diameter",
     ),
     opt(
@@ -1081,16 +1118,10 @@ const PISTON_RINGS_TO_EXHAUST: &[Field] = &[
         "firing.banks",
         List(None),
         NONE,
-        ZeroUpTo(BYTE),
+        BANK,
         "Bank of each cylinder",
     ),
-    req(
-        "firing.banks[]",
-        Integer,
-        NONE,
-        ZeroUpTo(BYTE),
-        "Bank, from 0",
-    ),
+    req("firing.banks[]", Integer, NONE, BANK, "Bank, from 0"),
     table("exhaust", "Exhaust system"),
     req("exhaust.primaries", List(None), NONE, Any, "Primary pipes"),
 ];
@@ -1108,14 +1139,14 @@ const COLLECTOR: &[Field] = &[
         "exhaust.collector.outlet_diameter",
         Float,
         Millimetre,
-        SIZE,
+        DIAMETER,
         "Outlet diameter",
     ),
     req(
         "exhaust.collector.taper_length",
         Float,
         Millimetre,
-        SIZE,
+        LENGTH,
         "Taper length",
     ),
 ];
@@ -1143,7 +1174,7 @@ const CROSSOVER_AND_SILENCERS: &[Field] = &[
             "exhaust.crossover.position",
             Float,
             Millimetre,
-            ZeroUpTo(100.0),
+            ZeroUpTo(50.0),
             "Distance along",
         ),
     ),
@@ -1153,7 +1184,7 @@ const CROSSOVER_AND_SILENCERS: &[Field] = &[
             "exhaust.crossover.window_area",
             Float,
             SquareMillimetre,
-            SIZE,
+            UpTo(0.1),
             "Opening area",
         ),
     ),
@@ -1163,7 +1194,7 @@ const CROSSOVER_AND_SILENCERS: &[Field] = &[
             "exhaust.crossover.diameter",
             Float,
             Millimetre,
-            SIZE,
+            DIAMETER,
             "Link diameter",
         ),
     ),
@@ -1219,7 +1250,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].chamber_volume",
             Float,
             CubicCentimetre,
-            SIZE,
+            VOLUME,
             "Cavity",
         ),
     ),
@@ -1229,7 +1260,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].neck_diameter",
             Float,
             Millimetre,
-            SIZE,
+            DIAMETER,
             "Neck diameter",
         ),
     ),
@@ -1239,7 +1270,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].neck_length",
             Float,
             Millimetre,
-            SIZE,
+            LENGTH,
             "Neck length",
         ),
     ),
@@ -1263,7 +1294,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].volume",
             Float,
             CubicCentimetre,
-            Positive,
+            VOLUME,
             "Shell volume",
         ),
     ),
@@ -1279,7 +1310,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].length",
             Float,
             Millimetre,
-            SIZE,
+            LENGTH,
             "Length",
         ),
     ),
@@ -1299,7 +1330,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].stages",
             Integer,
             NONE,
-            COUNT,
+            Between(1.0, 10.0),
             "Chambers in a row",
         ),
     ),
@@ -1309,7 +1340,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].diameter",
             Float,
             Millimetre,
-            SIZE,
+            DIAMETER,
             "Diameter",
         ),
     ),
@@ -1319,7 +1350,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].packing_thickness",
             Float,
             Millimetre,
-            NotNegative,
+            PACKING,
             "Packing",
         ),
     ),
@@ -1360,7 +1391,7 @@ const SILENCER_BODY: &[Field] = &[
             "exhaust.silencers[].outlets",
             Integer,
             NONE,
-            COUNT,
+            Between(1.0, 4.0),
             "Ways out",
         ),
     ),
@@ -1470,7 +1501,7 @@ const PLENUM_AND_THROTTLE: &[Field] = &[
         "intake.throttle.bore",
         Float,
         Millimetre,
-        Positive,
+        DIAMETER,
         "Throttle bore",
     ),
 ];
@@ -1748,7 +1779,7 @@ const CAR: &[Field] = &[
         Any,
         "Place of a tailpipe end",
     ),
-    req("acoustics.tailpipes[][]", Float, Metre, Any, "Coordinate"),
+    req("acoustics.tailpipes[][]", Float, Metre, PLACE, "Coordinate"),
     req(
         "acoustics.intake",
         List(Some(3)),
@@ -1756,7 +1787,7 @@ const CAR: &[Field] = &[
         Any,
         "Place of the intake",
     ),
-    req("acoustics.intake[]", Float, Metre, Any, "Coordinate"),
+    req("acoustics.intake[]", Float, Metre, PLACE, "Coordinate"),
     req(
         "acoustics.block",
         List(Some(3)),
@@ -1764,7 +1795,7 @@ const CAR: &[Field] = &[
         Any,
         "Place of the block",
     ),
-    req("acoustics.block[]", Float, Metre, Any, "Coordinate"),
+    req("acoustics.block[]", Float, Metre, PLACE, "Coordinate"),
     may_table("body", "Outline of the car"),
     opt("body.length", Float, Metre, SIZE, "Length"),
     opt("body.width", Float, Metre, Positive, "Width"),
