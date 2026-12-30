@@ -295,7 +295,6 @@ fn the_solvers_fixtures_pass() {
 /// Two valves of 35 mm need a bore of 49.5 mm. Comparing one valve, or the
 /// diameters' sum, would put the edge at 35 or 70.
 #[test]
-#[ignore = "piece: limits"]
 fn valves_that_do_not_fit_in_the_bore_are_refused_at_their_diameter() {
     let bore = |bore| check(&edited("bore = 0.092", &format!("bore = {bore}")));
     assert_eq!(bore(0.0496).problems, []);

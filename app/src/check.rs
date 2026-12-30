@@ -33,6 +33,10 @@ pub fn check(text: &str) -> Report {
     // Text that is not TOML has no keys to walk; the simulator says why.
     if let Ok(file) = text.parse::<DocumentMut>() {
         found.table(&Path::root(), &entries(file.as_table()));
+        // Not where a size was wrong already: it would be said twice.
+        if found.problems.is_empty() {
+            found.valves(&file);
+        }
     }
     let Found {
         mut problems,
@@ -210,6 +214,35 @@ impl Found {
             }
             (Kind::Table, Node::Table(keys)) => self.table(path, keys),
             (kind, _) => self.problem(path, wanted(kind)),
+        }
+    }
+
+    /// The valves of each kind against the bore they open into. Wider ones
+    /// take the simulator ever more steps to empty the cylinder through.
+    fn valves(&mut self, file: &DocumentMut) {
+        let number = |key: &str| {
+            let item = file.get("cylinder")?.get(key)?;
+            item.as_float().or(item.as_integer().map(|n| n as f64))
+        };
+        let Some(bore) = number("bore") else { return };
+        for kind in ["intake", "exhaust"] {
+            let key = format!("{kind}_diameter");
+            let Some(diameter) = number(&key) else {
+                continue;
+            };
+            let count = number(&format!("{kind}_valves")).unwrap_or(1.0);
+            if count * diameter * diameter <= bore * bore {
+                continue;
+            }
+            // Rounded down, so that the value named does fit.
+            let most = (bore / count.sqrt() * 1e5).floor() / 1e5;
+            self.problem(
+                &Path::root().key("cylinder").key(&key),
+                format!(
+                    "must be at most {most} for {count} to fit in the bore \
+                     (as written in the file)"
+                ),
+            );
         }
     }
 
