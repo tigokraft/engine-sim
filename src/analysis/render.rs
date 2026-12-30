@@ -433,9 +433,9 @@ impl RenderCost {
 
     /// Fraction of one core the synth alone would need to keep up in real time.
     ///
-    /// This is the budget Appendix B holds to 5 %: what the audio callback
-    /// costs, with the solver that feeds it left out, because the solver runs
-    /// on its own thread and has its own budget.
+    /// This is the figure with a 5 % budget for the largest preset: what the
+    /// audio callback costs, with the solver that feeds it left out, because
+    /// the solver runs on its own thread and has its own budget.
     pub fn synth_core_load(&self) -> f64 {
         self.synth_seconds / self.audio_seconds.max(1e-12)
     }
@@ -1465,8 +1465,9 @@ mod tests {
 
     /// The claim the whole harness rests on: a rerun is the same run.
     ///
-    /// If this ever fails, every order table in `docs/measurements/` becomes a
-    /// record of the machine it was taken on rather than of the build.
+    /// If this ever fails, every order table the `measure` example writes under
+    /// `target/` becomes a record of the machine it was taken on rather than of
+    /// the build.
     #[test]
     fn a_level_is_turned_down_only_when_it_does_not_fit() {
         let peak = |s: &[f32]| analyse(s, 1, 48_000.0).peak;
@@ -1540,8 +1541,8 @@ mod tests {
     ///
     /// The float WAV exists so that a measurement taken off a file is the same
     /// measurement as one taken off the buffer it came from. If this ever
-    /// fails, every reading in `docs/measurements` taken from a written WAV is
-    /// a reading of the file format.
+    /// fails, every reading taken from a written WAV is a reading of the file
+    /// format.
     #[test]
     fn a_float_wav_round_trips_bit_for_bit() {
         let dir = std::env::temp_dir().join("engine-sim-wav-round-trip");
