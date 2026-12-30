@@ -23,7 +23,6 @@ fn after(text: &str, batch: &[Edit]) -> String {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn every_shipped_file_is_held_byte_for_byte() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../engines");
     let mut seen = 0;
@@ -51,7 +50,6 @@ fn every_shipped_file_is_held_byte_for_byte() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_set_in_a_list_of_tables_changes_one_line() {
     let new = after(
         S65,
@@ -70,7 +68,6 @@ fn a_set_in_a_list_of_tables_changes_one_line() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_changed_value_keeps_the_old_text_and_comment_in_its_mark() {
     let text = "[cylinder]\nbore = 0.092             # [pub]\nstroke = 0.0752\n";
     let new = after(
@@ -88,7 +85,6 @@ fn a_changed_value_keeps_the_old_text_and_comment_in_its_mark() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_second_change_keeps_the_first_old_value() {
     let mut doc = open("a = 0.092 # [pub]\n");
     doc.apply(&[set("a", "0.095")]).expect("applies");
@@ -97,7 +93,6 @@ fn a_second_change_keeps_the_first_old_value() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn going_back_restores_the_literal_even_after_a_reopen() {
     let text = "a = 0.0920 # [pub] the bore\nb = 1\n";
     let changed = after(text, &[set("a", "0.1")]);
@@ -112,7 +107,6 @@ fn going_back_restores_the_literal_even_after_a_reopen() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn setting_what_is_there_changes_nothing() {
     let mut doc = open("a = 0.0920 # [pub]\n");
     assert_eq!(doc.apply(&[set("a", "0.092")]), Ok(false));
@@ -121,7 +115,6 @@ fn setting_what_is_there_changes_nothing() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_one_line_array_is_marked_once_with_the_whole_old_array() {
     let text = "[block]\nload = [5.0, 0.014, 0.000065] # [est] as the other V8s\n";
     let mut doc = open(text);
@@ -154,7 +147,6 @@ fn a_one_line_array_is_marked_once_with_the_whole_old_array() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn an_array_over_several_lines_gets_a_plain_mark_after_its_bracket() {
     let bare = "intake = [\n    1.0,\n    2.0,\n]\n";
     let mut doc = open(bare);
@@ -170,7 +162,6 @@ fn an_array_over_several_lines_gets_a_plain_mark_after_its_bracket() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn identity_is_changed_without_a_mark() {
     assert_eq!(
         after(
@@ -182,7 +173,6 @@ fn identity_is_changed_without_a_mark() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn an_inline_table_is_refused_and_nothing_changes() {
     let text = "a = 1\ngear = { Engaged = 3 }\n";
     let mut doc = open(text);
@@ -205,7 +195,6 @@ fn an_inline_table_is_refused_and_nothing_changes() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_batch_is_one_step_and_a_new_edit_ends_the_redo() {
     let text = "a = 1\nb = 1\n";
     let mut doc = open(text);
@@ -225,7 +214,6 @@ fn a_batch_is_one_step_and_a_new_edit_ends_the_redo() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_preview_starts_from_the_committed_text_and_leaves_undo_alone() {
     let mut doc = open("a = 1\n");
     doc.preview(&[set("a", "2")]).expect("previews");
@@ -244,7 +232,6 @@ fn a_preview_starts_from_the_committed_text_and_leaves_undo_alone() {
 }
 
 #[test]
-#[ignore = "piece: document"]
 fn a_replaced_text_is_one_undo_step() {
     let mut doc = open("a = 1\n");
     assert_eq!(doc.replace("# copy\na = 1\n".to_string()), Ok(true));
