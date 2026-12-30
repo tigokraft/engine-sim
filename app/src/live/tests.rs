@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[ignore = "piece: editor"]
 fn a_pedal_held_through_a_load_is_sent_again() {
     let mut pedal = Pedal::default();
     assert_eq!(pedal.next(0.0), None);
@@ -14,7 +13,6 @@ fn a_pedal_held_through_a_load_is_sent_again() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn typing_or_an_open_list_takes_the_keys_from_the_engine() {
     assert!(bench_keys(false, false));
     assert!(!bench_keys(true, false));
@@ -22,7 +20,6 @@ fn typing_or_an_open_list_takes_the_keys_from_the_engine() {
 }
 
 #[test]
-#[ignore = "piece: editor"]
 fn only_unsaved_changes_in_a_real_window_ask() {
     assert!(must_ask(true, false));
     assert!(!must_ask(false, false));
