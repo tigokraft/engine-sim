@@ -121,7 +121,6 @@ fn window(paths: &[&str]) -> Harness<'static, Vec<Edit>> {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_tick_box_makes_one_edit() {
     let mut window = window(&["block.anti_lag"]);
     window
@@ -135,7 +134,6 @@ fn a_tick_box_makes_one_edit() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_typed_number_is_one_edit_when_the_field_is_left() {
     let mut window = window(&["block.redline"]);
     window
@@ -158,7 +156,6 @@ fn a_typed_number_is_one_edit_when_the_field_is_left() {
 }
 
 #[test]
-#[ignore = "piece: form"]
 fn a_choice_is_one_edit() {
     let mut window = window(&["block.limiter_mode"]);
     window

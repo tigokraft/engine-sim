@@ -252,8 +252,81 @@ fn number(input: &str) -> Option<String> {
 /// under its row, and returns the edits made this frame. A typed value is
 /// committed when its field loses focus (Enter does that), not while typing.
 pub fn show(ui: &mut egui::Ui, rows: &[Row], drafts: &mut Drafts) -> Vec<Edit> {
-    let _ = (ui, rows, drafts);
-    todo!("piece: form")
+    let mut made = Vec::new();
+    let sections: Vec<&[Row]> = rows
+        .chunk_by(|a, b| a.path.segments().first() == b.path.segments().first())
+        .collect();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for section in &sections {
+            let Some(Seg::Key(top)) = section[0].path.segments().first() else {
+                continue;
+            };
+            // A lone section has nothing to be folded away from.
+            egui::CollapsingHeader::new(top)
+                .default_open(sections.len() == 1)
+                .show(ui, |ui| {
+                    for row in *section {
+                        let name = row.path.to_string();
+                        ui.push_id(&name, |ui| {
+                            ui.horizontal(|ui| made.extend(widget(ui, row, &name, drafts)));
+                            if let Some(error) = &row.error {
+                                ui.colored_label(ui.visuals().error_fg_color, error);
+                            }
+                        });
+                    }
+                });
+        }
+    });
+    made
+}
+
+/// Draws one row's name, widget and unit, and returns its edit.
+fn widget(ui: &mut egui::Ui, row: &Row, name: &str, drafts: &mut Drafts) -> Option<Edit> {
+    // A tick box carries its name itself.
+    if row.widget == Widget::Checkbox {
+        let mut on = row.shown == "true";
+        let changed = ui.checkbox(&mut on, name).changed();
+        return changed.then(|| commit(row, &on.to_string())).flatten();
+    }
+    let label = ui.label(name).id;
+    let edit = match row.widget {
+        Widget::Number | Widget::Text => {
+            let mut text = drafts.get(name).unwrap_or(&row.shown).clone();
+            let field = ui
+                .add(egui::TextEdit::singleline(&mut text))
+                .labelled_by(label);
+            if field.changed() {
+                drafts.insert(name.to_string(), text);
+            }
+            // Also takes up what was typed in a field that was folded away.
+            if field.has_focus() {
+                None
+            } else {
+                drafts.remove(name).and_then(|draft| commit(row, &draft))
+            }
+        }
+        Widget::Choice(choices) => {
+            let mut picked = row.shown.as_str();
+            egui::ComboBox::from_id_salt(name)
+                .selected_text(picked)
+                .show_ui(ui, |ui| {
+                    for &choice in choices {
+                        ui.selectable_value(&mut picked, choice, choice);
+                    }
+                })
+                .response
+                .labelled_by(label);
+            commit(row, picked)
+        }
+        Widget::Checkbox | Widget::ReadOnly => {
+            ui.label(&row.shown).labelled_by(label);
+            None
+        }
+    };
+    if !row.unit.is_empty() {
+        ui.label(row.unit);
+    }
+    edit
 }
 
 #[cfg(test)]
