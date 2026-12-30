@@ -1,0 +1,194 @@
+//! The Room tab's picture of the listening scene, in vehicle coordinates [m]
+//! (X right, Y forward, Z up).
+
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use rust_engine_sim::audio::car_body::CarBody;
+use rust_engine_sim::ui::telemetry::Heard;
+
+/// Most points a metre is drawn as, so that a small scene is not blown up.
+const MAX_SCALE: f32 = 100.0;
+/// Room left round the scene inside the canvas [pt].
+const MARGIN: f32 = 36.0;
+
+pub const LISTENER: Color32 = Color32::from_rgb(230, 70, 60);
+pub const MOUTH: Color32 = Color32::from_rgb(240, 160, 50);
+pub const BLOCK: Color32 = Color32::from_gray(150);
+pub const WALL: Color32 = Color32::from_rgb(120, 170, 230);
+const BODY: Color32 = Color32::from_gray(110);
+
+/// Which way the scene is looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Plane {
+    /// From above: +x to the right, +y up.
+    #[default]
+    Top,
+}
+
+impl Plane {
+    /// The vehicle axes drawn to the right and upwards.
+    pub fn axes(self) -> [usize; 2] {
+        match self {
+            Self::Top => [0, 1],
+        }
+    }
+}
+
+/// One plane of the scene on the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub plane: Plane,
+    /// Points a metre, the same along both axes.
+    pub scale: f32,
+    /// Where on the screen `middle` is drawn.
+    pub centre: Pos2,
+    pub middle: [f32; 3],
+}
+
+impl View {
+    pub fn to_screen(self, point: [f32; 3]) -> Pos2 {
+        let [h, v] = self.plane.axes();
+        let right = (point[h] - self.middle[h]) * self.scale;
+        let up = (point[v] - self.middle[v]) * self.scale;
+        self.centre + Vec2::new(right, -up)
+    }
+
+    /// The point drawn at `at`, its third coordinate that of `keep`.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn to_world(self, at: Pos2, keep: [f32; 3]) -> [f32; 3] {
+        let [h, v] = self.plane.axes();
+        let from_centre = at - self.centre;
+        let mut point = keep;
+        point[h] = self.middle[h] + from_centre.x / self.scale;
+        point[v] = self.middle[v] - from_centre.y / self.scale;
+        point
+    }
+
+    /// The view that shows the car, the listener and every wall that has a
+    /// place, in the middle of `rect`.
+    pub fn fit(plane: Plane, rect: Rect, heard: &Heard, listener: [f32; 3]) -> Self {
+        let (mut low, mut high) = (listener, listener);
+        let mut take = |point: [f32; 3]| {
+            for axis in 0..3 {
+                if point[axis].is_finite() {
+                    low[axis] = low[axis].min(point[axis]);
+                    high[axis] = high[axis].max(point[axis]);
+                }
+            }
+        };
+        take(heard.block);
+        heard.mouths.iter().for_each(|&mouth| take(mouth));
+        if let Some(car) = &heard.car {
+            let (w, l) = (0.5 * car.width, 0.5 * car.length);
+            // From the road, so that a side view keeps its ground line.
+            take([-w, -l, 0.0]);
+            take([w, l, car.height]);
+        }
+        if let Some((lo, hi)) = heard.room {
+            take(lo);
+            take(hi);
+        }
+        let [h, v] = plane.axes();
+        let span = |axis: usize| (high[axis] - low[axis]).max(0.1);
+        let scale = ((rect.width() - 2.0 * MARGIN) / span(h))
+            .min((rect.height() - 2.0 * MARGIN) / span(v))
+            .clamp(1.0, MAX_SCALE);
+        let middle = std::array::from_fn(|axis| 0.5 * (low[axis] + high[axis]));
+        Self {
+            plane,
+            scale,
+            centre: rect.center(),
+            middle,
+        }
+    }
+}
+
+/// A dragged coordinate on the nearest 5 cm.
+#[cfg_attr(not(test), expect(dead_code))]
+pub fn snap(value: f32) -> f32 {
+    (value * 20.0).round() / 20.0
+}
+
+/// Draws the scene into `rect`, the listener last so that nothing hides it.
+pub fn paint(ui: &Ui, rect: Rect, view: &View, heard: &Heard, listener: [f32; 3]) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::from_gray(22));
+    let text = |at: Pos2, align: Align2, words: &str, color: Color32| {
+        painter.text(at, align, words, FontId::proportional(12.0), color);
+    };
+    let caption = match view.plane {
+        Plane::Top => "Seen from above. The front of the car is up.",
+    };
+    text(
+        rect.left_top() + Vec2::new(8.0, 6.0),
+        Align2::LEFT_TOP,
+        caption,
+        Color32::from_gray(170),
+    );
+    if let Some(car) = &heard.car {
+        paint_car(&painter, view, car);
+    }
+    if let Some(room) = heard.room {
+        paint_walls(&painter, rect, view, room);
+    }
+    let block = view.to_screen(heard.block);
+    painter.rect_filled(Rect::from_center_size(block, Vec2::splat(10.0)), 1.0, BLOCK);
+    for &mouth in &heard.mouths {
+        painter.circle_stroke(view.to_screen(mouth), 4.0, Stroke::new(2.0, MOUTH));
+    }
+    let at = view.to_screen(listener);
+    painter.circle(at, 7.0, LISTENER, Stroke::new(2.0, Color32::WHITE));
+    text(
+        at - Vec2::new(0.0, 11.0),
+        Align2::CENTER_BOTTOM,
+        "you",
+        Color32::WHITE,
+    );
+}
+
+/// The car's outline: the lower body, the boot and the cabin.
+fn paint_car(painter: &Painter, view: &View, car: &CarBody) {
+    let (w, l, c) = (0.5 * car.width, 0.5 * car.length, 0.5 * car.cabin_width);
+    let boxes = [
+        ([-w, -l, car.ground_clearance], [w, l, car.bonnet_height]),
+        (
+            [-w, -l, car.bonnet_height],
+            [w, car.cabin_rear, car.boot_height],
+        ),
+        (
+            [-c, car.cabin_rear, car.bonnet_height],
+            [c, car.cabin_front, car.height],
+        ),
+    ];
+    for (low, high) in boxes {
+        painter.rect_stroke(
+            Rect::from_two_pos(view.to_screen(low), view.to_screen(high)),
+            2.0,
+            Stroke::new(1.0, BODY),
+            StrokeKind::Middle,
+        );
+    }
+}
+
+/// A line along each side of the room that has an end. A line stops at the
+/// walls beside it, or at the edge of the picture where there is none.
+fn paint_walls(painter: &Painter, rect: Rect, view: &View, (lo, hi): ([f32; 3], [f32; 3])) {
+    let [h, v] = view.plane.axes();
+    let (low, high) = (view.to_screen(lo), view.to_screen(hi));
+    let or = |value: f32, edge: f32| if value.is_finite() { value } else { edge };
+    let (left, right) = (or(low.x, rect.left()), or(high.x, rect.right()));
+    let (top, bottom) = (or(high.y, rect.top()), or(low.y, rect.bottom()));
+    let stroke = Stroke::new(2.0, WALL);
+    for (bound, x) in [(lo[h], low.x), (hi[h], high.x)] {
+        if bound.is_finite() {
+            painter.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], stroke);
+        }
+    }
+    for (bound, y) in [(lo[v], low.y), (hi[v], high.y)] {
+        if bound.is_finite() {
+            painter.line_segment([Pos2::new(left, y), Pos2::new(right, y)], stroke);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

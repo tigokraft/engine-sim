@@ -1,7 +1,11 @@
 //! The Room tab: where the running engine is heard from.
 
-use eframe::egui::Ui;
+mod view;
+
+use eframe::egui::{Sense, Ui};
 use rust_engine_sim::ui::telemetry::Heard;
+
+use view::{Plane, View};
 
 /// What the tab keeps between frames.
 #[derive(Default)]
@@ -22,9 +26,13 @@ impl RoomTab {
         if let Some(reason) = &self.refused {
             ui.colored_label(ui.visuals().error_fg_color, reason);
         }
-        if let Some(heard) = heard {
-            let [x, y, z] = heard.point;
-            ui.label(format!("Listening at {x:.2}, {y:.2}, {z:.2} m"));
-        }
+        let Some(heard) = heard else {
+            return;
+        };
+        let [x, y, z] = heard.point;
+        ui.label(format!("Listening at {x:.2}, {y:.2}, {z:.2} m"));
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let view = View::fit(Plane::Top, rect, heard, heard.point);
+        view::paint(ui, rect, &view, heard, heard.point);
     }
 }
