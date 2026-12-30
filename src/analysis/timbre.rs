@@ -114,7 +114,7 @@ pub const TILT_BAND_HZ: (f64, f64) = (200.0, 12_000.0);
 /// quantity has no history of run-to-run scatter to measure yet, since this is
 /// the first stage that reads it. Two decibels is comfortably over the sub-dB
 /// noise a compiler or an architecture change can introduce and comfortably
-/// under the seven-to-eight decibel moves this plan exists to catch.
+/// under the seven-to-eight decibel moves this tolerance exists to catch.
 pub const BAND_TOLERANCE_DB: f64 = 2.0;
 
 /// How far crest factor may drift before it is a regression [dB].

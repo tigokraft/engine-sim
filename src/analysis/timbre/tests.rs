@@ -341,7 +341,7 @@ fn drift_is_reported_number_by_number() {
 
 /// Stage T0's own additions to the comparator: a band or a crest factor
 /// that moved by an arithmetic-sized amount stays silent, and one that
-/// moved by the kind of amount this plan exists to catch is named.
+/// moved by the kind of amount the comparator exists to catch is named.
 #[test]
 fn drift_names_the_band_and_crest_that_moved() {
     let recorded = Fingerprint {
